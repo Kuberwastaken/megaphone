@@ -3,9 +3,11 @@ import AppKit
 import EventKit
 import SwiftUI
 
-/// Settings → Meetings. Three full-width screens instead of cramped columns:
-/// the home list (search, people, meetings by day), one meeting, and the
-/// meeting settings.
+// Settings → Meetings. One column and one job per screen (the lesson from
+// Granola, Yogurt, anarlog, and Muesli): the library, a meeting, settings.
+// Neutral glass, color only for state (red = recording), secondary actions
+// behind one menu, and the user's own words always in full strength.
+
 struct MeetingsView: View {
     enum Route: Equatable {
         case home
@@ -34,7 +36,6 @@ struct MeetingsView: View {
                 MeetingSettingsView(route: $route)
             }
         }
-        .animation(.smooth(duration: 0.2), value: route)
         .onAppear(perform: openRequestedMeeting)
         .onReceive(NotificationCenter.default.publisher(for: .showMeetings)) { _ in openRequestedMeeting() }
     }
@@ -47,7 +48,37 @@ struct MeetingsView: View {
     }
 }
 
-private let cardShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+private let contentWidth: CGFloat = 600
+private let groupShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+
+/// A centered, width-limited column.
+private struct Column<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) { content }
+            .frame(maxWidth: contentWidth, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 24)
+    }
+}
+
+private struct CircleGlassButton: View {
+    let symbol: String
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol).frame(width: 18, height: 18)
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .controlSize(.large)
+        .help(help)
+    }
+}
 
 // MARK: - Home
 
@@ -55,8 +86,10 @@ private struct MeetingsHomeView: View {
     @Binding var route: MeetingsView.Route
     @ObservedObject private var store = MeetingStore.shared
     @ObservedObject private var recorder = MeetingRecorder.shared
+    @StateObject private var assistant = MeetingAssistant()
     @State private var query = ""
     @State private var person: String?
+    @State private var upcoming: [UpcomingMeeting] = []
 
     private var results: [MeetingRecord] {
         var meetings = store.search(query)
@@ -64,53 +97,75 @@ private struct MeetingsHomeView: View {
         return meetings.filter { $0.id != recorder.current?.id }
     }
 
+    /// Questions get an "Ask" row on top of the filtered list.
+    private var looksLikeQuestion: Bool {
+        let lower = query.lowercased().trimmingCharacters(in: .whitespaces)
+        let starters = ["what", "who", "when", "why", "how", "did", "do ", "does", "was", "were", "is ", "are ", "summarize", "list", "remind"]
+        return lower.hasSuffix("?") || starters.contains { lower.hasPrefix($0) } || lower.split(separator: " ").count >= 5
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            Column {
                 header
                 searchField
-                if !store.people.isEmpty { peopleRow }
-                if let live = recorder.current {
-                    MeetingCard(meeting: live, isLive: true, query: "") { route = .meeting(live.id) }
+
+                if !assistant.answer.isEmpty || assistant.isAnswering {
+                    AnswerCard(assistant: assistant, scopeDescription: scopeDescription) { route = .meeting($0.id) }
+                } else if !query.isEmpty, looksLikeQuestion {
+                    askRow
                 }
+
                 if !recorder.isEnabled, store.meetings.isEmpty {
-                    MeetingsOffState()
-                } else if store.meetings.isEmpty, recorder.current == nil {
-                    MeetingsEmptyState()
-                } else if results.isEmpty, recorder.current == nil || !query.isEmpty {
-                    Text("Nothing matches \u{201C}\(query.isEmpty ? (person ?? "") : query)\u{201D}.")
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 40)
+                    OffStateCard()
                 } else {
-                    ForEach(groupedByDay, id: \.day) { group in
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(group.day)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            ForEach(group.meetings) { meeting in
-                                MeetingCard(meeting: meeting, isLive: false, query: query) { route = .meeting(meeting.id) }
+                    if let live = recorder.current {
+                        group("Now") {
+                            MeetingRow(meeting: live, isLive: true) { route = .meeting(live.id) }
+                        }
+                    }
+                    if query.isEmpty, person == nil, !upcoming.isEmpty {
+                        group("Coming up") {
+                            ForEach(Array(upcoming.prefix(2).enumerated()), id: \.element.id) { index, event in
+                                if index > 0 { RowDivider() }
+                                UpcomingRow(event: event)
+                            }
+                        }
+                    }
+                    if store.meetings.isEmpty, recorder.current == nil {
+                        GettingStartedCard()
+                    } else if results.isEmpty, !(query.isEmpty && person == nil) {
+                        Text("No meetings match.")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 24)
+                    } else {
+                        ForEach(groupedByDay, id: \.day) { day in
+                            group(day.day) {
+                                ForEach(Array(day.meetings.enumerated()), id: \.element.id) { index, meeting in
+                                    if index > 0 { RowDivider() }
+                                    MeetingRow(meeting: meeting, isLive: false) { route = .meeting(meeting.id) }
+                                }
                             }
                         }
                     }
                 }
             }
-            .padding(24)
+        }
+        .onAppear { upcoming = MeetingCalendar.upcoming() }
+        .onChange(of: query) { _, newValue in
+            if newValue.isEmpty { assistant.clear() }
         }
     }
 
     private var header: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text("Meetings")
-                    .font(.largeTitle.weight(.bold))
+                    .font(.system(size: 28, weight: .bold))
                 HStack(spacing: 6) {
-                    Circle()
-                        .fill(statusColor)
-                        .frame(width: 7, height: 7)
-                    Text(statusText)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                    Circle().fill(statusColor).frame(width: 7, height: 7)
+                    Text(statusText).font(.callout).foregroundStyle(.secondary)
                 }
             }
             Spacer()
@@ -119,23 +174,11 @@ private struct MeetingsHomeView: View {
                 .labelsHidden()
                 .help(recorder.isEnabled ? "Turn meeting notes off" : "Turn meeting notes on")
             if recorder.isEnabled, recorder.phase == .idle {
-                Button {
+                CircleGlassButton(symbol: "plus", help: "Start taking notes now") {
                     recorder.start(app: nil, automatic: false)
-                } label: {
-                    Label("New Meeting", systemImage: "plus")
                 }
-                .buttonStyle(.glass)
-                .controlSize(.large)
             }
-            Button {
-                route = .settings
-            } label: {
-                Image(systemName: "gearshape")
-            }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .controlSize(.large)
-            .help("Meeting settings")
+            CircleGlassButton(symbol: "gearshape", help: "Meeting settings") { route = .settings }
         }
     }
 
@@ -155,66 +198,98 @@ private struct MeetingsHomeView: View {
         case .finishing: return "Writing notes…"
         case .idle:
             switch recorder.startMode {
-            case .automatic: return "Listening for calls — notes start on their own"
-            case .ask: return "Listening for calls — you'll be asked first"
-            case .off: return "Call detection is off"
+            case .automatic: return "Listening for calls"
+            case .ask: return "Listening for calls · asks before recording"
+            case .off: return "Not watching for calls"
             }
         }
     }
 
     private var searchField: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-            TextField("Search titles, people, notes, and transcripts", text: $query)
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            if let person {
+                HStack(spacing: 4) {
+                    Text(person).lineLimit(1)
+                    Button { self.person = nil } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain)
+                        .font(.caption2.weight(.bold))
+                }
+                .font(.callout)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(.primary.opacity(0.10)))
+            }
+            TextField("Search or ask about your meetings", text: $query)
                 .textFieldStyle(.plain)
+                .onSubmit {
+                    if looksLikeQuestion { runAsk() }
+                }
             if !query.isEmpty {
                 Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.tertiary)
+            }
+            if !store.people.isEmpty {
+                Menu {
+                    ForEach(store.people.prefix(20), id: \.self) { name in
+                        Button(name) { person = name }
+                    }
+                } label: {
+                    Image(systemName: "person.2")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Filter by person")
             }
         }
-        .font(.body)
         .padding(.horizontal, 16)
-        .padding(.vertical, 11)
+        .frame(height: 38)
         .glassEffect(.regular, in: Capsule())
     }
 
-    private var peopleRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(store.people.prefix(12), id: \.self) { name in
-                    Button {
-                        person = person == name ? nil : name
-                    } label: {
-                        HStack(spacing: 6) {
-                            InitialsBadge(name: name, size: 20)
-                            Text(name).lineLimit(1)
-                        }
-                        .padding(.leading, 4)
-                        .padding(.trailing, 10)
-                        .padding(.vertical, 4)
-                    }
-                    .buttonStyle(.plain)
-                    .glassEffect(person == name ? .regular.tint(.primary.opacity(0.18)) : .regular, in: Capsule())
-                }
+    private var askRow: some View {
+        Button(action: runAsk) {
+            HStack(spacing: 10) {
+                Image(systemName: "sparkles")
+                Text("Ask: \u{201C}\(query)\u{201D}").lineLimit(1)
+                Spacer()
+                Text("Return").font(.caption).foregroundStyle(.tertiary)
             }
-            .padding(.vertical, 2)
+            .padding(.horizontal, 16)
+            .frame(height: 44)
+            .contentShape(groupShape)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: groupShape)
+    }
+
+    private func runAsk() {
+        assistant.question = query
+        assistant.ask()
+    }
+
+    private var scopeDescription: String {
+        let count = assistant.sources.count
+        return count == 0 ? "No meetings matched" : "Searched \(count) meeting\(count == 1 ? "" : "s")"
+    }
+
+    private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 4)
+            VStack(spacing: 0) { content() }
+                .glassEffect(.regular, in: groupShape)
         }
     }
 
     private var groupedByDay: [(day: String, meetings: [MeetingRecord])] {
-        let calendar = Calendar.current
         var groups: [(day: String, meetings: [MeetingRecord])] = []
         for meeting in results {
-            let day: String
-            if calendar.isDateInToday(meeting.startedAt) {
-                day = "Today"
-            } else if calendar.isDateInYesterday(meeting.startedAt) {
-                day = "Yesterday"
-            } else {
-                day = meeting.startedAt.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
-            }
+            let day = relativeDay(meeting.startedAt)
             if groups.last?.day == day {
                 groups[groups.count - 1].meetings.append(meeting)
             } else {
@@ -225,178 +300,271 @@ private struct MeetingsHomeView: View {
     }
 }
 
-private struct MeetingsOffState: View {
+/// "Today", "Yesterday", "3 days ago", then the date.
+private func relativeDay(_ date: Date) -> String {
+    let calendar = Calendar.current
+    if calendar.isDateInToday(date) { return "Today" }
+    if calendar.isDateInYesterday(date) { return "Yesterday" }
+    let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: Date())).day ?? 0
+    if days < 7 { return "\(days) days ago" }
+    return date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
+}
+
+private struct RowDivider: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Meeting notes are off")
-                .font(.title3.weight(.semibold))
-            Text("Megaphone won't watch for calls, show the notepad, or record anything. Turn the switch above back on whenever you want notes again.")
-                .foregroundStyle(.secondary)
-        }
-        .padding(22)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassEffect(.regular, in: cardShape)
+        Divider().padding(.leading, 16)
     }
 }
 
-private struct MeetingsEmptyState: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("Megaphone takes notes in your meetings on its own")
-                .font(.title3.weight(.semibold))
-            step("phone.connection", "Join a call", "Zoom, Google Meet, Teams, FaceTime, Webex, Slack, or Discord. Megaphone notices within seconds — no bot joins the call.")
-            step("square.and.pencil", "Jot down what matters", "A small notepad floats over your call. Type a few words or nothing at all.")
-            step("sparkles", "Get finished notes", "When the call ends, your notes are written on your Mac — summary, decisions, action items, and the full transcript, filed by date.")
-            Text("Audio is never saved and nothing leaves your Mac.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
-        .padding(22)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassEffect(.regular, in: cardShape)
-    }
-
-    private func step(_ icon: String, _ title: String, _ detail: String) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: icon)
-                .font(.title3)
-                .frame(width: 36, height: 36)
-                .background(Circle().fill(.primary.opacity(0.08)))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.headline)
-                Text(detail).foregroundStyle(.secondary)
-            }
-        }
-    }
-}
-
-// MARK: - Card
-
-private struct MeetingCard: View {
+private struct MeetingRow: View {
     let meeting: MeetingRecord
     let isLive: Bool
-    let query: String
     let action: () -> Void
+    @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .firstTextBaseline) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(meeting.title)
-                        .font(.headline)
+                        .font(.system(size: 14, weight: .semibold))
                         .lineLimit(1)
-                    Spacer()
-                    status
-                }
-                Text(meta)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                if let snippet {
-                    Text(snippet)
+                    Text(detail)
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .lineLimit(1)
                 }
-                if !meeting.attendees.isEmpty || actionCount > 0 {
-                    HStack(spacing: 8) {
-                        HStack(spacing: -6) {
-                            ForEach(meeting.attendees.prefix(5), id: \.self) { InitialsBadge(name: $0, size: 22) }
-                        }
-                        if meeting.attendees.count > 5 {
-                            Text("+\(meeting.attendees.count - 5)").font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if actionCount > 0 {
-                            Label("\(actionCount) action item\(actionCount == 1 ? "" : "s")", systemImage: "checklist")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
+                Spacer(minLength: 8)
+                status
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(cardShape)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 58)
+            .background(hovering ? Color.primary.opacity(0.05) : .clear)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: cardShape)
+        .onHover { hovering = $0 }
     }
 
-    @ViewBuilder
-    private var status: some View {
-        if isLive {
-            Label("Live", systemImage: "record.circle")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.red)
-        } else if meeting.status == .processing {
-            ProgressView().controlSize(.mini)
-        }
-    }
-
-    private var meta: String {
+    private var detail: String {
         var parts = [meeting.startedAt.formatted(date: .omitted, time: .shortened)]
         if !isLive { parts.append("\(max(1, Int((meeting.duration / 60).rounded()))) min") }
-        if let app = meeting.sourceApp { parts.append(app) }
+        if !meeting.attendees.isEmpty {
+            let names = meeting.attendees.prefix(2).map { $0.split(separator: " ").first.map(String.init) ?? $0 }
+            let extra = meeting.attendees.count > 2 ? " +\(meeting.attendees.count - 2)" : ""
+            parts.append(names.joined(separator: ", ") + extra)
+        } else if let app = meeting.sourceApp {
+            parts.append(app)
+        }
         return parts.joined(separator: " · ")
     }
 
-    private var actionCount: Int {
-        meeting.notes?.actionItems.count ?? meeting.rollingState.actionItems.count
-    }
-
-    /// With a search, where it matched; otherwise the summary.
-    private var snippet: String? {
-        let terms = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
-        if let term = terms.first {
-            let sources = [meeting.userNotes, meeting.notes?.summary ?? ""]
-                + (meeting.notes?.sections.flatMap(\.bullets) ?? [])
-                + meeting.segments.map(\.text)
-            if let hit = sources.first(where: { $0.lowercased().contains(term) }) {
-                return "\u{2026}" + Self.excerpt(hit, around: term) + "\u{2026}"
+    /// Only unusual states get a badge.
+    @ViewBuilder
+    private var status: some View {
+        if isLive {
+            HStack(spacing: 5) {
+                Circle().fill(.red).frame(width: 7, height: 7)
+                Text("Recording").font(.caption.weight(.medium))
             }
+            .foregroundStyle(.red)
+        } else if meeting.status == .processing {
+            Text("Writing notes…").font(.caption).foregroundStyle(.secondary)
+        } else if meeting.status == .transcriptOnly {
+            Text("Transcript only").font(.caption).foregroundStyle(.secondary)
+        } else if hovering {
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
         }
-        if let summary = meeting.notes?.summary, !summary.isEmpty { return summary }
-        if let topic = meeting.rollingState.topics.first { return ([topic.title] + topic.points.prefix(2)).joined(separator: " · ") }
-        return nil
-    }
-
-    private static func excerpt(_ text: String, around term: String) -> String {
-        guard let range = text.lowercased().range(of: term) else { return String(text.prefix(120)) }
-        let offset = text.distance(from: text.startIndex, to: range.lowerBound)
-        let start = text.index(text.startIndex, offsetBy: max(0, offset - 50))
-        let end = text.index(start, offsetBy: min(140, text.distance(from: start, to: text.endIndex)))
-        return String(text[start..<end]).trimmingCharacters(in: .whitespaces)
     }
 }
 
-private struct InitialsBadge: View {
-    let name: String
-    let size: CGFloat
+private struct UpcomingRow: View {
+    let event: UpcomingMeeting
 
     var body: some View {
-        Text(initials)
-            .font(.system(size: size * 0.42, weight: .semibold))
-            .frame(width: size, height: size)
-            .background(Circle().fill(.primary.opacity(0.14)))
-            .overlay(Circle().stroke(.background, lineWidth: 1.5))
-            .help(name)
-    }
-
-    private var initials: String {
-        let parts = name.split(whereSeparator: { $0 == " " || $0 == "." || $0 == "@" }).prefix(2)
-        return parts.compactMap(\.first).map { String($0).uppercased() }.joined()
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(event.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                Text("\(event.start.formatted(date: .omitted, time: .shortened)) – \(event.end.formatted(date: .omitted, time: .shortened)) · notes start when you join")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            if let url = event.joinURL {
+                Button("Join") { NSWorkspace.shared.open(url) }
+                    .buttonStyle(.glass)
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 58)
     }
 }
 
-// MARK: - Detail
+private struct AnswerCard: View {
+    @ObservedObject var assistant: MeetingAssistant
+    let scopeDescription: String
+    let open: (MeetingRecord) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                Text(assistant.question).fontWeight(.semibold).lineLimit(2)
+            }
+            if assistant.answer.isEmpty {
+                SkeletonLines(count: 3)
+            } else {
+                Text(assistant.answer)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !assistant.sources.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(scopeDescription).font(.caption).foregroundStyle(.secondary)
+                    ForEach(assistant.sources) { source in
+                        Button {
+                            open(source)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "doc.text").foregroundStyle(.secondary)
+                                Text(source.title).lineLimit(1)
+                                Text(relativeDay(source.startedAt)).foregroundStyle(.tertiary)
+                            }
+                            .font(.callout)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassEffect(.regular, in: groupShape)
+        .animation(.smooth(duration: 0.25), value: assistant.answer.isEmpty)
+    }
+}
+
+/// Placeholder lines for text that is still being written.
+private struct SkeletonLines: View {
+    let count: Int
+    @State private var dim = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            ForEach(0..<count, id: \.self) { index in
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(.primary.opacity(dim ? 0.06 : 0.12))
+                    .frame(width: index == count - 1 ? 180 : nil, height: 11)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .onAppear {
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { dim = true }
+        }
+    }
+}
+
+// MARK: - Getting started and off state
+
+private struct GettingStartedCard: View {
+    @State private var calendar = EKEventStore.authorizationStatus(for: .event)
+    @State private var microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+    @State private var intelligence = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Your meetings show up here")
+                    .font(.title3.weight(.semibold))
+                Text("Megaphone notices when a call starts and takes notes on its own — no bot joins the call, and nothing leaves your Mac.")
+                    .foregroundStyle(.secondary)
+            }
+            VStack(spacing: 0) {
+                permissionRow("mic", "Hear you", done: microphone == .authorized, action: "Allow") {
+                    Task {
+                        _ = await AVCaptureDevice.requestAccess(for: .audio)
+                        microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+                    }
+                }
+                RowDivider()
+                permissionRow("speaker.wave.2", "Hear the other side", done: nil, action: "Check") {
+                    openPrivacy("Privacy_ScreenCapture")
+                }
+                RowDivider()
+                permissionRow("calendar", "Know the meeting and who's there", done: calendar == .fullAccess, action: "Connect", optional: true) {
+                    Task {
+                        _ = await MeetingCalendar.requestAccess()
+                        calendar = EKEventStore.authorizationStatus(for: .event)
+                    }
+                }
+                RowDivider()
+                permissionRow("sparkles", "Write notes on this Mac", done: intelligence, action: "Set Up") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.Siri-Settings.extension") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.primary.opacity(0.04)))
+            Button {
+                MeetingRecorder.shared.start(app: nil, automatic: false)
+            } label: {
+                Label("Start a meeting now", systemImage: "plus")
+            }
+            .buttonStyle(.glass)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassEffect(.regular, in: groupShape)
+        .task { intelligence = await MeetingSummarizer.shared.isAvailable }
+    }
+
+    /// `done == nil` means macOS gives no way to check (system audio).
+    private func permissionRow(_ icon: String, _ title: String, done: Bool?, action: String, optional: Bool = false, perform: @escaping () -> Void) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).frame(width: 22).foregroundStyle(.secondary)
+            Text(title)
+            if optional {
+                Text("Optional").font(.caption).foregroundStyle(.tertiary)
+            }
+            Spacer()
+            if done == true {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            } else {
+                Button(action, action: perform).buttonStyle(.glass).controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 44)
+    }
+}
+
+private struct OffStateCard: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Meeting notes are off").font(.title3.weight(.semibold))
+            Text("Megaphone isn't watching for calls or recording anything. Turn the switch above back on whenever you want notes again.")
+                .foregroundStyle(.secondary)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassEffect(.regular, in: groupShape)
+    }
+}
+
+private func openPrivacy(_ anchor: String) {
+    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
+        NSWorkspace.shared.open(url)
+    }
+}
+
+// MARK: - Meeting page
 
 private struct MeetingDetailView: View {
     enum Tab: String, CaseIterable {
         case notes = "Notes"
+        case mine = "My notes"
         case transcript = "Transcript"
-        case mine = "My Notes"
     }
 
     let meeting: MeetingRecord
@@ -404,38 +572,51 @@ private struct MeetingDetailView: View {
     @Binding var route: MeetingsView.Route
     @ObservedObject private var recorder = MeetingRecorder.shared
     @ObservedObject private var store = MeetingStore.shared
+    @StateObject private var assistant = MeetingAssistant()
     @State private var tab: Tab = .notes
     @State private var title = ""
     @State private var confirmingDelete = false
+    @State private var banner: String?
+    @FocusState private var askFocused: Bool
+
+    private var tabs: [Tab] {
+        let hasMine = isLive || !meeting.userNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return Tab.allCases.filter { $0 != .mine || hasMine }
+    }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            Column {
                 topBar
                 titleBlock
                 Picker("", selection: $tab) {
-                    ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    ForEach(tabs, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(maxWidth: 360)
+                .frame(width: CGFloat(tabs.count) * 95)
 
                 Group {
                     switch tab {
                     case .notes: notesBody
-                    case .transcript: transcriptBody
                     case .mine: myNotesBody
+                    case .transcript: transcriptBody
                     }
                 }
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(20)
-                .glassEffect(.regular, in: cardShape)
 
+                if let banner {
+                    Label(banner, systemImage: "checkmark.circle")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                footer
                 if !related.isEmpty { relatedSection }
             }
-            .padding(24)
+            .padding(.bottom, 70)
         }
+        .safeAreaInset(edge: .bottom) { askBar }
         .onAppear { title = meeting.title }
         .onChange(of: meeting.title) { _, newValue in title = newValue }
         .confirmationDialog("Delete \u{201C}\(meeting.title)\u{201D}?", isPresented: $confirmingDelete) {
@@ -448,78 +629,111 @@ private struct MeetingDetailView: View {
         }
     }
 
+    // Header
+
     private var topBar: some View {
         HStack(spacing: 8) {
-            Button {
-                route = .home
-            } label: {
-                Label("Meetings", systemImage: "chevron.left")
-            }
-            .buttonStyle(.glass)
+            CircleGlassButton(symbol: "chevron.left", help: "All meetings") { route = .home }
             Spacer()
             if isLive {
                 Button {
                     recorder.stop()
                 } label: {
-                    Label("End Meeting", systemImage: "stop.fill")
-                }
-                .buttonStyle(.glassProminent)
-                .tint(.red)
-            } else {
-                Group {
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(MeetingMarkdown.render(meeting), forType: .string)
-                    } label: {
-                        Label("Copy", systemImage: "doc.on.doc")
-                    }
-                    .help("Copy the notes as Markdown")
-                    Button {
-                        store.revealInFinder(meeting)
-                    } label: {
-                        Label("Show in Finder", systemImage: "folder")
-                    }
-                    Menu {
-                        Button("Regenerate Notes") {
-                            Task { await recorder.regenerateNotes(for: meeting) }
-                        }
-                        .disabled(meeting.segments.isEmpty)
-                        Divider()
-                        Button("Delete Meeting…", role: .destructive) { confirmingDelete = true }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                    }
-                    .menuIndicator(.hidden)
+                    Label("End meeting", systemImage: "stop.fill")
                 }
                 .buttonStyle(.glass)
+                .controlSize(.large)
+            } else {
+                ShareLink(item: MeetingMarkdown.render(meeting, includeTranscript: false), subject: Text(meeting.title)) {
+                    Image(systemName: "square.and.arrow.up").frame(width: 18, height: 18)
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .controlSize(.large)
+                .help("Share notes")
+                moreMenu
             }
         }
     }
 
-    private var titleBlock: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            TextField("Title", text: $title)
-                .textFieldStyle(.plain)
-                .font(.largeTitle.weight(.bold))
-                .onSubmit(commitTitle)
-            Text(subtitle)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            if !meeting.attendees.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(meeting.attendees.prefix(8), id: \.self) { name in
-                        HStack(spacing: 5) {
-                            InitialsBadge(name: name, size: 18)
-                            Text(name).font(.caption)
-                        }
-                        .padding(.leading, 3)
-                        .padding(.trailing, 8)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(.primary.opacity(0.06)))
-                    }
+    private var moreMenu: some View {
+        Menu {
+            Button("Copy Notes as Markdown") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(MeetingMarkdown.render(meeting), forType: .string)
+                banner = "Copied"
+            }
+            Button("Draft Follow-up Email") { draftEmail() }
+                .disabled(meeting.notes == nil)
+            Button("Add Action Items to Reminders") { addReminders() }
+                .disabled(actionItems.isEmpty)
+            Divider()
+            Button("Show in Finder") { store.revealInFinder(meeting) }
+            if let file = store.markdownURL(for: meeting), MeetingExport.obsidianVault(containing: file) != nil {
+                Button("Open in Obsidian") { MeetingExport.openInObsidian(file) }
+            }
+            Divider()
+            Menu("Rewrite Notes As") {
+                ForEach(MeetingTemplate.allCases, id: \.self) { template in
+                    Button(template.title) { regenerate(with: template) }
                 }
             }
+            .disabled(meeting.segments.isEmpty)
+            Button("Regenerate Notes") { regenerate(with: meeting.template) }
+                .disabled(meeting.segments.isEmpty)
+            Divider()
+            Button("Delete Meeting…", role: .destructive) { confirmingDelete = true }
+        } label: {
+            Image(systemName: "ellipsis").frame(width: 18, height: 18)
         }
+        .menuIndicator(.hidden)
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .controlSize(.large)
+        .fixedSize()
+    }
+
+    private var titleBlock: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("Title", text: $title)
+                .textFieldStyle(.plain)
+                .font(.system(size: 26, weight: .semibold))
+                .onSubmit(commitTitle)
+            HStack(spacing: 6) {
+                chip("calendar", meeting.startedAt.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute()))
+                if !meeting.attendees.isEmpty { peopleChip }
+                if !isLive { chip("clock", "\(max(1, Int((meeting.duration / 60).rounded()))) min") }
+                if let app = meeting.sourceApp { chip("video", app) }
+                if isLive { chip("record.circle", "Recording", tint: .red) }
+            }
+        }
+    }
+
+    @State private var showingPeople = false
+
+    private var peopleChip: some View {
+        Button { showingPeople.toggle() } label: {
+            chip("person.2", meeting.attendees.count > 2
+                 ? "\(meeting.attendees.prefix(2).joined(separator: ", ")) +\(meeting.attendees.count - 2)"
+                 : meeting.attendees.joined(separator: ", "))
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showingPeople) {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(meeting.attendees, id: \.self) { Text($0) }
+            }
+            .padding(14)
+        }
+    }
+
+    private func chip(_ icon: String, _ text: String, tint: Color? = nil) -> some View {
+        Label(text, systemImage: icon)
+            .font(.callout)
+            .lineLimit(1)
+            .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .glassEffect(.regular, in: Capsule())
     }
 
     private func commitTitle() {
@@ -535,40 +749,45 @@ private struct MeetingDetailView: View {
         }
     }
 
-    private var subtitle: String {
-        var parts = [meeting.startedAt.formatted(date: .complete, time: .shortened)]
-        if !isLive { parts.append("\(max(1, Int((meeting.duration / 60).rounded()))) min") }
-        if let app = meeting.sourceApp { parts.append(app) }
-        if meeting.template != .standard { parts.append(meeting.template.title) }
-        return parts.joined(separator: " · ")
-    }
-
     // Notes
+
+    private var actionItems: [MeetingActionItem] {
+        meeting.notes?.actionItems ?? meeting.rollingState.actionItems
+    }
 
     @ViewBuilder
     private var notesBody: some View {
-        if let notes = meeting.notes {
-            VStack(alignment: .leading, spacing: 20) {
+        let writing = isLive && recorder.isWritingNotes
+        if let notes = meeting.notes, !(writing && notes.summary.isEmpty && notes.sections.isEmpty) {
+            VStack(alignment: .leading, spacing: 22) {
                 if !notes.summary.isEmpty {
-                    Text(notes.summary).font(.title3)
+                    Text(notes.summary).font(.system(size: 15))
                 }
                 ForEach(Array(notes.sections.enumerated()), id: \.offset) { _, section in
                     bulletSection(section.heading, section.bullets)
+                        .transition(.opacity)
                 }
+                if writing { SkeletonLines(count: 2) }
                 bulletSection("Decisions", notes.decisions)
-                actionItems(notes.actionItems)
+                actionList(notes.actionItems)
                 bulletSection("Follow-ups", notes.followUps)
             }
+            .animation(.smooth(duration: 0.25), value: notes.sections.count)
+        } else if writing {
+            VStack(alignment: .leading, spacing: 14) {
+                Label("Writing notes on this Mac…", systemImage: "sparkles").foregroundStyle(.secondary)
+                SkeletonLines(count: 5)
+            }
         } else if !meeting.rollingState.isEmpty {
-            VStack(alignment: .leading, spacing: 20) {
-                Label(isLive ? "Live notes — updated every few minutes" : "Writing the final notes…", systemImage: "sparkles")
+            VStack(alignment: .leading, spacing: 22) {
+                Text(isLive ? "Live notes · updated every few minutes" : "Draft notes")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 ForEach(Array(meeting.rollingState.topics.enumerated()), id: \.offset) { _, topic in
                     bulletSection(topic.title, topic.points)
                 }
                 bulletSection("Decisions", meeting.rollingState.decisions)
-                actionItems(meeting.rollingState.actionItems)
+                actionList(meeting.rollingState.actionItems)
                 bulletSection("Open questions", meeting.rollingState.openQuestions)
             }
         } else {
@@ -578,49 +797,65 @@ private struct MeetingDetailView: View {
 
     private var emptyNotesMessage: String {
         switch meeting.status {
-        case .live: return "Notes start appearing a few minutes into the meeting."
+        case .live: return "Notes start appearing a few minutes in. Keep talking — or type in the notepad."
         case .processing: return "Writing notes…"
-        case .transcriptOnly: return "Apple Intelligence wasn't available, so the transcript and your own notes were saved without AI notes. Turn it on in System Settings, then choose Regenerate Notes."
+        case .transcriptOnly: return "Apple Intelligence wasn't available, so only the transcript and your notes were saved. Turn it on in System Settings, then choose Regenerate Notes from the … menu."
         case .ready: return "Nothing was said in this meeting."
         }
     }
 
+    /// The user's own points in full strength; AI additions quieter.
     private func bulletSection(_ title: String, _ bullets: [String]) -> some View {
         Group {
             if !bullets.isEmpty {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(title).font(.headline)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.secondary)
                     ForEach(Array(bullets.enumerated()), id: \.offset) { _, bullet in
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("•").foregroundStyle(.secondary)
-                            Text(bullet)
+                        let mine = MeetingNotesCleanup.isFromUserNotes(bullet, userNotes: meeting.userNotes)
+                        HStack(alignment: .firstTextBaseline, spacing: 9) {
+                            Text("•").foregroundStyle(.tertiary)
+                            Text(bullet).foregroundStyle(mine ? .primary : .secondary)
                         }
+                        .font(.system(size: 14))
                     }
                 }
             }
         }
     }
 
-    private func actionItems(_ items: [MeetingActionItem]) -> some View {
+    private func actionList(_ items: [MeetingActionItem]) -> some View {
         Group {
             if !items.isEmpty {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("Action items").font(.headline)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Action items")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.secondary)
                     ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Image(systemName: "circle").font(.caption).foregroundStyle(.secondary)
-                            Text(item.task)
-                            if let owner = item.owner {
-                                Text(owner)
-                                    .font(.caption.weight(.medium))
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(.primary.opacity(0.08)))
-                            }
+                        HStack(alignment: .firstTextBaseline, spacing: 9) {
+                            Image(systemName: "circle").font(.system(size: 10)).foregroundStyle(.tertiary)
+                            (item.owner.map { Text("\($0): ").fontWeight(.semibold) } ?? Text(""))
+                                + Text(item.task)
                         }
+                        .font(.system(size: 14))
                     }
                 }
             }
+        }
+    }
+
+    // My notes
+
+    @ViewBuilder
+    private var myNotesBody: some View {
+        if isLive {
+            TextEditor(text: $recorder.notepad)
+                .font(.system(size: 14))
+                .scrollContentBackground(.hidden)
+                .frame(minHeight: 220)
+        } else {
+            Text(meeting.userNotes).font(.system(size: 14))
         }
     }
 
@@ -632,51 +867,145 @@ private struct MeetingDetailView: View {
         if lines.isEmpty {
             Text(isLive ? "Listening…" : "No speech was captured.").foregroundStyle(.secondary)
         } else {
-            LazyVStack(alignment: .leading, spacing: 12) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 ForEach(lines) { line in
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         Text(MeetingTranscript.timestamp(line.start))
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.tertiary)
-                            .frame(width: 50, alignment: .leading)
-                        Text(line.speaker.label)
-                            .font(.callout.weight(.semibold))
-                            .foregroundStyle(line.speaker == .me ? .primary : .secondary)
-                            .frame(width: 42, alignment: .leading)
-                        Text(line.text)
+                            .frame(width: 48, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(line.speaker.label).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            Text(line.text).font(.system(size: 14))
+                        }
                     }
+                }
+                if isLive {
+                    Text("Listening…").font(.callout).foregroundStyle(.tertiary)
                 }
             }
         }
     }
 
-    // Mine
+    // Footer, related
 
-    @ViewBuilder
-    private var myNotesBody: some View {
-        if isLive {
-            TextEditor(text: $recorder.notepad)
-                .scrollContentBackground(.hidden)
-                .frame(minHeight: 200)
-        } else if meeting.userNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            Text("You didn't write anything during this meeting — the notes were built from the conversation.")
-                .foregroundStyle(.secondary)
-        } else {
-            Text(meeting.userNotes)
+    private var footer: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "lock")
+            Text(isLive ? "On this Mac · audio is never saved" : "On this Mac · written by Apple Intelligence, which can make mistakes")
         }
+        .font(.caption)
+        .foregroundStyle(.tertiary)
+        .padding(.top, 8)
     }
 
-    // Related
-
-    private var related: [MeetingRecord] { Array(store.series(of: meeting).prefix(5)) }
+    private var related: [MeetingRecord] { Array(store.series(of: meeting).prefix(4)) }
 
     private var relatedSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             Text("Earlier in this series")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
-            ForEach(related) { meeting in
-                MeetingCard(meeting: meeting, isLive: false, query: "") { route = .meeting(meeting.id) }
+                .padding(.leading, 4)
+            VStack(spacing: 0) {
+                ForEach(Array(related.enumerated()), id: \.element.id) { index, meeting in
+                    if index > 0 { RowDivider() }
+                    MeetingRow(meeting: meeting, isLive: false) { route = .meeting(meeting.id) }
+                }
+            }
+            .glassEffect(.regular, in: groupShape)
+        }
+    }
+
+    // Ask
+
+    private var askBar: some View {
+        VStack(spacing: 8) {
+            if !assistant.answer.isEmpty || assistant.isAnswering {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(assistant.question).fontWeight(.semibold).lineLimit(1)
+                        Spacer()
+                        Button { assistant.clear() } label: { Image(systemName: "xmark") }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                    }
+                    if assistant.answer.isEmpty {
+                        SkeletonLines(count: 2)
+                    } else {
+                        ScrollView {
+                            Text(assistant.answer)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 220)
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: 460)
+                .glassEffect(.regular, in: groupShape)
+            } else if askFocused {
+                HStack(spacing: 6) {
+                    ForEach(["What did I commit to?", "List the decisions", "Draft a follow-up email"], id: \.self) { suggestion in
+                        Button(suggestion) {
+                            if suggestion.hasPrefix("Draft") {
+                                draftEmail()
+                            } else {
+                                assistant.question = suggestion
+                                assistant.ask(about: meeting)
+                            }
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles").foregroundStyle(.secondary)
+                TextField("Ask about this meeting", text: $assistant.question)
+                    .textFieldStyle(.plain)
+                    .focused($askFocused)
+                    .onSubmit { assistant.ask(about: meeting) }
+            }
+            .padding(.horizontal, 16)
+            .frame(width: 460, height: 38)
+            .glassEffect(.regular, in: Capsule())
+        }
+        .padding(.bottom, 14)
+        .frame(maxWidth: .infinity)
+        .animation(.smooth(duration: 0.2), value: askFocused)
+    }
+
+    // Actions
+
+    private func regenerate(with template: MeetingTemplate) {
+        var record = meeting
+        record.template = template
+        Task { await recorder.regenerateNotes(for: record) }
+    }
+
+    private func addReminders() {
+        Task {
+            do {
+                let count = try await MeetingReminders.add(actionItems, from: meeting)
+                banner = "Added \(count) action item\(count == 1 ? "" : "s") to Reminders"
+            } catch {
+                banner = error.localizedDescription
+            }
+        }
+    }
+
+    private func draftEmail() {
+        let record = meeting
+        banner = "Drafting a follow-up email…"
+        Task {
+            var body = ""
+            do {
+                for try await text in try await MeetingSummarizer.shared.streamFollowUpEmail(for: record) { body = text }
+                MeetingExport.composeEmail(subject: "Follow-up: \(record.title)", body: body, attendees: record.attendees)
+                banner = "Opened a draft in Mail"
+            } catch {
+                banner = "Couldn't draft the email: \(error.localizedDescription)"
             }
         }
     }
@@ -689,177 +1018,201 @@ private struct MeetingSettingsView: View {
     @ObservedObject private var recorder = MeetingRecorder.shared
     @ObservedObject private var store = MeetingStore.shared
     @State private var calendarStatus = EKEventStore.authorizationStatus(for: .event)
+    @State private var copiedAgentCommand = false
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack {
-                    Button {
-                        route = .home
-                    } label: {
-                        Label("Meetings", systemImage: "chevron.left")
-                    }
-                    .buttonStyle(.glass)
-                    Spacer()
+            Column {
+                HStack(spacing: 10) {
+                    CircleGlassButton(symbol: "chevron.left", help: "Back to meetings") { route = .home }
+                    Text("Meeting Settings").font(.system(size: 26, weight: .bold))
                 }
-                Text("Meeting Settings")
-                    .font(.largeTitle.weight(.bold))
 
-                section("Meeting notes", icon: "person.2.wave.2") {
-                    Toggle("Take meeting notes", isOn: Binding(get: { recorder.isEnabled }, set: { recorder.isEnabled = $0 }))
-                    Text("Turn this off to stop Megaphone from watching for calls or recording anything. Your saved meetings stay here.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                section("Meeting notes") {
+                    row("Take meeting notes", detail: "Off means no call detection, notepad, or recording. Saved meetings stay.") {
+                        Toggle("", isOn: Binding(get: { recorder.isEnabled }, set: { recorder.isEnabled = $0 })).labelsHidden()
+                    }
                 }
 
                 Group {
-                section("When a call starts", icon: "phone.connection") {
-                    Picker("", selection: Binding(get: { recorder.startMode }, set: { recorder.startMode = $0 })) {
-                        ForEach(MeetingRecorder.StartMode.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.radioGroup)
-                    .labelsHidden()
-                    Text("Notes stop on their own when the call ends. A call in a browser asks first unless your calendar has a meeting with a join link right then.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                section("Apps to watch", icon: "app.badge") {
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
-                        ForEach(MeetingApp.defaultCatalog, id: \.id) { app in
-                            Toggle(app.isBrowser ? "\(app.displayName) (Meet, web calls)" : app.displayName, isOn: Binding(
-                                get: { !recorder.disabledAppIDs.contains(app.id) },
-                                set: { on in
-                                    var disabled = recorder.disabledAppIDs
-                                    if on { disabled.remove(app.id) } else { disabled.insert(app.id) }
-                                    recorder.disabledAppIDs = disabled
-                                }
-                            ))
+                    section("When a call starts") {
+                        row("Action") {
+                            Picker("", selection: Binding(get: { recorder.startMode }, set: { recorder.startMode = $0 })) {
+                                ForEach(MeetingRecorder.StartMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                            }
+                            .labelsHidden()
+                            .fixedSize()
                         }
-                    }
-                    .disabled(recorder.startMode == .off)
-                }
-
-                section("During the meeting", icon: "square.and.pencil") {
-                    Toggle("Show the floating notepad", isOn: Binding(get: { recorder.showNotepad }, set: { recorder.showNotepad = $0 }))
-                    Toggle("Show live captions in the notepad", isOn: Binding(get: { recorder.liveCaptions }, set: { recorder.liveCaptions = $0 }))
-                        .disabled(!recorder.showNotepad)
-                }
-
-                section("Notes", icon: "sparkles") {
-                    Picker("Template", selection: Binding(
-                        get: { recorder.defaultTemplate?.rawValue ?? "auto" },
-                        set: { recorder.defaultTemplate = MeetingTemplate(rawValue: $0) }
-                    )) {
-                        Text("Pick from the meeting title").tag("auto")
-                        Divider()
-                        ForEach(MeetingTemplate.allCases, id: \.self) { Text($0.title).tag($0.rawValue) }
-                    }
-                    .frame(maxWidth: 360)
-                    Text("Titles come from your calendar when there's an event; otherwise the notes name the meeting. A title you type is never changed.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                section("Calendar", icon: "calendar") {
-                    Toggle("Use calendar events for titles and attendees", isOn: Binding(get: { recorder.useCalendar }, set: { recorder.useCalendar = $0 }))
-                    HStack {
-                        permissionLabel(calendarStatus == .fullAccess, granted: "Calendar connected", missing: "Calendar not connected")
-                        Spacer()
-                        if calendarStatus == .notDetermined {
-                            Button("Connect Calendar") {
-                                Task {
-                                    _ = await MeetingCalendar.requestAccess()
-                                    calendarStatus = EKEventStore.authorizationStatus(for: .event)
+                        RowDivider()
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Watch these apps")
+                            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
+                                ForEach(MeetingApp.defaultCatalog, id: \.id) { app in
+                                    Toggle(app.displayName, isOn: Binding(
+                                        get: { !recorder.disabledAppIDs.contains(app.id) },
+                                        set: { on in
+                                            var disabled = recorder.disabledAppIDs
+                                            if on { disabled.remove(app.id) } else { disabled.insert(app.id) }
+                                            recorder.disabledAppIDs = disabled
+                                        }
+                                    ))
+                                    .toggleStyle(.checkbox)
                                 }
                             }
-                            .buttonStyle(.glass)
-                        } else if calendarStatus != .fullAccess {
-                            Button("Open Settings") { openPrivacy("Privacy_Calendars") }
+                            Text("Browser calls (Meet, web Zoom, Teams) ask first unless a calendar event with a join link is on.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .padding(16)
+                        .disabled(recorder.startMode == .off)
+                    }
+
+                    section("During the call") {
+                        row("Floating notepad") {
+                            Toggle("", isOn: Binding(get: { recorder.showNotepad }, set: { recorder.showNotepad = $0 })).labelsHidden()
+                        }
+                        RowDivider()
+                        row("Live captions", detail: "Shown in the notepad. You can also turn them on from the notepad.") {
+                            Toggle("", isOn: Binding(get: { recorder.liveCaptions }, set: { recorder.liveCaptions = $0 })).labelsHidden()
+                        }
+                    }
+
+                    section("Notes") {
+                        row("Template", detail: "Titles come from your calendar, otherwise from the notes. Titles you type are never changed.") {
+                            Picker("", selection: Binding(
+                                get: { recorder.defaultTemplate?.rawValue ?? "auto" },
+                                set: { recorder.defaultTemplate = MeetingTemplate(rawValue: $0) }
+                            )) {
+                                Text("Automatic").tag("auto")
+                                Divider()
+                                ForEach(MeetingTemplate.allCases, id: \.self) { Text($0.title).tag($0.rawValue) }
+                            }
+                            .labelsHidden()
+                            .fixedSize()
+                        }
+                    }
+
+                    section("Calendar") {
+                        row("Use calendar events", detail: "Titles, attendees, and recurring-meeting history.") {
+                            Toggle("", isOn: Binding(get: { recorder.useCalendar }, set: { recorder.useCalendar = $0 })).labelsHidden()
+                        }
+                        RowDivider()
+                        row(calendarStatus == .fullAccess ? "Connected" : "Not connected",
+                            detail: calendarStatus == .fullAccess ? accountsDetail : "Google, Outlook, and iCloud calendars work once they're added in System Settings → Internet Accounts.") {
+                            if calendarStatus == .notDetermined {
+                                Button("Connect") {
+                                    Task {
+                                        _ = await MeetingCalendar.requestAccess()
+                                        calendarStatus = EKEventStore.authorizationStatus(for: .event)
+                                    }
+                                }
                                 .buttonStyle(.glass)
+                            } else if calendarStatus != .fullAccess {
+                                Button("Open Settings") { openPrivacy("Privacy_Calendars") }.buttonStyle(.glass)
+                            } else {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                            }
                         }
                     }
-                }
 
-                section("Storage", icon: "folder") {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Notes folder")
-                            Text(store.notesFolder.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
-                                .font(.caption)
+                    section("Storage") {
+                        row("Notes folder", detail: store.notesFolder.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) {
+                            HStack(spacing: 6) {
+                                Button("Show") { NSWorkspace.shared.open(store.notesFolder) }.buttonStyle(.glass)
+                                Button("Change…", action: chooseFolder).buttonStyle(.glass)
+                            }
+                        }
+                        RowDivider()
+                        row("Include transcripts in notes files") {
+                            Toggle("", isOn: Binding(get: { store.includeTranscriptInMarkdown }, set: { store.includeTranscriptInMarkdown = $0 })).labelsHidden()
+                        }
+                        RowDivider()
+                        row("Delete meetings after") {
+                            Picker("", selection: Binding(get: { store.retentionDays }, set: { store.retentionDays = $0 })) {
+                                Text("Never").tag(0)
+                                Text("30 days").tag(30)
+                                Text("90 days").tag(90)
+                                Text("1 year").tag(365)
+                            }
+                            .labelsHidden()
+                            .fixedSize()
+                        }
+                    }
+
+                    section("Use with Claude Code, Codex, or any agent") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Your notes folder explains itself to agents: AGENTS.md describes the layout, index.json lists every meeting, and action-items.md and people.md roll everything up. Point your agent at the folder and ask about your meetings.")
+                                .font(.callout)
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
+                            HStack(spacing: 8) {
+                                Text(agentCommand)
+                                    .font(.system(.callout, design: .monospaced))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 30)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.primary.opacity(0.06)))
+                                Button(copiedAgentCommand ? "Copied" : "Copy") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(agentCommand, forType: .string)
+                                    copiedAgentCommand = true
+                                }
+                                .buttonStyle(.glass)
+                            }
                         }
-                        Spacer()
-                        Button("Show") { NSWorkspace.shared.open(store.notesFolder) }
-                            .buttonStyle(.glass)
-                        Button("Change…", action: chooseFolder)
-                            .buttonStyle(.glass)
+                        .padding(16)
                     }
-                    Text("One Markdown file per meeting, filed by year and month. Works with Obsidian, Notes, and anything that reads Markdown.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Toggle("Include the full transcript in each file", isOn: Binding(
-                        get: { store.includeTranscriptInMarkdown },
-                        set: { store.includeTranscriptInMarkdown = $0 }
-                    ))
-                    Picker("Delete meetings after", selection: Binding(get: { store.retentionDays }, set: { store.retentionDays = $0 })) {
-                        Text("Never").tag(0)
-                        Text("30 days").tag(30)
-                        Text("90 days").tag(90)
-                        Text("1 year").tag(365)
-                    }
-                    .frame(maxWidth: 360)
-                }
-
                 }
                 .disabled(!recorder.isEnabled)
-                .opacity(recorder.isEnabled ? 1 : 0.5)
+                .opacity(recorder.isEnabled ? 1 : 0.55)
 
-                section("Permissions", icon: "lock.shield") {
-                    HStack {
-                        permissionLabel(AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-                                        granted: "Microphone allowed", missing: "Microphone not allowed")
-                        Spacer()
-                        Button("Open Settings") { openPrivacy("Privacy_Microphone") }
-                            .buttonStyle(.glass)
+                section("Permissions") {
+                    row("Microphone", detail: "Hears you.") {
+                        Button("Open Settings") { openPrivacy("Privacy_Microphone") }.buttonStyle(.glass)
                     }
-                    HStack {
-                        Label("System audio — needed to hear the other side of the call", systemImage: "speaker.wave.2")
-                        Spacer()
-                        Button("Open Settings") { openPrivacy("Privacy_ScreenCapture") }
-                            .buttonStyle(.glass)
+                    RowDivider()
+                    row("System audio", detail: "Hears the other side. Listed under Screen & System Audio Recording → System Audio Recording Only. Audio is never saved.") {
+                        Button("Open Settings") { openPrivacy("Privacy_ScreenCapture") }.buttonStyle(.glass)
                     }
-                    Text("macOS lists this under Screen & System Audio Recording → System Audio Recording Only. Audio is transcribed as it plays and never saved.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
             }
-            .padding(24)
         }
     }
 
-    private func section<Content: View>(_ title: String, icon: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label(title, systemImage: icon)
-                .font(.headline)
-            content()
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassEffect(.regular, in: cardShape)
+    private var agentCommand: String {
+        "claude --add-dir \"\(store.notesFolder.path)\""
     }
 
-    private func permissionLabel(_ granted: Bool, granted grantedText: String, missing: String) -> some View {
-        Label(granted ? grantedText : missing, systemImage: granted ? "checkmark.circle.fill" : "exclamationmark.circle")
-            .foregroundStyle(granted ? .green : .orange)
+    private var accountsDetail: String {
+        let accounts = MeetingCalendar.connectedAccounts()
+        return accounts.isEmpty ? "No calendar accounts found." : accounts.joined(separator: ", ")
     }
 
-    private func openPrivacy(_ anchor: String) {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
-            NSWorkspace.shared.open(url)
+    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 4)
+            VStack(alignment: .leading, spacing: 0) { content() }
+                .glassEffect(.regular, in: groupShape)
         }
+    }
+
+    private func row<Trailing: View>(_ title: String, detail: String? = nil, @ViewBuilder trailing: () -> Trailing) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                if let detail {
+                    Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 12)
+            trailing()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .frame(minHeight: 48)
     }
 
     private func chooseFolder() {

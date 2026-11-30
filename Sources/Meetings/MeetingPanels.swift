@@ -32,6 +32,9 @@ final class MeetingPanel: NSPanel {
 final class MeetingPanelController {
     static let shared = MeetingPanelController()
 
+    static let expandedSize = NSSize(width: 340, height: 460)
+    static let pillSize = NSSize(width: 156, height: 44)
+
     private let recorder = MeetingRecorder.shared
     private var notepadPanel: MeetingPanel?
     private var toastPanel: MeetingPanel?
@@ -60,47 +63,57 @@ final class MeetingPanelController {
             notepadPanel?.orderOut(nil)
             notepadPanel = nil
         case .finishing:
-            break
+            // The notepad turns into "Writing notes…" until the notes land.
+            if notepadPanel != nil { resize(to: Self.expandedSize) }
         }
     }
 
     func showNotepad() {
         if let notepadPanel {
+            resize(to: Self.expandedSize)
             notepadPanel.orderFrontRegardless()
             return
         }
-        let panel = MeetingPanel(size: NSSize(width: 340, height: 420))
-        panel.contentView = NSHostingView(rootView: MeetingNotepadView(onCollapse: { [weak panel] collapsed in
-            guard let panel else { return }
-            // Keep the top edge pinned while the panel grows or shrinks.
-            var frame = panel.frame
-            let height: CGFloat = collapsed ? 64 : 420
-            frame.origin.y += frame.height - height
-            frame.size.height = height
-            panel.setFrame(frame, display: true, animate: true)
+        let panel = MeetingPanel(size: Self.expandedSize)
+        panel.contentView = NSHostingView(rootView: MeetingNotepadView(onCollapse: { [weak self] collapsed in
+            self?.resize(to: collapsed ? Self.pillSize : Self.expandedSize)
         }).environmentObject(recorder))
         position(panel, below: 8)
+        // Remember where the user drags it, across meetings.
+        panel.setFrameAutosaveName("MegaphoneMeetingNotepad")
+        panel.setContentSize(Self.expandedSize)
         panel.orderFrontRegardless()
         notepadPanel = panel
+    }
+
+    /// Resizes the notepad keeping its top-right corner where it is.
+    private func resize(to size: NSSize) {
+        guard let panel = notepadPanel else { return }
+        var frame = panel.frame
+        frame.origin.x += frame.width - size.width
+        frame.origin.y += frame.height - size.height
+        frame.size = size
+        panel.setFrame(frame, display: true, animate: true)
     }
 
     private enum Toast { case detected, finished }
 
     private func showToast(_ kind: Toast) {
         hideToast()
-        let panel = MeetingPanel(size: NSSize(width: 340, height: 74))
+        let lifetime: TimeInterval = kind == .detected ? 30 : 12
+        let panel = MeetingPanel(size: NSSize(width: 340, height: 84))
         let view: AnyView
         switch kind {
         case .detected:
-            view = AnyView(MeetingDetectedToast().environmentObject(recorder))
+            view = AnyView(MeetingDetectedToast(lifetime: lifetime).environmentObject(recorder))
         case .finished:
-            view = AnyView(MeetingFinishedToast(onOpen: { [weak self] record in
+            view = AnyView(MeetingFinishedToast(lifetime: lifetime, onOpen: { [weak self] record in
                 self?.hideToast()
                 MeetingsNavigator.open(record)
             }).environmentObject(recorder))
         }
         panel.contentView = NSHostingView(rootView: view)
-        position(panel, below: notepadPanel == nil ? 8 : 436)
+        position(panel, below: notepadPanel == nil ? 8 : (notepadPanel!.frame.height + 16))
         panel.orderFrontRegardless()
         toastPanel = panel
 
@@ -110,7 +123,7 @@ final class MeetingPanelController {
             self?.hideToast()
         }
         toastDismissal = dismissal
-        DispatchQueue.main.asyncAfter(deadline: .now() + (kind == .detected ? 30 : 10), execute: dismissal)
+        DispatchQueue.main.asyncAfter(deadline: .now() + lifetime, execute: dismissal)
     }
 
     private func hideToast() {
@@ -146,164 +159,318 @@ extension Notification.Name {
 
 // MARK: - Notepad
 
+private let panelShape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+
 private struct MeetingNotepadView: View {
     @EnvironmentObject private var recorder: MeetingRecorder
     let onCollapse: (Bool) -> Void
     @State private var collapsed = false
-    @FocusState private var notesFocused: Bool
-
-    private let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+    @State private var showLastTime = false
 
     var body: some View {
-        VStack(spacing: 10) {
-            header
-            if !collapsed {
-                titleField
-                notesEditor
-                caption
+        Group {
+            if collapsed, recorder.phase == .recording {
+                pill
+            } else if recorder.phase == .finishing {
+                finishing
+            } else {
+                expanded
             }
         }
-        .padding(14)
-        .frame(width: 340, height: collapsed ? 64 : 420, alignment: .top)
-        .glassEffect(.regular, in: shape)
-        .animation(.smooth(duration: 0.25), value: collapsed)
         .onChange(of: collapsed) { _, isCollapsed in onCollapse(isCollapsed) }
     }
 
-    private var header: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(recorder.phase == .recording ? Color.red : Color.secondary)
-                .frame(width: 9, height: 9)
-                .phaseAnimator([false, true]) { dot, pulse in dot.opacity(pulse ? 0.35 : 1) }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(recorder.phase == .finishing ? "Writing notes…" : "Taking notes")
-                    .font(.callout.weight(.semibold))
-                if let started = recorder.current?.startedAt {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        Text("\(recorder.current?.sourceApp ?? "Meeting") · \(MeetingTranscript.timestamp(context.date.timeIntervalSince(started)))")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+    // Collapsed: level bars + timer; click to open.
+    private var pill: some View {
+        Button {
+            collapsed = false
+        } label: {
+            HStack(spacing: 10) {
+                LevelBars(level: recorder.audioLevel)
+                timer
+            }
+            .frame(width: MeetingPanelController.pillSize.width, height: MeetingPanelController.pillSize.height)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Capsule())
+        .help("Show notepad")
+    }
+
+    private var expanded: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                LevelBars(level: recorder.audioLevel)
+                timer
+                Spacer()
+                Button { collapsed = true } label: {
+                    Image(systemName: "chevron.up").frame(width: 14, height: 14)
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .help("Shrink to a pill")
+            }
+            .frame(height: 28)
+
+            if let last = recorder.lastTime { lastTimeCard(last) }
+
+            TextField("Untitled meeting", text: Binding(
+                get: { recorder.current?.title ?? "" },
+                set: { recorder.rename(to: $0) }
+            ))
+            .textFieldStyle(.plain)
+            .font(.system(size: 18, weight: .semibold))
+
+            ZStack(alignment: .topLeading) {
+                if recorder.notepad.isEmpty {
+                    Text("Jot anything. Megaphone uses your notes to write better ones.")
+                        .foregroundStyle(.tertiary)
+                        .padding(.top, 1)
+                        .allowsHitTesting(false)
+                }
+                TextEditor(text: $recorder.notepad)
+                    .scrollContentBackground(.hidden)
+            }
+            .font(.system(size: 14))
+            .frame(maxHeight: .infinity)
+
+            if recorder.isCatchingUp || !recorder.catchUp.isEmpty { catchUpCard }
+            if recorder.liveCaptions, !recorder.liveCaption.isEmpty {
+                Text(recorder.liveCaption)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .transition(.opacity)
+            }
+            controls
+        }
+        .padding(16)
+        .frame(width: MeetingPanelController.expandedSize.width, height: MeetingPanelController.expandedSize.height, alignment: .top)
+        .glassEffect(.regular, in: panelShape)
+        .animation(.smooth(duration: 0.2), value: recorder.catchUp.isEmpty)
+    }
+
+    private var timer: some View {
+        Group {
+            if let started = recorder.current?.startedAt {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text(MeetingTranscript.timestamp(context.date.timeIntervalSince(started)))
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func lastTimeCard(_ last: MeetingRecord) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.smooth(duration: 0.2)) { showLastTime.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "clock.arrow.circlepath")
+                    Text("Last time · \(last.startedAt.formatted(.relative(presentation: .named)))")
+                    Spacer()
+                    Image(systemName: showLastTime ? "chevron.up" : "chevron.down").font(.caption2)
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if showLastTime {
+                if let summary = last.notes?.summary, !summary.isEmpty {
+                    Text(summary).font(.caption)
+                }
+                let open = last.notes?.actionItems ?? last.rollingState.actionItems
+                ForEach(Array(open.prefix(4).enumerated()), id: \.offset) { _, item in
+                    Text("• " + (item.owner.map { "\($0): " } ?? "") + item.task).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.primary.opacity(0.05)))
+    }
+
+    private var catchUpCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label("Catching you up", systemImage: "sparkles").font(.caption.weight(.semibold))
+                Spacer()
+                Button { recorder.dismissCatchUp() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+            }
+            .foregroundStyle(.secondary)
+            if recorder.catchUp.isEmpty {
+                ProgressView().controlSize(.small)
+            } else {
+                ScrollView {
+                    Text(recorder.catchUp)
+                        .font(.callout)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 110)
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.primary.opacity(0.05)))
+    }
+
+    private var controls: some View {
+        HStack(spacing: 6) {
+            Button { recorder.toggleCaptions() } label: {
+                Image(systemName: recorder.liveCaptions ? "captions.bubble.fill" : "captions.bubble")
+                    .frame(width: 16, height: 16)
+            }
+            .help(recorder.liveCaptions ? "Hide live captions" : "Show live captions")
+            Button { recorder.catchMeUp() } label: {
+                Label("Catch me up", systemImage: "sparkles")
+            }
+            .disabled(recorder.isCatchingUp)
+            .help("A quick summary of what's happening now")
+            Spacer()
+            StopButton { recorder.stop() }
+        }
+        .buttonStyle(.glass)
+        .controlSize(.regular)
+    }
+
+    private var finishing: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("Writing notes on this Mac…", systemImage: "sparkles")
+                .font(.headline)
+            if let notes = recorder.current?.notes, !notes.summary.isEmpty {
+                Text(notes.summary).font(.callout).foregroundStyle(.secondary).transition(.opacity)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(0..<4, id: \.self) { index in
+                        RoundedRectangle(cornerRadius: 4).fill(.primary.opacity(0.08))
+                            .frame(width: index == 3 ? 140 : nil, height: 10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }
+            if !recorder.notepad.isEmpty {
+                Text("Your notes").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(recorder.notepad).font(.callout).lineLimit(6)
+            }
             Spacer()
-            Button {
-                collapsed.toggle()
-            } label: {
-                Image(systemName: collapsed ? "chevron.down" : "chevron.up")
-            }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .help(collapsed ? "Show notepad" : "Collapse")
-
-            Button {
-                recorder.stop()
-            } label: {
-                Image(systemName: "stop.fill")
-            }
-            .buttonStyle(.glassProminent)
-            .buttonBorderShape(.circle)
-            .tint(.red)
-            .disabled(recorder.phase != .recording)
-            .help("End meeting and write notes")
+            Button("Open meeting") { MeetingsNavigator.open(recorder.current) }
+                .buttonStyle(.glass)
         }
+        .padding(18)
+        .frame(width: MeetingPanelController.expandedSize.width, height: MeetingPanelController.expandedSize.height, alignment: .topLeading)
+        .glassEffect(.regular, in: panelShape)
     }
+}
 
-    private var titleField: some View {
-        TextField("Title", text: Binding(
-            get: { recorder.current?.title ?? "" },
-            set: { recorder.rename(to: $0) }
-        ))
-        .textFieldStyle(.plain)
-        .font(.title3.weight(.semibold))
+/// Stop: neutral until hovered, red when the pointer is on it.
+private struct StopButton: View {
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Label("Stop", systemImage: "stop.fill")
+        }
+        .tint(hovering ? .red : nil)
+        .buttonStyle(.glassProminent)
+        .onHover { hovering = $0 }
+        .help("End the meeting and write notes")
     }
+}
 
-    private var notesEditor: some View {
-        ZStack(alignment: .topLeading) {
-            if recorder.notepad.isEmpty {
-                Text("Jot down anything that matters.\nMegaphone writes up the rest.")
-                    .foregroundStyle(.tertiary)
-                    .padding(.top, 1)
-                    .allowsHitTesting(false)
+/// Five bars driven by the call's loudness; flat when nobody is talking.
+private struct LevelBars: View {
+    let level: Float
+    private let weights: [CGFloat] = [0.55, 0.85, 1.0, 0.75, 0.5]
+
+    var body: some View {
+        HStack(spacing: 2.5) {
+            ForEach(weights.indices, id: \.self) { index in
+                Capsule()
+                    .fill(.primary.opacity(level > 0.05 ? 0.9 : 0.35))
+                    .frame(width: 3, height: 4 + 14 * CGFloat(level) * weights[index])
             }
-            TextEditor(text: $recorder.notepad)
-                .scrollContentBackground(.hidden)
-                .focused($notesFocused)
         }
-        .font(.body)
-        .frame(maxHeight: .infinity)
-    }
-
-    @ViewBuilder
-    private var caption: some View {
-        if recorder.liveCaptions, !recorder.liveCaption.isEmpty {
-            Text(recorder.liveCaption)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.primary.opacity(0.06)))
-                .transition(.opacity)
-        }
+        .frame(height: 18)
+        .animation(.easeOut(duration: 0.12), value: level)
     }
 }
 
 // MARK: - Toasts
 
-private struct MeetingDetectedToast: View {
-    @EnvironmentObject private var recorder: MeetingRecorder
+/// Shrinking bar showing how long a toast stays.
+private struct CountdownBar: View {
+    let lifetime: TimeInterval
+    @State private var progress: CGFloat = 1
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "waveform.badge.mic")
-                .font(.title2)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("\(recorder.prompt?.displayName ?? "Call") detected")
-                    .font(.callout.weight(.semibold))
-                Text("Take notes for this meeting?")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Not now") { recorder.dismissPrompt() }
-                .buttonStyle(.glass)
-            Button("Take notes") { recorder.acceptPrompt() }
-                .buttonStyle(.glassProminent)
+        GeometryReader { proxy in
+            Capsule()
+                .fill(.primary.opacity(0.18))
+                .frame(width: proxy.size.width * progress, height: 3)
         }
-        .padding(14)
-        .frame(width: 340, height: 74)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .frame(height: 3)
+        .onAppear { withAnimation(.linear(duration: lifetime)) { progress = 0 } }
+    }
+}
+
+private struct MeetingDetectedToast: View {
+    @EnvironmentObject private var recorder: MeetingRecorder
+    let lifetime: TimeInterval
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                Image(systemName: "phone.connection").font(.title3)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("\(recorder.prompt?.displayName ?? "A call") is on").font(.callout.weight(.semibold))
+                    Text("Take notes for this meeting?").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Not now") { recorder.dismissPrompt() }.buttonStyle(.glass)
+                Button("Take notes") { recorder.acceptPrompt() }.buttonStyle(.glass)
+            }
+            CountdownBar(lifetime: lifetime)
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 14)
+        .padding(.bottom, 8)
+        .frame(width: 340)
+        .glassEffect(.regular, in: panelShape)
     }
 }
 
 private struct MeetingFinishedToast: View {
     @EnvironmentObject private var recorder: MeetingRecorder
+    let lifetime: TimeInterval
     let onOpen: (MeetingRecord) -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.title2)
-                .foregroundStyle(.green)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Notes ready")
-                    .font(.callout.weight(.semibold))
-                Text(recorder.justFinished?.title ?? "")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+        VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                Image(systemName: "checkmark.circle.fill").font(.title3).foregroundStyle(.green)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(recorder.justFinished?.title ?? "Notes ready").font(.callout.weight(.semibold)).lineLimit(1)
+                    Text(recorder.justFinished?.notes?.summary ?? "Notes are ready")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                Button("Open") {
+                    if let record = recorder.justFinished { onOpen(record) }
+                    recorder.dismissFinished()
+                }
+                .buttonStyle(.glass)
             }
-            Spacer()
-            Button("Open") {
-                if let record = recorder.justFinished { onOpen(record) }
-                recorder.dismissFinished()
-            }
-            .buttonStyle(.glassProminent)
+            CountdownBar(lifetime: lifetime)
         }
-        .padding(14)
-        .frame(width: 340, height: 74)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .padding(.horizontal, 14)
+        .padding(.top, 14)
+        .padding(.bottom, 8)
+        .frame(width: 340)
+        .glassEffect(.regular, in: panelShape)
     }
 }
