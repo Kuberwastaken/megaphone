@@ -1420,14 +1420,14 @@ struct DictionarySettingsView: View {
 
                 SettingsCard("Exact Corrections", icon: "arrow.left.arrow.right") {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("For words speech consistently hears the wrong way, add one replacement per line using “heard → wanted”.")
+                        Text("For words speech consistently hears the wrong way, add one replacement per line: what it heard, an arrow, then what you want. Type -> or > (→ and => also work); no quotes needed. Corrections apply in every cleanup mode.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         TextEditor(text: $appState.wordCorrections)
                             .font(.system(.body, design: .monospaced))
                             .frame(minHeight: 70, maxHeight: 130)
                             .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
-                        Text("Example: mega phone → Megaphone")
+                        Text("Example: mega phone -> Megaphone")
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                     }

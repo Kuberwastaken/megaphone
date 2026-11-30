@@ -158,6 +158,18 @@ enum TranscriptTidierTests {
             .init(spoken: "jason", replacement: "JSON"),
             .init(spoken: "cube air", replacement: "Kuber")
         ])
+
+        // A plain ">" works, and quotes copied from the example are ignored (#18).
+        let lenient = TranscriptTidier.CorrectionMapping.parse("""
+        versel > Vercel
+        “cuban eats → Kubernetes”
+        "next" -> "Next.js"
+        """)
+        expectEqual(lenient, [
+            .init(spoken: "versel", replacement: "Vercel"),
+            .init(spoken: "cuban eats", replacement: "Kubernetes"),
+            .init(spoken: "next", replacement: "Next.js")
+        ])
     }
 
     private static func testCorrectionApplication() {

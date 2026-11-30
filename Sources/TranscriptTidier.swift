@@ -28,14 +28,20 @@ struct TranscriptTidier {
                     separator = "=>"
                 } else if line.contains("→") {
                     separator = "→"
+                } else if line.contains(">") {
+                    separator = ">"
                 } else {
                     return nil
                 }
 
+                // Quotes copied along with the example in Settings are not
+                // part of what was heard or wanted.
+                let trimmed = CharacterSet.whitespacesAndNewlines
+                    .union(CharacterSet(charactersIn: "\"'“”‘’"))
                 let parts = line.components(separatedBy: separator)
                 guard parts.count == 2 else { return nil }
-                let spoken = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-                let replacement = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+                let spoken = parts[0].trimmingCharacters(in: trimmed)
+                let replacement = parts[1].trimmingCharacters(in: trimmed)
                 guard !spoken.isEmpty, !replacement.isEmpty else { return nil }
 
                 let identity = spoken.folding(
