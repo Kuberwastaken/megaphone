@@ -20,83 +20,86 @@
   <img src="Resources/demo.gif" alt="Megaphone demo" width="600">
 </p>
 
-<div align="center">
-
-Hold `Fn`, speak, and let go. Megaphone types the result into whatever app you're using.
-
-</div>
+<p align="center">
+  Hold <code>Fn</code>, speak, and let go. Megaphone types the result into whatever app you're using.
+</p>
 
 ---
 
 ## One-line install
 
+Downloads the latest release, clears the [quarantine flag](#manual-installation), installs to `/Applications`, and launches in one go:
+
 ```bash
 curl -L -o /tmp/Megaphone.dmg https://github.com/Kuberwastaken/megaphone/releases/latest/download/Megaphone.dmg && xattr -c /tmp/Megaphone.dmg && hdiutil attach /tmp/Megaphone.dmg -nobrowse -mountpoint /tmp/megaphone-dmg -quiet && rm -rf /Applications/Megaphone.app && ditto /tmp/megaphone-dmg/Megaphone.app /Applications/Megaphone.app && hdiutil detach /tmp/megaphone-dmg -quiet && rm /tmp/Megaphone.dmg && open /Applications/Megaphone.app
 ```
 
-Downloads the latest release, clears the [quarantine flag](#installing-manual), installs to /Applications, and launches — all in one paste:
-
+> [!NOTE]
+> *Recent updates (v1.2.0, see the [changelog](CHANGELOG.md)):*
+> - **Excluded Apps** — pick apps where your dictation shortcut stays out of the way and the keys pass straight through.
+> - **Pause Punctuation** — keep, trim, or remove the commas, ellipses, and sentence breaks the speech model adds when you pause.
+> - **Exact Corrections everywhere** — corrections now apply in every cleanup mode, and a plain `>` works as the arrow.
+> - **Menu bar icon fix** — turning on "Show menu bar icon" shows it right away.
 
 ## Why I built this
 
-I came across [Inscribe's benchmark of Apple's new Speech APIs](https://get-inscribe.com/blog/apple-speech-api-benchmark.html) while scrolling Hacker News, and the results caught me off guard.
+I came across [Inscribe's benchmark of Apple's new Speech APIs](https://get-inscribe.com/blog/apple-speech-api-benchmark.html) on Hacker News, and the numbers caught me off guard.
 
-Across 5,559 LibriSpeech utterances, Apple's new **SpeechAnalyzer** reached a **2.12% word error rate**. That beat Whisper Small at 3.74%, Whisper Base at 5.42%, and Apple's older `SFSpeechRecognizer` at 9.02%. It also ran roughly **three times faster than Whisper Small**, completely on-device.
+Across 5,559 LibriSpeech utterances, Apple's **SpeechAnalyzer** hit a **2.12% word error rate** -- beating Whisper Small (3.74%), Whisper Base (5.42%), and Apple's older `SFSpeechRecognizer` (9.02%), while running roughly **3× faster than Whisper Small**, completely on-device.
 
-Apple had quietly shipped a genuinely excellent speech model as part of macOS, but very few apps seemed to be using it. Meanwhile, many dictation apps were still charging monthly subscriptions to send recordings to cloud-hosted Whisper APIs.
+Apple had quietly shipped a genuinely great speech model inside macOS, yet almost no apps were using it. Meanwhile, dictation apps were still charging monthly subscriptions to send your voice to cloud-hosted Whisper APIs.
 
 That felt a little silly, so I built Megaphone.
 
-Megaphone started from [FreeFlow](https://github.com/zachlatta/freeflow) at [its final shared PR, #250](https://github.com/zachlatta/freeflow/pull/250). I inherited the `Fn` hold shortcut and dictation surface, then took the app in a different direction. I replaced the cloud transcription stack with streaming Apple SpeechAnalyzer and added Apple Foundation Models cleanup and inline commands, Dictionary learning, wake-phrase handling, a deterministic fallback, test coverage, updater hardening, the compatibility launcher, the website, and release automation.
+Megaphone started as a fork of [FreeFlow](https://github.com/zachlatta/freeflow) at [our final shared PR (#250)](https://github.com/zachlatta/freeflow/pull/250) and has since evolved into a fully featured local dictation app of its own.
 
-## Installing-Manual
+## Manual installation
 
-1. [Download Latest Megaphone.dmg](https://github.com/Kuberwastaken/megaphone/releases/latest/download/Megaphone.dmg).
-2. Read the section below, because macOS is about to call this app malware.
-3. Open the DMG and drag Megaphone into your Applications folder.
-4. Launch it, walk through setup, and grant the microphone and accessibility permissions.
-5. Hold `Fn` and start talking. Apple's speech model for your language downloads automatically the first time you use it.
+1. [Download the latest `Megaphone.dmg`](https://github.com/Kuberwastaken/megaphone/releases/latest/download/Megaphone.dmg).
+2. Check the Gatekeeper note below — macOS is about to treat this app like malware.
+3. Open the DMG and drag **Megaphone** into your `Applications` folder.
+4. Launch the app, walk through setup, and grant **Microphone** and **Accessibility** permissions.
+5. Hold `Fn` and start talking. Apple's speech model for your language downloads automatically on first use.
 
-If your Mac is on macOS 15 or earlier, Megaphone opens with a message explaining that macOS 26 is required — SpeechAnalyzer only exists on macOS 26 (Tahoe) and later, so there is unfortunately no way to support older systems.
+> **macOS 15 or earlier:** Megaphone will open with a compatibility notice. Because `SpeechAnalyzer` was introduced in macOS 26 (Tahoe), older versions of macOS cannot be supported.
 
-Getting macOS to *not* scream about an app requires notarization, and notarization requires a $99/year Apple Developer membership. Sooo
+### Bypassing the macOS warning
 
-**Option 1 — one command.** Clear the quarantine flag before opening the DMG:
+Preventing macOS from flagging an app requires notarization, which costs $99/year for an Apple Developer membership. Until that's in place, you have three ways past the warning:
 
-```bash
-xattr -d com.apple.quarantine ~/Downloads/Megaphone.dmg
-```
+- **Option 1 — Terminal (fastest):** Clear the quarantine flag before opening the DMG:
+  ```bash
+  xattr -d com.apple.quarantine ~/Downloads/Megaphone.dmg
+  ```
+- **Option 2 — System Settings:** Open the app once, dismiss the warning, then go to **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**.
+- **Option 3 — Build it yourself:** [Build from source](#building-from-source). Locally compiled apps bypass Gatekeeper entirely.
 
-**Option 2 — clicking things.** Open the app once, dismiss the warning, then go to System Settings → Privacy & Security, scroll down, and hit **Open Anyway**.
-
-**Option 3 — trust no one.** [Build it from source](#building-from-source). Locally built apps skip the warning entirely.
-
-Releases *are* signed with a persistent certificate, so macOS permissions you grant survive updates
+Releases *are* signed with a persistent certificate, so the permissions you grant survive future updates.
 
 ## Features
 
-* **Fully on-device transcription** — Apple's speech model processes your audio directly on your Mac. There is no transcription API, API key, or internet connection required.
-* **Results as soon as you stop speaking** — Megaphone streams audio into the analyzer while you're talking, so most of the work is already done by the time you release the shortcut.
-* **Hold-to-talk or toggle mode** — hold `Fn` to dictate, or press `Command-Fn` to start and stop recording. Both shortcuts can be changed.
-* **Smart on-device cleanup** — Apple's Foundation Models framework removes fillers, resolves self-corrections, and fixes punctuation without uploading your transcript. Setup checks whether Apple Intelligence is ready and can open its System Settings pane; a deterministic Basic mode is always available as a fast fallback.
-* **Inline AI (Alpha)** — hold your dictation shortcut and begin with “Hey Megaphone” to ask a question, generate text, or transform the sentence you just dictated (for example, “make that formal”). Megaphone uses recent text and active-app context on device. The shorter “Megaphone” trigger is optional, and common recognition slips are handled automatically.
-* **A personal Dictionary** — add names and technical terms yourself, or let Megaphone learn the words you use often. Exact corrections and trigger phrases handle the stubborn edge cases.
-* **Multiple languages** — choose any language supported by Apple's on-device model. Megaphone handles the required model downloads from Settings.
-* **Plenty of settings** — configure shortcuts, apps where the shortcuts should stay out of the way, how much pause punctuation to keep, sounds, the recording overlay, clipboard behaviour, voice macros, and more.
+- **Fully on-device transcription** — Apple's speech model processes audio directly on your Mac. No API keys, accounts, or internet connection required.
+- **Near-instant results** — Audio streams into `SpeechAnalyzer` while you speak, so most of the transcription is already finished when you let go.
+- **Hold-to-talk or toggle mode** — Hold `Fn` to dictate, or press `Command` + `Fn` to toggle recording. Both shortcuts are customizable.
+- **Smart on-device cleanup** — Apple's Foundation Models framework strips fillers, resolves self-corrections, and fixes punctuation locally. Setup verifies whether Apple Intelligence is ready (with a shortcut to System Settings), and a fast deterministic **Basic Cleanup** mode is always available as a fallback.
+- **Inline AI (Alpha)** — Hold your shortcut and start with *"Hey Megaphone"* to ask a question, draft text, or transform what you just dictated (for example, *"make that formal"*). It reads recent text and active-app context entirely on-device, with an optional shorter *"Megaphone"* trigger and automatic recovery for common misrecognitions.
+- **Personal dictionary** — Add names and technical jargon manually, or let Megaphone learn words you use often. Exact replacements and trigger phrases handle stubborn edge cases.
+- **Multi-language support** — Pick any language supported by Apple's on-device model. Megaphone manages model downloads directly from Settings.
+- **Deep customization** — Configure shortcuts, per-app exclusions, pause punctuation, sound effects, the recording overlay, clipboard behavior, voice macros, and more.
 
 ## Why it feels fast
 
-There are two Apple models in the loop, but Megaphone does its best not to make you wait around for either of them.
+Megaphone keeps two Apple models in the loop without making you wait around for either of them.
 
-**SpeechAnalyzer** listens as you speak instead of starting after you let go of `Fn`. At the same time, Megaphone prewarms Apple's on-device **Foundation Models** language model. By the time you finish a sentence, transcription is mostly done and the cleanup model is already awake.
+**SpeechAnalyzer** transcribes live as you speak rather than waiting until you release `Fn`. At the same time, Megaphone prewarms Apple's on-device **Foundation Models** session. By the time you finish a sentence, transcription is nearly complete and the cleanup model is already awake.
 
-Smart Cleanup gets the literal transcript and does the bits that need some judgement: dropping abandoned starts, understanding “Thursday — no, Wednesday,” preserving technical syntax, and leaving your actual meaning alone. Short dictations have a tight 2.5-second cleanup budget; longer ones get up to 4 seconds.
+**Smart Cleanup** takes the raw transcript and handles the parts that need judgment - cutting abandoned starts, resolving *"Thursday, no, Wednesday,"* preserving technical syntax, and leaving your meaning intact. Short dictations run on a strict 2.5-second budget; longer ones get up to 4 seconds.
 
-There is also a small, deliberately boring cleanup engine built into Megaphone. It removes obvious `um`s, stutters, repeated words, and awkward spacing without asking a language model anything. It powers **Basic Cleanup**, and it is also the safety net when Apple Intelligence is switched off, still downloading, or simply takes too long. So Smart can be clever when it helps, while the deterministic pass makes sure dictation never gets held hostage by cleverness.
+Underneath that sits a deliberately simple, deterministic cleanup engine. It strips obvious *"um"*s, stutters, repeated words, and awkward spacing without touching an LLM. It powers **Basic Cleanup** and acts as a safety net whenever Apple Intelligence is disabled, downloading, or slow to respond. Smart Cleanup steps in when it helps, while the deterministic pass makes sure your dictation is never held hostage by an LLM.
 
 ## The transcription engine
 
-SpeechAnalyzer is Apple's new speech-to-text API, introduced with macOS 26 and iOS 26. It appears to use the same underlying technology as Apple's system dictation, and it performs remarkably well.
+`SpeechAnalyzer` is Apple's speech-to-text API introduced in macOS 26 and iOS 26. Built on the same underlying stack as Apple's system dictation, it delivers standout accuracy on-device:
 
 | Engine                            | WER (clean) | WER (noisy) |
 | --------------------------------- | ----------: | ----------: |
@@ -105,26 +108,24 @@ SpeechAnalyzer is Apple's new speech-to-text API, introduced with macOS 26 and i
 | Whisper Base                      |       5.42% |      12.51% |
 | Apple SFSpeechRecognizer (legacy) |       9.02% |      16.25% |
 
-<sub>Word error rate on LibriSpeech, measured by [Inscribe](https://get-inscribe.com/blog/apple-speech-api-benchmark.html) on an M2 Pro. Lower is better.</sub>
+<sub>Word error rate on LibriSpeech, benchmarked by [Inscribe](https://get-inscribe.com/blog/apple-speech-api-benchmark.html) on an M2 Pro. Lower is better.</sub>
 
-The accuracy is only part of what makes it useful:
+Accuracy is only half the story:
 
-* **It's fast.** SpeechAnalyzer runs much faster than real time on Apple silicon—around three times faster than Whisper Small in Inscribe's testing. Because Megaphone processes audio while you're speaking, there is usually very little left to do afterwards.
-* **It's private by default.** Transcription runs on-device. Your recordings are not uploaded to a server.
-* **It's free to use.** There is no per-minute API bill. Apple provides the model with the operating system, and each language only needs to be downloaded once.
-* **It's a proper native API.** Apple provides an async Swift interface through `SpeechAnalyzer` and `SpeechTranscriber`, including streaming input, partial and final results, contextual vocabulary hints, and automatic model asset management.
+- **Fast** — Runs roughly 3× faster than Whisper Small on Apple silicon. Combined with live streaming, there's barely any latency left once you stop speaking.
+- **Private by default** — Everything stays on your Mac; no audio ever touches a remote server.
+- **Free to use** — No per-minute API fees. Apple ships the framework with macOS, and each language model is a one-time download.
+- **Native Swift API** — `SpeechAnalyzer` and `SpeechTranscriber` expose a clean async Swift interface with streaming audio, partial and final results, contextual vocabulary hints, and automatic asset management.
 
 As far as I know, Megaphone is one of the first general-purpose dictation apps built entirely around it.
 
 ## Privacy
 
-Megaphone does not have a server.
+Megaphone has no server.
 
-Transcription happens entirely on your Mac, and recorded audio never leaves your computer.
+Audio is transcribed locally via `SpeechAnalyzer`, and **Smart Cleanup** runs on-device through Apple's Foundation Models framework. When Apple Intelligence isn't available, Megaphone falls back to deterministic code — not a third model or remote API.
 
-Smart Cleanup also runs on-device through Apple's Foundation Models framework. If Apple Intelligence is disabled, unavailable, or still downloading, Megaphone automatically uses its deterministic Basic cleanup instead. Megaphone exposes no cloud configuration and requires no account or API key.
-
-The two stages have different jobs: SpeechAnalyzer turns audio into words, then Foundation Models tidies those words. The fallback tidier is ordinary code, not a third model. None of the three sends your audio or transcript to Megaphone, because there is nowhere to send it.
+There are no cloud endpoints, accounts, or API keys to configure. Neither your audio nor your transcripts can be sent to Megaphone, because there is nowhere to send them.
 
 ## Building from source
 
@@ -137,17 +138,13 @@ make run
 
 ## Credits
 
-Megaphone started from [**FreeFlow**](https://github.com/zachlatta/freeflow) at [PR #250](https://github.com/zachlatta/freeflow/pull/250), the last FreeFlow PR in our shared history. The `Fn` hold shortcut and original dictation surface came from FreeFlow.
+Huge thanks to [**Zach Latta**](https://github.com/zachlatta), [@marcbodea](https://github.com/marcbodea), and everyone who contributed to FreeFlow. If you need a cloud-backed dictation app that supports older macOS versions or Intel Macs, use FreeFlow, it's excellent.
 
-A huge thank you to [**Zach Latta**](https://github.com/zachlatta), [@marcbodea](https://github.com/marcbodea), and everyone who has contributed to FreeFlow.
-
-If you need a cloud-provider-based dictation app that supports older versions of macOS or Intel Macs, use FreeFlow. It's excellent.
-
-Thanks as well to [Inscribe](https://get-inscribe.com/blog/apple-speech-api-benchmark.html) for publishing the benchmark that made me realise how good Apple's new speech model was.
+Thanks as well to [Inscribe](https://get-inscribe.com/blog/apple-speech-api-benchmark.html) for publishing the benchmark that highlighted how capable Apple's new speech model is.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT - see [LICENSE](LICENSE).
 
 ---
 
