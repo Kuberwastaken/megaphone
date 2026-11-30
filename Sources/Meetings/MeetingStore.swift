@@ -109,6 +109,7 @@ final class MeetingStore: ObservableObject {
             }
             .sorted { $0.startedAt > $1.startedAt }
         pruneExpired()
+        if !meetings.isEmpty { scheduleLibraryIndex() }
     }
 
     // MARK: Saving
@@ -145,6 +146,7 @@ final class MeetingStore: ObservableObject {
             meetings.insert(record, at: 0)
             meetings.sort { $0.startedAt > $1.startedAt }
         }
+        scheduleLibraryIndex()
     }
 
     func delete(_ record: MeetingRecord) {
@@ -155,6 +157,40 @@ final class MeetingStore: ObservableObject {
             removeEmptyFolders(above: url)
         }
         meetings.removeAll { $0.id == record.id }
+        scheduleLibraryIndex()
+    }
+
+    // MARK: Agent-readable index
+
+    private var indexWork: DispatchWorkItem?
+
+    /// Rewrites AGENTS.md, CLAUDE.md, index.json, index.md, action-items.md,
+    /// and people.md at the root of the notes folder, a moment after the last
+    /// change (live meetings save often).
+    private func scheduleLibraryIndex() {
+        indexWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.writeLibraryIndex() }
+        indexWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+    }
+
+    func writeLibraryIndex() {
+        let records = meetings
+        let files: [String: String] = [
+            "AGENTS.md": MeetingLibraryIndex.agentsMarkdown + "\n",
+            "CLAUDE.md": MeetingLibraryIndex.claudeMarkdown + "\n",
+            "index.json": MeetingLibraryIndex.json(records),
+            "index.md": MeetingLibraryIndex.indexMarkdown(records),
+            "action-items.md": MeetingLibraryIndex.actionItemsMarkdown(records),
+            "people.md": MeetingLibraryIndex.peopleMarkdown(records),
+        ]
+        let folder = notesFolder
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (name, contents) in files {
+            let url = folder.appendingPathComponent(name)
+            if (try? String(contentsOf: url, encoding: .utf8)) == contents { continue }
+            try? contents.write(to: url, atomically: true, encoding: .utf8)
+        }
     }
 
     func markdownURL(for record: MeetingRecord) -> URL? {

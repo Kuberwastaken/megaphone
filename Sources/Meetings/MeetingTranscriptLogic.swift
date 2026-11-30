@@ -180,6 +180,7 @@ enum MeetingMarkdown {
 
         // Front matter keeps the file useful to Obsidian, scripts, and agents.
         out.append("---")
+        out.append("id: \(record.id.uuidString)")
         out.append("title: \(yamlString(record.title))")
         out.append("date: \(dateFormatter.string(from: record.startedAt))")
         out.append("duration_minutes: \(Int((record.duration / 60).rounded()))")
@@ -189,6 +190,16 @@ enum MeetingMarkdown {
             out.append("attendees: [" + record.attendees.map(yamlString).joined(separator: ", ") + "]")
         }
         if let series = record.seriesKey { out.append("series: \(yamlString(series))") }
+        out.append("status: \(record.status.rawValue)")
+        if let summary = record.notes?.summary, !summary.isEmpty { out.append("summary: \(yamlString(summary))") }
+        let actions = record.notes?.actionItems ?? record.rollingState.actionItems
+        if !actions.isEmpty {
+            out.append("action_items:")
+            for item in actions {
+                out.append("  - task: \(yamlString(item.task))")
+                if let owner = item.owner { out.append("    owner: \(yamlString(owner))") }
+            }
+        }
         out.append("source: Megaphone")
         out.append("---")
         out.append("")
@@ -489,5 +500,163 @@ enum MeetingRetrieval {
         return meetings
             .filter { $0.seriesKey == seriesKey && $0.startedAt < date && ($0.notes != nil || !$0.rollingState.isEmpty) }
             .max { $0.startedAt < $1.startedAt }
+    }
+}
+
+/// Agent-readable files at the root of the notes folder, regenerated after
+/// every change. With these, Claude Code, Codex, or any agent pointed at the
+/// folder can answer questions about the user's meetings straight from disk:
+/// AGENTS.md explains the layout, index.json has every meeting's structured
+/// data, and the Markdown rollups cover action items and people.
+enum MeetingLibraryIndex {
+    struct Entry: Codable, Equatable {
+        var id: String
+        var title: String
+        var date: String
+        var durationMinutes: Int
+        var app: String?
+        var attendees: [String]
+        var series: String?
+        var status: String
+        var summary: String
+        var decisions: [String]
+        var actionItems: [MeetingActionItem]
+        var openQuestions: [String]
+        var path: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id, title, date, app, attendees, series, status, summary, decisions, path
+            case durationMinutes = "duration_minutes"
+            case actionItems = "action_items"
+            case openQuestions = "open_questions"
+        }
+    }
+
+    static func entry(for record: MeetingRecord) -> Entry {
+        let formatter = ISO8601DateFormatter()
+        return Entry(
+            id: record.id.uuidString,
+            title: record.title,
+            date: formatter.string(from: record.startedAt),
+            durationMinutes: Int((record.duration / 60).rounded()),
+            app: record.sourceApp,
+            attendees: record.attendees,
+            series: record.seriesKey,
+            status: record.status.rawValue,
+            summary: record.notes?.summary ?? "",
+            decisions: record.notes?.decisions ?? record.rollingState.decisions,
+            actionItems: record.notes?.actionItems ?? record.rollingState.actionItems,
+            openQuestions: record.notes?.followUps ?? record.rollingState.openQuestions,
+            path: record.markdownPath
+        )
+    }
+
+    /// Newest first.
+    static func json(_ records: [MeetingRecord]) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let entries = records.sorted { $0.startedAt > $1.startedAt }.map(entry)
+        let data = (try? encoder.encode(["meetings": entries])) ?? Data("{\"meetings\":[]}".utf8)
+        return String(decoding: data, as: UTF8.self) + "\n"
+    }
+
+    static func indexMarkdown(_ records: [MeetingRecord]) -> String {
+        var out = ["# Meetings", "", "Newest first. Each title links to the full notes and transcript.", ""]
+        out.append("| Date | Meeting | People | Summary |")
+        out.append("| --- | --- | --- | --- |")
+        for record in records.sorted(by: { $0.startedAt > $1.startedAt }) {
+            let date = dayString(record.startedAt)
+            let title = record.markdownPath.map { "[\(cell(record.title))](\(linkPath($0)))" } ?? cell(record.title)
+            let people = cell(record.attendees.joined(separator: ", "))
+            let summary = cell(record.notes?.summary ?? record.rollingState.topics.first?.title ?? "")
+            out.append("| \(date) | \(title) | \(people) | \(summary) |")
+        }
+        return out.joined(separator: "\n") + "\n"
+    }
+
+    /// Every action item, newest meeting first, as a task list.
+    static func actionItemsMarkdown(_ records: [MeetingRecord]) -> String {
+        var out = ["# Action items", "", "From every meeting, newest first. Owners appear after the dash.", ""]
+        for record in records.sorted(by: { $0.startedAt > $1.startedAt }) {
+            let items = record.notes?.actionItems ?? record.rollingState.actionItems
+            guard !items.isEmpty else { continue }
+            let heading = record.markdownPath.map { "[\(record.title)](\(linkPath($0)))" } ?? record.title
+            out.append("## \(dayString(record.startedAt)) — \(heading)")
+            out.append(contentsOf: items.map(MeetingMarkdown.actionItemLine))
+            out.append("")
+        }
+        if out.count == 4 { out.append("No action items yet.") }
+        return out.joined(separator: "\n") + "\n"
+    }
+
+    /// Each person and the meetings they were in.
+    static func peopleMarkdown(_ records: [MeetingRecord]) -> String {
+        var byPerson: [String: [MeetingRecord]] = [:]
+        for record in records {
+            for person in record.attendees { byPerson[person, default: []].append(record) }
+        }
+        var out = ["# People", "", "Everyone who has been in a meeting, with the meetings they joined (newest first).", ""]
+        for person in byPerson.keys.sorted(by: { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }) {
+            out.append("## \(person)")
+            for record in byPerson[person]!.sorted(by: { $0.startedAt > $1.startedAt }) {
+                let title = record.markdownPath.map { "[\(record.title)](\(linkPath($0)))" } ?? record.title
+                out.append("- \(dayString(record.startedAt)) — \(title)")
+            }
+            out.append("")
+        }
+        if byPerson.isEmpty { out.append("No attendees recorded yet. Connect a calendar in Megaphone to fill this in.") }
+        return out.joined(separator: "\n") + "\n"
+    }
+
+    static let agentsMarkdown = """
+    # Megaphone meeting library
+
+    This folder is written by Megaphone, an on-device meeting note taker for macOS. It is meant to be read by \
+    people and by AI agents (Claude Code, Codex, Cursor, …). Everything was transcribed and summarized on this Mac.
+
+    ## Layout
+
+    - `index.json` — every meeting as structured data: id, title, ISO date, duration, app, attendees, series, \
+    status, summary, decisions, action items (task + owner), open questions, and `path` to its Markdown file. \
+    **Start here** to find the right meetings, then open only the files you need.
+    - `index.md` — the same list as a table.
+    - `action-items.md` — every action item across meetings, newest first.
+    - `people.md` — each person and the meetings they were in.
+    - `YYYY/MM Month/YYYY-MM-DD HHmm Title.md` — one file per meeting: YAML front matter, the notes (summary, \
+    themed sections, decisions, action items, follow-ups), the user's own notes under "My notes", and the \
+    transcript under "Transcript" when enabled.
+
+    ## Conventions
+
+    - In transcripts, **You** is the owner of this library (their microphone) and **Them** is everyone else on the \
+    call (the call's audio). Attendee names come from the calendar when there was an event.
+    - Lines look like `**[mm:ss] Them:** text`; timestamps are minutes into the meeting.
+    - "My notes" is what the user typed during the meeting — treat it as what mattered most to them.
+    - `status: transcriptOnly` means AI notes couldn't be written; rely on the transcript.
+    - Files are regenerated by Megaphone. Don't edit them in place; write anything new elsewhere.
+
+    ## Answering questions
+
+    Find candidates in `index.json` (by title, attendees, date, summary), read those meetings' files, quote \
+    transcript lines when precision matters, and name the meeting and date you got each answer from.
+    """
+
+    static let claudeMarkdown = """
+    @AGENTS.md
+    """
+
+    private static func dayString(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+
+    /// Relative Markdown link to a file path with spaces.
+    static func linkPath(_ path: String) -> String {
+        "<" + path + ">"
+    }
+
+    private static func cell(_ text: String) -> String {
+        text.replacingOccurrences(of: "|", with: "/").replacingOccurrences(of: "\n", with: " ")
     }
 }

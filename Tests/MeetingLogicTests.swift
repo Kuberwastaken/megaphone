@@ -22,6 +22,29 @@ enum MeetingLogicTests {
         testRetrievalDateWindow()
         testRetrievalContextBlock()
         testPreviousInSeries()
+        testLibraryIndexFiles()
+    }
+
+    private static func testLibraryIndexFiles() {
+        var record = MeetingRecord(title: "Pricing | review", startedAt: Date(timeIntervalSince1970: 1_800_000_000))
+        record.endedAt = record.startedAt.addingTimeInterval(1_800)
+        record.attendees = ["Dana", "Priya"]
+        record.markdownPath = "2027/01 January/2027-01-15 0800 Pricing review.md"
+        record.notes = MeetingNotes(title: "Pricing review", summary: "Deferred the starter tier.", sections: [],
+                                    decisions: ["Wait for churn data"],
+                                    actionItems: [MeetingActionItem(task: "Pull churn numbers", owner: "Dana")], followUps: [])
+        let json = MeetingLibraryIndex.json([record])
+        for needle in ["\"duration_minutes\" : 30", "\"action_items\"", "\"owner\" : \"Dana\"", "\"path\" : \"2027/01 January/2027-01-15 0800 Pricing review.md\""] {
+            expect(json.contains(needle), "index.json is missing \(needle)")
+        }
+        let index = MeetingLibraryIndex.indexMarkdown([record])
+        expect(index.contains("[Pricing / review](<2027/01 January/2027-01-15 0800 Pricing review.md>)"), "index.md must link with escaped pipes")
+        expect(MeetingLibraryIndex.actionItemsMarkdown([record]).contains("- [ ] Pull churn numbers — Dana"), "action-items.md must list tasks")
+        let people = MeetingLibraryIndex.peopleMarkdown([record])
+        expect(people.contains("## Dana") && people.contains("## Priya"), "people.md must list each attendee")
+        let markdown = MeetingMarkdown.render(record)
+        expect(markdown.contains("id: \(record.id.uuidString)") && markdown.contains("action_items:\n  - task: \"Pull churn numbers\"\n    owner: \"Dana\""),
+               "Front matter must carry id and structured action items")
     }
 
     private static func meeting(_ title: String, daysAgo: Double, attendees: [String] = [], transcript: [String] = [], summary: String? = nil, series: String? = nil, now: Date) -> MeetingRecord {
