@@ -1,0 +1,141 @@
+import Foundation
+
+enum MeetingLogicTests {
+    static func run() {
+        testMergeOrdersAndJoinsSameSpeaker()
+        testTimestampFormatting()
+        testChunkerWaitsForEnoughSpeech()
+        testChunkerRespectsTokenBudget()
+        testChunkerForceFlushesTail()
+        testRelativePathIsChronological()
+        testFilenameSanitization()
+        testSeriesKeyIgnoresDates()
+        testMarkdownHasFrontMatterNotesAndTranscript()
+        testMarkdownFallsBackToRollingState()
+    }
+
+    private static func seg(_ speaker: MeetingSpeaker, _ start: TimeInterval, _ end: TimeInterval, _ text: String) -> MeetingSegment {
+        MeetingSegment(speaker: speaker, start: start, end: end, text: text)
+    }
+
+    private static func testMergeOrdersAndJoinsSameSpeaker() {
+        let merged = MeetingTranscript.merged([
+            seg(.them, 5, 7, "Can you hear me?"),
+            seg(.me, 0, 2, "Hi."),
+            seg(.me, 2.5, 4, "Let's start."),
+            seg(.them, 7.5, 9, "Great."),
+            seg(.me, 20, 21, "  "),
+        ])
+        expectEqual(merged.map(\.text), ["Hi. Let's start.", "Can you hear me? Great."])
+        expectEqual(merged.map(\.speaker), [.me, .them])
+        expectEqual(merged.first?.end, 4)
+        expectEqual(MeetingTranscript.render([seg(.them, 65, 70, "Ship Friday?")]), "[01:05] Them: Ship Friday?")
+    }
+
+    private static func testTimestampFormatting() {
+        expectEqual(MeetingTranscript.timestamp(0), "00:00")
+        expectEqual(MeetingTranscript.timestamp(247.9), "04:07")
+        expectEqual(MeetingTranscript.timestamp(3729), "1:02:09")
+    }
+
+    private static func testChunkerWaitsForEnoughSpeech() {
+        let pending = [seg(.me, 0, 5, "Quick hello."), seg(.them, 6, 10, "Hi there.")]
+        expect(MeetingChunker.nextChunk(pending: pending, budgetTokens: 1500) == nil,
+               "A few seconds of speech must not trigger a model call")
+        let longer = pending + [seg(.them, 160, 165, "So, the roadmap.")]
+        expectEqual(MeetingChunker.nextChunk(pending: longer, budgetTokens: 1500)?.segments.count, 3)
+    }
+
+    private static func testChunkerRespectsTokenBudget() {
+        let line = String(repeating: "word ", count: 40)
+        let pending = (0..<50).map { seg(.them, Double($0) * 4, Double($0) * 4 + 3, line) }
+        guard let chunk = MeetingChunker.nextChunk(pending: pending, budgetTokens: 400) else {
+            return expect(false, "A full budget of speech must produce a chunk")
+        }
+        expect(MeetingTokenEstimate.conservative(chunk.text) <= 400 + chunk.segments.count,
+               "Chunk text must stay within the token budget")
+        expect(chunk.segments.count < pending.count, "Overflow must be left for the next chunk")
+        expectEqual(chunk.endTime, chunk.segments.last?.end)
+    }
+
+    private static func testChunkerForceFlushesTail() {
+        let pending = [seg(.me, 0, 3, "Thanks all, bye.")]
+        expectEqual(MeetingChunker.nextChunk(pending: pending, budgetTokens: 1500, force: true)?.segments.count, 1)
+        expect(MeetingChunker.nextChunk(pending: [], budgetTokens: 1500, force: true) == nil,
+               "Nothing pending means nothing to flush")
+    }
+
+    private static func testRelativePathIsChronological() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let date = calendar.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 14, minute: 30))!
+        expectEqual(
+            MeetingOrganizer.relativePath(title: "Weekly Sync", startedAt: date, calendar: calendar),
+            "2026/12 December/2026-12-01 1430 Weekly Sync.md"
+        )
+    }
+
+    private static func testFilenameSanitization() {
+        expectEqual(MeetingOrganizer.sanitizedFilename("Q4: plan/review?  "), "Q4 plan review")
+        expectEqual(MeetingOrganizer.sanitizedFilename("  ...  "), "Meeting")
+        expectEqual(MeetingOrganizer.sanitizedFilename(String(repeating: "a", count: 200)).count, 80)
+    }
+
+    private static func testSeriesKeyIgnoresDates() {
+        expectEqual(MeetingOrganizer.seriesKey(title: "Weekly Sync 12/1", calendarSeriesID: nil),
+                    MeetingOrganizer.seriesKey(title: "weekly sync (Dec 8)", calendarSeriesID: nil))
+        expectEqual(MeetingOrganizer.seriesKey(title: "Anything", calendarSeriesID: "ABC"), "cal:ABC")
+        expect(MeetingOrganizer.seriesKey(title: "Zoom Meeting", calendarSeriesID: nil) == nil,
+               "Generic titles must not glue unrelated meetings into one series")
+    }
+
+    private static func testMarkdownHasFrontMatterNotesAndTranscript() {
+        var record = MeetingRecord(title: "Launch \"Beta\"", startedAt: Date(timeIntervalSince1970: 0))
+        record.endedAt = Date(timeIntervalSince1970: 1800)
+        record.sourceApp = "Zoom"
+        record.attendees = ["Sam", "Priya"]
+        record.userNotes = "ship friday?"
+        record.segments = [seg(.them, 1, 3, "We ship Friday."), seg(.me, 4, 5, "Agreed.")]
+        record.notes = MeetingNotes(
+            title: "Launch Beta",
+            summary: "Agreed to ship the beta on Friday.",
+            sections: [MeetingNotesSection(heading: "Timeline", bullets: ["Beta ships Friday"])],
+            decisions: ["Ship Friday"],
+            actionItems: [MeetingActionItem(task: "Write release notes", owner: "Sam"), MeetingActionItem(task: "Tell support", owner: nil)],
+            followUps: []
+        )
+        let markdown = MeetingMarkdown.render(record)
+        for needle in [
+            "title: \"Launch \\\"Beta\\\"\"", "duration_minutes: 30", "app: \"Zoom\"", "attendees: [\"Sam\", \"Priya\"]",
+            "# Launch \"Beta\"", "## Timeline", "- Beta ships Friday", "## Decisions",
+            "- [ ] Write release notes — Sam", "- [ ] Tell support\n", "## My notes\nship friday?",
+            "**[00:01] Them:** We ship Friday.", "**[00:04] You:** Agreed.",
+        ] {
+            expect(markdown.contains(needle), "Markdown is missing: \(needle)")
+        }
+        expect(!markdown.contains("## Follow-ups"), "Empty sections must be omitted")
+    }
+
+    private static func testMarkdownFallsBackToRollingState() {
+        var record = MeetingRecord(title: "Sync", startedAt: Date())
+        record.rollingState.topics = [MeetingTopic(title: "Hiring", points: ["Two offers out"], startSeconds: 60)]
+        record.rollingState.openQuestions = ["Budget for Q1?"]
+        let markdown = MeetingMarkdown.render(record)
+        expect(markdown.contains("## Hiring\n- Two offers out"), "Rolling topics must render when final notes are missing")
+        expect(markdown.contains("## Open questions\n- Budget for Q1?"), "Open questions must render")
+    }
+
+    private static func expect(_ condition: Bool, _ message: String) {
+        if !condition {
+            print("MeetingLogicTests failure: \(message)")
+            exit(1)
+        }
+    }
+
+    private static func expectEqual<T: Equatable>(_ actual: T, _ expected: T, file: StaticString = #fileID, line: UInt = #line) {
+        if actual != expected {
+            print("MeetingLogicTests failure at \(file):\(line): expected \(expected), got \(actual)")
+            exit(1)
+        }
+    }
+}

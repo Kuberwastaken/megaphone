@@ -1,0 +1,267 @@
+import Foundation
+
+// Pure transcript, chunking, organization and Markdown logic for meetings.
+// No audio, model, or UI dependencies, so all of it is unit-tested.
+
+enum MeetingTranscript {
+    /// Orders segments from both sources by time and joins consecutive lines
+    /// from the same speaker that are less than `joinGap` seconds apart.
+    static func merged(_ segments: [MeetingSegment], joinGap: TimeInterval = 2.0) -> [MeetingSegment] {
+        let ordered = segments
+            .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .sorted(by: isOrderedBefore)
+        var result: [MeetingSegment] = []
+        for segment in ordered {
+            var segment = segment
+            segment.text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if var last = result.last, last.speaker == segment.speaker, segment.start - last.end < joinGap {
+                last.text += " " + segment.text
+                last.end = max(last.end, segment.end)
+                result[result.count - 1] = last
+            } else {
+                result.append(segment)
+            }
+        }
+        return result
+    }
+
+    /// Time order; on a tie the user's own line comes first.
+    private static func isOrderedBefore(_ lhs: MeetingSegment, _ rhs: MeetingSegment) -> Bool {
+        if lhs.start != rhs.start { return lhs.start < rhs.start }
+        return lhs.speaker == .me && rhs.speaker == .them
+    }
+
+    /// "04:07", or "1:02:09" past the hour.
+    static func timestamp(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.rounded(.down)))
+        let hours = total / 3600, minutes = (total % 3600) / 60, secs = total % 60
+        return hours > 0
+            ? String(format: "%d:%02d:%02d", hours, minutes, secs)
+            : String(format: "%02d:%02d", minutes, secs)
+    }
+
+    /// One line per merged segment: "[04:07] Them: …".
+    static func render(_ segments: [MeetingSegment]) -> String {
+        merged(segments)
+            .map { "[\(timestamp($0.start))] \($0.speaker.label): \($0.text)" }
+            .joined(separator: "\n")
+    }
+}
+
+/// Token accounting for the on-device model. The exact count comes from
+/// `SystemLanguageModel.tokenCount(for:)` on macOS 26.4+; this conservative
+/// estimate (Apple's tokenizer runs ~2.4 characters per token on English
+/// speech) is the fallback and is deliberately pessimistic so a chunk never
+/// overflows the 4k context.
+enum MeetingTokenEstimate {
+    static func conservative(_ text: String) -> Int {
+        Int((Double(text.count) / 2.2).rounded(.up))
+    }
+}
+
+/// Decides when enough new transcript has accumulated to fold into the
+/// rolling notes, and how much of it fits in one model call.
+enum MeetingChunker {
+    struct Chunk: Equatable {
+        var segments: [MeetingSegment]
+        var text: String
+        var endTime: TimeInterval
+    }
+
+    /// Takes the raw (unmerged, time-ordered) segments newer than the rolling
+    /// state and returns the largest prefix whose rendered text fits
+    /// `budgetTokens`. Raw segments are sentence-sized, so a long monologue
+    /// still splits cleanly across chunks. Returns nil while the pending speech is still too
+    /// short to be worth a model call, unless `force` is set (meeting ended).
+    static func nextChunk(
+        pending: [MeetingSegment],
+        budgetTokens: Int,
+        minimumSeconds: TimeInterval = 150,
+        force: Bool = false,
+        estimate: (String) -> Int = MeetingTokenEstimate.conservative
+    ) -> Chunk? {
+        guard let first = pending.first else { return nil }
+        var taken: [MeetingSegment] = []
+        var lines: [String] = []
+        var tokens = 0
+        for segment in pending {
+            var line = "[\(MeetingTranscript.timestamp(segment.start))] \(segment.speaker.label): \(segment.text)"
+            var lineTokens = estimate(line) + 1
+            if lineTokens > budgetTokens {
+                // A single monologue longer than the whole budget: keep its
+                // tail end out of this chunk by truncating it to fit.
+                let keep = max(1, Int(Double(line.count) * Double(budgetTokens - tokens) / Double(lineTokens)))
+                line = String(line.prefix(keep))
+                lineTokens = budgetTokens - tokens
+            }
+            if tokens + lineTokens > budgetTokens, !taken.isEmpty { break }
+            taken.append(segment)
+            lines.append(line)
+            tokens += lineTokens
+            if tokens >= budgetTokens { break }
+        }
+        guard let last = taken.last else { return nil }
+        let reachedBudget = tokens >= Int(Double(budgetTokens) * 0.8) || taken.count < pending.count
+        let longEnough = last.end - first.start >= minimumSeconds
+        guard force || reachedBudget || longEnough else { return nil }
+        return Chunk(segments: taken, text: lines.joined(separator: "\n"), endTime: last.end)
+    }
+}
+
+/// Where meetings land on disk, and how recurring meetings are grouped.
+enum MeetingOrganizer {
+    /// "2026/12 December/2026-12-01 1430 Weekly Sync.md", relative to the
+    /// notes folder, so meetings sort chronologically in Finder.
+    static func relativePath(title: String, startedAt: Date, calendar: Calendar = .current) -> String {
+        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: startedAt)
+        let monthName = DateFormatter().standaloneMonthSymbols[(parts.month ?? 1) - 1]
+        let year = String(format: "%04d", parts.year ?? 0)
+        let month = String(format: "%02d", parts.month ?? 1)
+        let stamp = String(format: "%04d-%02d-%02d %02d%02d",
+                           parts.year ?? 0, parts.month ?? 1, parts.day ?? 1, parts.hour ?? 0, parts.minute ?? 0)
+        return "\(year)/\(month) \(monthName)/\(stamp) \(sanitizedFilename(title)).md"
+    }
+
+    /// Strips characters Finder and Markdown tools dislike, collapses
+    /// whitespace, and caps the length.
+    static func sanitizedFilename(_ title: String) -> String {
+        let forbidden = CharacterSet(charactersIn: "/\\:*?\"<>|\n\r\t")
+        let cleaned = title.unicodeScalars
+            .map { forbidden.contains($0) ? " " : String($0) }
+            .joined()
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        let trimmed = String(cleaned.prefix(80)).trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+        return trimmed.isEmpty ? "Meeting" : trimmed
+    }
+
+    /// A stable key for recurring meetings: the calendar series when there is
+    /// one, otherwise the title with dates and numbers removed, so "Weekly
+    /// Sync 12/1" and "Weekly sync (Dec 8)" share a series.
+    static func seriesKey(title: String, calendarSeriesID: String?) -> String? {
+        if let calendarSeriesID, !calendarSeriesID.isEmpty { return "cal:" + calendarSeriesID }
+        let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+        let words = title.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { word in
+                !word.isEmpty
+                    && word.rangeOfCharacter(from: .decimalDigits) == nil
+                    && !months.contains(where: { word.hasPrefix($0) && word.count <= 9 })
+            }
+        let generic: Set<String> = ["meeting", "call", "zoom", "teams", "google", "meet", "facetime", "webex", "slack", "huddle", "untitled"]
+        guard words.contains(where: { !generic.contains($0) }) else { return nil }
+        return "title:" + words.joined(separator: " ")
+    }
+}
+
+enum MeetingMarkdown {
+    static func render(_ record: MeetingRecord) -> String {
+        var out: [String] = []
+        let dateFormatter = ISO8601DateFormatter()
+        dateFormatter.formatOptions = [.withInternetDateTime]
+
+        // Front matter keeps the file useful to Obsidian, scripts, and agents.
+        out.append("---")
+        out.append("title: \(yamlString(record.title))")
+        out.append("date: \(dateFormatter.string(from: record.startedAt))")
+        out.append("duration_minutes: \(Int((record.duration / 60).rounded()))")
+        if let app = record.sourceApp { out.append("app: \(yamlString(app))") }
+        if let event = record.calendarEventTitle { out.append("calendar_event: \(yamlString(event))") }
+        if !record.attendees.isEmpty {
+            out.append("attendees: [" + record.attendees.map(yamlString).joined(separator: ", ") + "]")
+        }
+        if let series = record.seriesKey { out.append("series: \(yamlString(series))") }
+        out.append("source: Megaphone")
+        out.append("---")
+        out.append("")
+        out.append("# \(record.title)")
+        out.append("")
+
+        if let notes = record.notes {
+            if !notes.summary.isEmpty {
+                out.append(notes.summary)
+                out.append("")
+            }
+            for section in notes.sections where !section.bullets.isEmpty {
+                out.append("## \(section.heading)")
+                out.append(contentsOf: section.bullets.map { "- \($0)" })
+                out.append("")
+            }
+            appendList("Decisions", notes.decisions, to: &out)
+            if !notes.actionItems.isEmpty {
+                out.append("## Action items")
+                out.append(contentsOf: notes.actionItems.map(actionItemLine))
+                out.append("")
+            }
+            appendList("Follow-ups", notes.followUps, to: &out)
+        } else if !record.rollingState.isEmpty {
+            // No final notes (model unavailable or still processing): the
+            // rolling digest is still far more useful than nothing.
+            for topic in record.rollingState.topics {
+                out.append("## \(topic.title)")
+                out.append(contentsOf: topic.points.map { "- \($0)" })
+                out.append("")
+            }
+            appendList("Decisions", record.rollingState.decisions, to: &out)
+            if !record.rollingState.actionItems.isEmpty {
+                out.append("## Action items")
+                out.append(contentsOf: record.rollingState.actionItems.map(actionItemLine))
+                out.append("")
+            }
+            appendList("Open questions", record.rollingState.openQuestions, to: &out)
+        }
+
+        let userNotes = record.userNotes.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !userNotes.isEmpty {
+            out.append("## My notes")
+            out.append(userNotes)
+            out.append("")
+        }
+
+        if !record.segments.isEmpty {
+            out.append("## Transcript")
+            out.append("")
+            for segment in MeetingTranscript.merged(record.segments) {
+                out.append("**[\(MeetingTranscript.timestamp(segment.start))] \(segment.speaker.label):** \(segment.text)")
+                out.append("")
+            }
+        }
+        return out.joined(separator: "\n").trimmingCharacters(in: .newlines) + "\n"
+    }
+
+    static func actionItemLine(_ item: MeetingActionItem) -> String {
+        if let owner = item.owner?.trimmingCharacters(in: .whitespaces), !owner.isEmpty {
+            return "- [ ] \(item.task) — \(owner)"
+        }
+        return "- [ ] \(item.task)"
+    }
+
+    private static func appendList(_ heading: String, _ items: [String], to out: inout [String]) {
+        guard !items.isEmpty else { return }
+        out.append("## \(heading)")
+        out.append(contentsOf: items.map { "- \($0)" })
+        out.append("")
+    }
+
+    private static func yamlString(_ value: String) -> String {
+        "\"" + value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+}
+
+extension MeetingRollingState {
+    /// Compact text form fed back to the model on each update.
+    var promptText: String {
+        var lines: [String] = []
+        for topic in topics {
+            lines.append("TOPIC [\(MeetingTranscript.timestamp(topic.startSeconds))] \(topic.title)")
+            lines.append(contentsOf: topic.points.map { "  - \($0)" })
+        }
+        if !decisions.isEmpty { lines.append("DECISIONS"); lines.append(contentsOf: decisions.map { "  - \($0)" }) }
+        if !actionItems.isEmpty {
+            lines.append("ACTION ITEMS")
+            lines.append(contentsOf: actionItems.map { "  - \($0.task)" + ($0.owner.map { " (owner: \($0))" } ?? "") })
+        }
+        if !openQuestions.isEmpty { lines.append("OPEN QUESTIONS"); lines.append(contentsOf: openQuestions.map { "  - \($0)" }) }
+        return lines.isEmpty ? "(nothing yet)" : lines.joined(separator: "\n")
+    }
+}
