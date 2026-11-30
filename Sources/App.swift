@@ -1,18 +1,60 @@
 import AppKit
+import Combine
 import SwiftUI
 
 @main
 struct MegaphoneApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    @AppStorage("show_menu_bar_icon") private var showMenuBarIcon = false
+    @StateObject private var menuBarIcon = MenuBarIconVisibility()
 
     var body: some Scene {
-        MenuBarExtra(isInserted: $showMenuBarIcon) {
+        MenuBarExtra(isInserted: menuBarIcon.binding) {
             MenuBarView()
                 .environmentObject(appDelegate.appState)
         } label: {
             MenuBarLabel()
                 .environmentObject(appDelegate.appState)
+        }
+    }
+}
+
+/// Whether the menu bar icon is inserted, kept in step with the
+/// "Show menu bar icon" setting.
+///
+/// Binding `MenuBarExtra(isInserted:)` straight to an App-level `@AppStorage`
+/// misses the first change after launch: with the icon hidden by default,
+/// ticking the setting did nothing until it was toggled a second time (#17).
+/// Observing UserDefaults explicitly delivers every change.
+@MainActor
+final class MenuBarIconVisibility: ObservableObject {
+    static let storageKey = "show_menu_bar_icon"
+
+    @Published private(set) var isInserted: Bool
+    private var defaultsObserver: AnyCancellable?
+
+    init() {
+        isInserted = UserDefaults.standard.bool(forKey: Self.storageKey)
+        defaultsObserver = NotificationCenter.default
+            .publisher(for: UserDefaults.didChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.update(UserDefaults.standard.bool(forKey: Self.storageKey))
+            }
+    }
+
+    /// MenuBarExtra writes this binding back on every scene update (and sets
+    /// it to false when the user drags the icon out of the menu bar). Only a
+    /// real change may be assigned: every `@Published` write re-renders the
+    /// scene, so echoing an unchanged value back would loop forever.
+    var binding: Binding<Bool> {
+        Binding(get: { self.isInserted }, set: { self.update($0) })
+    }
+
+    private func update(_ value: Bool) {
+        guard value != isInserted else { return }
+        isInserted = value
+        if UserDefaults.standard.bool(forKey: Self.storageKey) != value {
+            UserDefaults.standard.set(value, forKey: Self.storageKey)
         }
     }
 }
