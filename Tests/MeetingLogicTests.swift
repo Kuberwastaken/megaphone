@@ -15,6 +15,22 @@ enum MeetingLogicTests {
         testActionItemsDedupe()
         testStringsDedupe()
         testOwnerGroundingAndListHeadings()
+        testEchoRemoval()
+    }
+
+    private static func testEchoRemoval() {
+        let segments = [
+            seg(.them, 10, 14, "We should move the launch to next Thursday afternoon."),
+            seg(.me, 10.4, 14.2, "move the launch to next Thursday afternoon"),
+            seg(.me, 15, 16, "Sounds good."),
+            seg(.me, 40, 44, "I think the launch should move to Thursday too."),
+        ]
+        let kept = MeetingTranscript.removingEchoes(segments)
+        expectEqual(kept.map(\.text), [
+            "We should move the launch to next Thursday afternoon.",
+            "Sounds good.",
+            "I think the launch should move to Thursday too.",
+        ])
     }
 
     private static func testOwnerGroundingAndListHeadings() {

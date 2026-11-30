@@ -31,6 +31,24 @@ enum MeetingTranscript {
         return lhs.speaker == .me && rhs.speaker == .them
     }
 
+    /// Drops "You" lines that are really the microphone hearing the call
+    /// through the speakers: text that mostly repeats a "Them" line from
+    /// around the same moment. Short replies ("yes", "sounds good") are never
+    /// treated as echoes.
+    static func removingEchoes(_ segments: [MeetingSegment], window: TimeInterval = 3) -> [MeetingSegment] {
+        let them = segments.filter { $0.speaker == .them }.map { ($0, MeetingNotesCleanup.significantWords($0.text)) }
+        return segments.filter { segment in
+            guard segment.speaker == .me else { return true }
+            let words = MeetingNotesCleanup.significantWords(segment.text)
+            guard words.count >= 3 else { return true }
+            return !them.contains { other, otherWords in
+                other.start - window <= segment.end
+                    && segment.start <= other.end + window
+                    && MeetingNotesCleanup.similarity(words, otherWords) >= 0.7
+            }
+        }
+    }
+
     /// "04:07", or "1:02:09" past the hour.
     static func timestamp(_ seconds: TimeInterval) -> String {
         let total = max(0, Int(seconds.rounded(.down)))
