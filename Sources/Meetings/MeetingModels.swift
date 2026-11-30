@@ -83,10 +83,71 @@ enum MeetingNotesStatus: String, Codable, Sendable {
     case transcriptOnly
 }
 
+/// Where a meeting's title came from. Only generic and AI titles may be
+/// replaced automatically; calendar and user titles are never overwritten.
+enum MeetingTitleSource: String, Codable, Sendable {
+    case generic
+    case calendar
+    case user
+    case ai
+
+    var isReplaceable: Bool { self == .generic || self == .ai }
+}
+
+/// Note layouts. `standard` lets the model choose sections; the others ask
+/// for specific sections in order. Picked automatically from the title.
+enum MeetingTemplate: String, Codable, CaseIterable, Sendable {
+    case standard
+    case oneOnOne
+    case standup
+    case sales
+    case retro
+    case interview
+
+    var title: String {
+        switch self {
+        case .standard: return "Standard"
+        case .oneOnOne: return "1:1"
+        case .standup: return "Standup"
+        case .sales: return "Sales call"
+        case .retro: return "Retrospective"
+        case .interview: return "Interview"
+        }
+    }
+
+    /// Section headings the final notes should use, in order. Empty means the
+    /// model picks themed sections itself.
+    var sections: [String] {
+        switch self {
+        case .standard: return []
+        case .oneOnOne: return ["Updates", "Wins and challenges", "Feedback", "Goals"]
+        case .standup: return ["Yesterday", "Today", "Blockers"]
+        case .sales: return ["Company and situation", "Pain points", "Goals", "Budget and timeline", "Objections"]
+        case .retro: return ["What went well", "What didn't", "What to change"]
+        case .interview: return ["Background", "Strengths", "Concerns", "Overall impression"]
+        }
+    }
+
+    /// Chooses a template from a meeting or calendar title.
+    static func suggested(forTitle title: String) -> MeetingTemplate {
+        let lower = " " + title.lowercased() + " "
+        let rules: [(MeetingTemplate, [String])] = [
+            (.standup, ["standup", "stand-up", "stand up", "daily sync", "scrum"]),
+            (.oneOnOne, ["1:1", "1-1", "1on1", "one on one", "one-on-one", " <> "]),
+            (.retro, ["retro", "retrospective", "postmortem", "post-mortem"]),
+            (.interview, ["interview", "screen with", "hiring loop"]),
+            (.sales, ["demo", "discovery", "sales", "prospect", "pitch"]),
+        ]
+        return rules.first { _, keywords in keywords.contains { lower.contains($0) } }?.0 ?? .standard
+    }
+}
+
 /// One meeting, persisted as JSON and mirrored to Markdown.
 struct MeetingRecord: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var title: String
+    var titleSource: MeetingTitleSource = .generic
+    var template: MeetingTemplate = .standard
     var startedAt: Date
     var endedAt: Date?
     /// Display name of the app the call happened in ("Zoom", "Google Meet").
@@ -106,5 +167,38 @@ struct MeetingRecord: Codable, Equatable, Identifiable, Sendable {
 
     var duration: TimeInterval {
         (endedAt ?? Date()).timeIntervalSince(startedAt)
+    }
+
+    init(title: String, startedAt: Date) {
+        self.title = title
+        self.startedAt = startedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, titleSource, template, startedAt, endedAt, sourceApp, sourceBundleID, calendarEventTitle
+        case attendees, seriesKey, userNotes, segments, rollingState, notes, status, markdownPath
+    }
+
+    /// Tolerant decoding: fields added in later versions fall back to their
+    /// defaults, so older saved meetings keep loading.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try c.decode(String.self, forKey: .title)
+        titleSource = try c.decodeIfPresent(MeetingTitleSource.self, forKey: .titleSource) ?? .generic
+        template = try c.decodeIfPresent(MeetingTemplate.self, forKey: .template) ?? .standard
+        startedAt = try c.decode(Date.self, forKey: .startedAt)
+        endedAt = try c.decodeIfPresent(Date.self, forKey: .endedAt)
+        sourceApp = try c.decodeIfPresent(String.self, forKey: .sourceApp)
+        sourceBundleID = try c.decodeIfPresent(String.self, forKey: .sourceBundleID)
+        calendarEventTitle = try c.decodeIfPresent(String.self, forKey: .calendarEventTitle)
+        attendees = try c.decodeIfPresent([String].self, forKey: .attendees) ?? []
+        seriesKey = try c.decodeIfPresent(String.self, forKey: .seriesKey)
+        userNotes = try c.decodeIfPresent(String.self, forKey: .userNotes) ?? ""
+        segments = try c.decodeIfPresent([MeetingSegment].self, forKey: .segments) ?? []
+        rollingState = try c.decodeIfPresent(MeetingRollingState.self, forKey: .rollingState) ?? MeetingRollingState()
+        notes = try c.decodeIfPresent(MeetingNotes.self, forKey: .notes)
+        status = try c.decodeIfPresent(MeetingNotesStatus.self, forKey: .status) ?? .ready
+        markdownPath = try c.decodeIfPresent(String.self, forKey: .markdownPath)
     }
 }

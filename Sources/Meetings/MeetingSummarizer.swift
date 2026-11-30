@@ -9,6 +9,19 @@ struct MeetingContextInfo: Sendable {
     var title: String
     var attendees: [String]
     var app: String?
+    var template: MeetingTemplate = .standard
+    var duration: TimeInterval = 0
+
+    /// Apple's model over-writes; aim the notes at a length that suits the
+    /// meeting (a Yogurt finding).
+    var targetWords: Int {
+        switch duration {
+        case ..<(15 * 60): return 150
+        case ..<(45 * 60): return 250
+        case ..<(75 * 60): return 350
+        default: return 450
+        }
+    }
 }
 
 /// Writes meeting notes with Apple's on-device model.
@@ -128,6 +141,11 @@ actor MeetingSummarizer {
 
         MEETING DIGEST:
         \(state.promptText)
+
+        \(context.template.sections.isEmpty
+            ? "Choose the sections yourself."
+            : "Use exactly these sections, in this order: " + context.template.sections.joined(separator: "; ") + ". Leave out a section the meeting did not cover.")
+        Aim for about \(context.targetWords) words in total.
         """
         let session = LanguageModelSession(model: model, tools: [], instructions: Self.finalInstructions)
         let content = try await respond(session, prompt: prompt, schema: Self.notesSchema, maxTokens: 1_300)

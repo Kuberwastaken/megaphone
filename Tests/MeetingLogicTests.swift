@@ -16,6 +16,31 @@ enum MeetingLogicTests {
         testStringsDedupe()
         testOwnerGroundingAndListHeadings()
         testEchoRemoval()
+        testTemplateSuggestion()
+        testLegacyRecordDecodes()
+    }
+
+    private static func testLegacyRecordDecodes() {
+        let json = #"{"title":"Old","startedAt":"2026-01-01T10:00:00Z","segments":[{"id":"7B4D7E2A-0C1B-4B7A-9F00-000000000001","speaker":"them","start":1,"end":2,"text":"Hi"}]}"#
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let record = try? decoder.decode(MeetingRecord.self, from: Data(json.utf8)) else {
+            return expect(false, "A record saved before newer fields existed must still decode")
+        }
+        expectEqual(record.titleSource, .generic)
+        expectEqual(record.template, .standard)
+        expectEqual(record.segments.count, 1)
+        expectEqual(record.status, .ready)
+    }
+
+    private static func testTemplateSuggestion() {
+        expectEqual(MeetingTemplate.suggested(forTitle: "Eng daily standup"), .standup)
+        expectEqual(MeetingTemplate.suggested(forTitle: "Kuber <> Sam"), .oneOnOne)
+        expectEqual(MeetingTemplate.suggested(forTitle: "Acme product demo"), .sales)
+        expectEqual(MeetingTemplate.suggested(forTitle: "Q4 retro"), .retro)
+        expectEqual(MeetingTemplate.suggested(forTitle: "Weekly launch sync"), .standard)
+        expect(MeetingTitleSource.generic.isReplaceable && MeetingTitleSource.ai.isReplaceable, "Generic and AI titles are replaceable")
+        expect(!MeetingTitleSource.calendar.isReplaceable && !MeetingTitleSource.user.isReplaceable, "Calendar and user titles are kept")
     }
 
     private static func testEchoRemoval() {
