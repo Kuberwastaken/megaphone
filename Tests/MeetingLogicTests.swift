@@ -12,6 +12,41 @@ enum MeetingLogicTests {
         testSeriesKeyIgnoresDates()
         testMarkdownHasFrontMatterNotesAndTranscript()
         testMarkdownFallsBackToRollingState()
+        testActionItemsDedupe()
+        testStringsDedupe()
+        testOwnerGroundingAndListHeadings()
+    }
+
+    private static func testOwnerGroundingAndListHeadings() {
+        let grounded = MeetingNotesCleanup.groundedOwners(
+            [MeetingActionItem(task: "Run QA", owner: "Marcus"), MeetingActionItem(task: "Ship", owner: "Alex Smith"),
+             MeetingActionItem(task: "Review", owner: "You")],
+            transcript: "[00:10] Them: Marcus will run it.",
+            knownNames: ["You"]
+        )
+        expectEqual(grounded.map(\.owner), ["Marcus", nil, "You"])
+        expect(MeetingNotesCleanup.isListHeading("Decisions and Action Items"), "List headings must be detected")
+        expect(!MeetingNotesCleanup.isListHeading("Pricing"), "Topic headings must be kept")
+    }
+
+    private static func testActionItemsDedupe() {
+        let items = MeetingNotesCleanup.dedupedActionItems([
+            MeetingActionItem(task: "Marcus runs regression", owner: "Marcus"),
+            MeetingActionItem(task: "Run regression pass", owner: "Marcus"),
+            MeetingActionItem(task: "Pull churn numbers by tier", owner: nil),
+            MeetingActionItem(task: "Pull churn numbers by tier for next week", owner: "Dana"),
+            MeetingActionItem(task: "Review the blog post", owner: "You"),
+            MeetingActionItem(task: "Review the pricing page", owner: "Sam"),
+        ])
+        expectEqual(items.map(\.task), ["Marcus runs regression", "Pull churn numbers by tier", "Review the blog post", "Review the pricing page"])
+        expectEqual(items[1].owner, "Dana")
+    }
+
+    private static func testStringsDedupe() {
+        expectEqual(
+            MeetingNotesCleanup.dedupedStrings(["Beta ships Friday", "beta ships friday if regression is clean", " ", "Starter tier at $9"]),
+            ["Beta ships Friday", "Starter tier at $9"]
+        )
     }
 
     private static func seg(_ speaker: MeetingSpeaker, _ start: TimeInterval, _ end: TimeInterval, _ text: String) -> MeetingSegment {

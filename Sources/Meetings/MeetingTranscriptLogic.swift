@@ -265,3 +265,88 @@ extension MeetingRollingState {
         return lines.isEmpty ? "(nothing yet)" : lines.joined(separator: "\n")
     }
 }
+
+/// Deterministic clean-up of model-written lists: the on-device model repeats
+/// itself across rolling updates ("Marcus runs regression" / "Run regression
+/// pass — Marcus"), so near-duplicates are merged by word overlap.
+enum MeetingNotesCleanup {
+    static func dedupedStrings(_ items: [String]) -> [String] {
+        var kept: [(text: String, words: Set<String>)] = []
+        for raw in items {
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let words = significantWords(text)
+            if kept.contains(where: { similarity($0.words, words) >= 0.6 }) { continue }
+            kept.append((text, words))
+        }
+        return kept.map(\.text)
+    }
+
+    /// Merges action items whose tasks overlap, keeping the one that names an
+    /// owner (or the first).
+    static func dedupedActionItems(_ items: [MeetingActionItem]) -> [MeetingActionItem] {
+        var kept: [(item: MeetingActionItem, words: Set<String>)] = []
+        for item in items {
+            let task = item.task.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !task.isEmpty else { continue }
+            let owner = item.owner?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let words = significantWords(task).subtracting(owner.map(significantWords) ?? [])
+            if let index = kept.firstIndex(where: { candidate in
+                let sameOwner = candidate.item.owner == nil || owner == nil
+                    || candidate.item.owner?.lowercased() == owner?.lowercased()
+                return sameOwner && similarity(candidate.words, words) >= 0.5
+            }) {
+                if kept[index].item.owner == nil, owner != nil {
+                    kept[index].item.owner = owner
+                }
+                continue
+            }
+            kept.append((MeetingActionItem(task: task, owner: owner), words))
+        }
+        return kept.map(\.item)
+    }
+
+    /// Headings that only restate the separate decision/action lists.
+    static func isListHeading(_ heading: String) -> Bool {
+        let lower = heading.lowercased()
+        return ["action item", "decision", "next step", "open question", "follow-up", "follow up", "to-do", "todo"]
+            .contains { lower.contains($0) }
+    }
+
+    /// Drops owners the model made up: an owner must appear in the transcript
+    /// chunk or among names already known for this meeting.
+    static func groundedOwners(_ items: [MeetingActionItem], transcript: String, knownNames: [String]) -> [MeetingActionItem] {
+        let haystack = transcript.lowercased()
+        let known = Set(knownNames.map { $0.lowercased() })
+        return items.map { item in
+            guard let owner = item.owner, !owner.isEmpty else { return item }
+            let lower = owner.lowercased()
+            let firstName = lower.split(separator: " ").first.map(String.init) ?? lower
+            if known.contains(lower) || known.contains(firstName) || haystack.contains(firstName) { return item }
+            return MeetingActionItem(task: item.task, owner: nil)
+        }
+    }
+
+    private static let stopWords: Set<String> = [
+        "the", "a", "an", "to", "of", "for", "and", "on", "in", "by", "with", "is", "are", "be", "will", "next", "week",
+    ]
+
+    static func significantWords(_ text: String) -> Set<String> {
+        Set(text.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { $0.count > 1 && !stopWords.contains($0) }
+            .map { word in
+                // Light stemming so "runs"/"run" and "fixes"/"fix" match.
+                if word.hasSuffix("es"), word.count > 4 { return String(word.dropLast(2)) }
+                if word.hasSuffix("s"), word.count > 3 { return String(word.dropLast()) }
+                return word
+            })
+    }
+
+    static func similarity(_ lhs: Set<String>, _ rhs: Set<String>) -> Double {
+        guard !lhs.isEmpty || !rhs.isEmpty else { return 1 }
+        let smaller = Double(min(lhs.count, rhs.count))
+        guard smaller > 0 else { return 0 }
+        return Double(lhs.intersection(rhs).count) / smaller
+    }
+}
