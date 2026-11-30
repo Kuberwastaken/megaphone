@@ -56,6 +56,14 @@ enum TranscriptTidierTests {
         expectEqual(restrain("It shipped. Then we celebrated."), "It shipped. Then we celebrated.")
         expectEqual(restrain("Use version 2. To start, run it."), "Use version 2. To start run it.")
         expectEqual(restrain("Let's talk. To be fair, it was late."), "Let's talk. To be fair it was late.")
+        // Questions open with "Is", "Are", "Was", "Which": a real sentence, not a pause.
+        expectEqual(restrain("We deployed it. Is it working?"), "We deployed it. Is it working?")
+        expectEqual(restrain("Here are two options. Which one do you prefer?"), "Here are two options. Which one do you prefer?")
+        // Everyday sentence openers stay sentences.
+        expectEqual(restrain("Great work. By the way, the meeting moved."), "Great work. By the way the meeting moved.")
+        expectEqual(restrain("Noted. From now on, use main."), "Noted. From now on use main.")
+        expectEqual(restrain("Ship it. With that, we're done."), "Ship it. With that we're done.")
+        expectEqual(restrain("I'll wait. Until then, nothing changes."), "I'll wait. Until then nothing changes.")
     }
 
     private static func testPunctuationKeptWhereMeaningful() {

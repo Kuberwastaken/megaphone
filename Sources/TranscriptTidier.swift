@@ -124,9 +124,12 @@ struct TranscriptTidier {
 
     /// Words that almost never begin a written sentence. A period followed by
     /// one of these is a pause the speech model mistook for a sentence end.
+    /// Everyday openers ("By the way", "From now on", "With that", "Until
+    /// then") are deliberately absent, and question openers ("Is it…?") are
+    /// handled by the caller.
     private static let continuationWords: Set<String> = [
         "and", "or", "nor", "because", "to", "is", "are", "was", "were", "of", "than",
-        "with", "which", "whereas", "unless", "until", "into", "onto", "from", "by"
+        "which", "whereas", "into", "onto"
     ]
 
     /// Removes pause punctuation according to `style`.
@@ -223,11 +226,20 @@ struct TranscriptTidier {
         for match in regex.matches(in: text, range: NSRange(location: 0, length: result.length)).reversed() {
             let word = result.substring(with: match.range(at: 1))
             guard continuationWords.contains(word.lowercased()) else { continue }
+            let following = result.substring(from: match.range(at: 1).location)
+            // "Is it working?" is a real question, not a pause before "is".
+            if sentenceIsQuestion(following) { continue }
             // "To start, run it." is a real sentence; "To Thursday" is not.
-            if word == "To", startsWithInfinitive(result.substring(from: match.range(at: 1).location)) { continue }
+            if word == "To", startsWithInfinitive(following) { continue }
             result.replaceCharacters(in: match.range, with: " " + word.lowercased())
         }
         return result as String
+    }
+
+    /// Whether the sentence that `text` starts with ends in a question mark.
+    private static func sentenceIsQuestion(_ text: String) -> Bool {
+        guard let end = text.firstIndex(where: { ".!?\n".contains($0) }) else { return false }
+        return text[end] == "?"
     }
 
     private static func startsWithInfinitive(_ sentence: String) -> Bool {
