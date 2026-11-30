@@ -140,21 +140,29 @@ struct SpeechModelStatusRow: View {
 
 struct SettingsView: View {
     @EnvironmentObject var appState: AppState
+    @Namespace private var sidebarGlass
 
     var body: some View {
         HStack(spacing: 0) {
+            // One neutral Liquid Glass pill slides behind the selected row;
+            // the rows themselves never change, so only the pill animates.
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(SettingsTab.visibleCases) { tab in
                     Button {
-                        appState.selectedSettingsTab = tab
+                        withAnimation(.smooth(duration: 0.3)) {
+                            appState.selectedSettingsTab = tab
+                        }
                     } label: {
                         SettingsSidebarRow(title: tab.title, icon: tab.icon)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .fill(appState.selectedSettingsTab == tab
-                                          ? Color.accentColor.opacity(0.15)
-                                          : Color.clear)
-                            )
+                            .contentShape(Rectangle())
+                            .background {
+                                if appState.selectedSettingsTab == tab {
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(.clear)
+                                        .glassEffect(.regular, in: .rect(cornerRadius: 10, style: .continuous))
+                                        .matchedGeometryEffect(id: "sidebarSelection", in: sidebarGlass)
+                                }
+                            }
                     }
                     .buttonStyle(.plain)
                 }
