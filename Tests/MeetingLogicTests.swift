@@ -18,6 +18,61 @@ enum MeetingLogicTests {
         testEchoRemoval()
         testTemplateSuggestion()
         testLegacyRecordDecodes()
+        testRetrievalRanking()
+        testRetrievalDateWindow()
+        testRetrievalContextBlock()
+        testPreviousInSeries()
+    }
+
+    private static func meeting(_ title: String, daysAgo: Double, attendees: [String] = [], transcript: [String] = [], summary: String? = nil, series: String? = nil, now: Date) -> MeetingRecord {
+        var record = MeetingRecord(title: title, startedAt: now.addingTimeInterval(-daysAgo * 86_400))
+        record.attendees = attendees
+        record.seriesKey = series
+        record.segments = transcript.enumerated().map { seg(.them, Double($0.offset * 10), Double($0.offset * 10 + 5), $0.element) }
+        if let summary {
+            record.notes = MeetingNotes(title: title, summary: summary, sections: [], decisions: [], actionItems: [], followUps: [])
+        }
+        return record
+    }
+
+    private static func testRetrievalRanking() {
+        let now = Date()
+        let pricing = meeting("Pricing review", daysAgo: 10, transcript: ["The starter tier should be nine dollars."], now: now)
+        let standup = meeting("Daily standup", daysAgo: 1, transcript: ["Deploys are green."], now: now)
+        let oneOnOne = meeting("Weekly sync", daysAgo: 3, attendees: ["Priya Shah"], transcript: ["Priya wants the pricing data."], now: now)
+        let ranked = MeetingRetrieval.rank([standup, oneOnOne, pricing], question: "What did we decide about pricing?", now: now)
+        expectEqual(ranked.map(\.title), ["Pricing review", "Weekly sync"])
+        expectEqual(MeetingRetrieval.rank([standup, oneOnOne, pricing], question: "What did Priya say?", now: now).first?.title, "Weekly sync")
+        expectEqual(MeetingRetrieval.rank([pricing, standup], question: "what happened?", now: now).first?.title, "Daily standup")
+        expect(MeetingRetrieval.terms(in: "What did we decide about the pricing?") == ["pricing"], "Question words must not count as topics")
+    }
+
+    private static func testRetrievalDateWindow() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 15))!
+        let yesterday = MeetingRetrieval.dateWindow(for: "what happened yesterday?", now: now, calendar: calendar)
+        expectEqual(yesterday?.start, calendar.date(from: DateComponents(year: 2026, month: 12, day: 1)))
+        expect(MeetingRetrieval.dateWindow(for: "pricing decisions", now: now, calendar: calendar) == nil, "No date words, no window")
+    }
+
+    private static func testRetrievalContextBlock() {
+        let now = Date()
+        let record = meeting("Pricing review", daysAgo: 1, attendees: ["Dana"], transcript: ["Hello all.", "The starter tier should be nine dollars.", "Weather is nice."], summary: "Debated a starter tier.", now: now)
+        let block = MeetingRetrieval.contextBlock(for: record, terms: ["starter"], maxCharacters: 2_000)
+        expect(block.contains("SUMMARY: Debated a starter tier."), "Context must include the summary")
+        expect(block.contains("starter tier should be nine dollars"), "Context must include matching transcript lines")
+        expect(!block.contains("Weather is nice"), "Context must skip unrelated transcript lines")
+        expect(MeetingRetrieval.contextBlock(for: record, terms: ["starter"], maxCharacters: 40).count <= 41, "Context must respect the size cap")
+    }
+
+    private static func testPreviousInSeries() {
+        let now = Date()
+        let older = meeting("Weekly sync", daysAgo: 14, summary: "Old.", series: "title:weekly sync", now: now)
+        let last = meeting("Weekly sync", daysAgo: 7, summary: "Last week.", series: "title:weekly sync", now: now)
+        let other = meeting("Other", daysAgo: 2, summary: "Other.", series: "title:other", now: now)
+        expectEqual(MeetingRetrieval.previousInSeries(of: "title:weekly sync", before: now, in: [older, last, other])?.notes?.summary, "Last week.")
+        expect(MeetingRetrieval.previousInSeries(of: nil, before: now, in: [older]) == nil, "No series, no brief")
     }
 
     private static func testLegacyRecordDecodes() {

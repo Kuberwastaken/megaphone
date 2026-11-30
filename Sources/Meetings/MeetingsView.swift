@@ -73,7 +73,9 @@ private struct MeetingsHomeView: View {
                 if let live = recorder.current {
                     MeetingCard(meeting: live, isLive: true, query: "") { route = .meeting(live.id) }
                 }
-                if store.meetings.isEmpty, recorder.current == nil {
+                if !recorder.isEnabled, store.meetings.isEmpty {
+                    MeetingsOffState()
+                } else if store.meetings.isEmpty, recorder.current == nil {
                     MeetingsEmptyState()
                 } else if results.isEmpty, recorder.current == nil || !query.isEmpty {
                     Text("Nothing matches \u{201C}\(query.isEmpty ? (person ?? "") : query)\u{201D}.")
@@ -112,7 +114,11 @@ private struct MeetingsHomeView: View {
                 }
             }
             Spacer()
-            if recorder.phase == .idle {
+            Toggle("Meeting notes", isOn: Binding(get: { recorder.isEnabled }, set: { recorder.isEnabled = $0 }))
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .help(recorder.isEnabled ? "Turn meeting notes off" : "Turn meeting notes on")
+            if recorder.isEnabled, recorder.phase == .idle {
                 Button {
                     recorder.start(app: nil, automatic: false)
                 } label: {
@@ -134,6 +140,7 @@ private struct MeetingsHomeView: View {
     }
 
     private var statusColor: Color {
+        guard recorder.isEnabled else { return .secondary }
         switch recorder.phase {
         case .recording: return .red
         case .finishing: return .yellow
@@ -142,6 +149,7 @@ private struct MeetingsHomeView: View {
     }
 
     private var statusText: String {
+        guard recorder.isEnabled else { return "Meeting notes are off" }
         switch recorder.phase {
         case .recording: return "Taking notes now"
         case .finishing: return "Writing notes…"
@@ -214,6 +222,20 @@ private struct MeetingsHomeView: View {
             }
         }
         return groups
+    }
+}
+
+private struct MeetingsOffState: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Meeting notes are off")
+                .font(.title3.weight(.semibold))
+            Text("Megaphone won't watch for calls, show the notepad, or record anything. Turn the switch above back on whenever you want notes again.")
+                .foregroundStyle(.secondary)
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassEffect(.regular, in: cardShape)
     }
 }
 
@@ -683,6 +705,14 @@ private struct MeetingSettingsView: View {
                 Text("Meeting Settings")
                     .font(.largeTitle.weight(.bold))
 
+                section("Meeting notes", icon: "person.2.wave.2") {
+                    Toggle("Take meeting notes", isOn: Binding(get: { recorder.isEnabled }, set: { recorder.isEnabled = $0 }))
+                    Text("Turn this off to stop Megaphone from watching for calls or recording anything. Your saved meetings stay here.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Group {
                 section("When a call starts", icon: "phone.connection") {
                     Picker("", selection: Binding(get: { recorder.startMode }, set: { recorder.startMode = $0 })) {
                         ForEach(MeetingRecorder.StartMode.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -782,6 +812,10 @@ private struct MeetingSettingsView: View {
                     }
                     .frame(maxWidth: 360)
                 }
+
+                }
+                .disabled(!recorder.isEnabled)
+                .opacity(recorder.isEnabled ? 1 : 0.5)
 
                 section("Permissions", icon: "lock.shield") {
                     HStack {

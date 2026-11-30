@@ -368,3 +368,126 @@ enum MeetingNotesCleanup {
         return Double(lhs.intersection(rhs).count) / smaller
     }
 }
+
+/// Finds what a question is about across saved meetings and packs the most
+/// relevant parts into a context small enough for the on-device model.
+enum MeetingRetrieval {
+    /// Words that carry no topic in a question.
+    private static let questionWords: Set<String> = [
+        "what", "when", "who", "whom", "which", "why", "how", "did", "do", "does", "we", "i", "me", "my", "our",
+        "us", "you", "they", "about", "say", "said", "talk", "talked", "discuss", "discussed", "meeting", "meetings",
+        "call", "calls", "last", "this", "that", "there", "any", "anything", "was", "were", "has", "have", "had",
+        "tell", "remind", "summarize", "summary", "agree", "agreed", "decide", "decided", "yesterday", "today",
+        "week", "month",
+    ]
+
+    static func terms(in question: String) -> Set<String> {
+        MeetingNotesCleanup.significantWords(question).subtracting(questionWords)
+    }
+
+    /// "today", "yesterday", "this week", "last week", "this month" narrow the
+    /// search to those dates.
+    static func dateWindow(for question: String, now: Date = Date(), calendar: Calendar = .current) -> DateInterval? {
+        let lower = question.lowercased()
+        let startOfToday = calendar.startOfDay(for: now)
+        if lower.contains("yesterday"), let start = calendar.date(byAdding: .day, value: -1, to: startOfToday) {
+            return DateInterval(start: start, end: startOfToday)
+        }
+        if lower.contains("today") {
+            return DateInterval(start: startOfToday, end: now.addingTimeInterval(1))
+        }
+        if lower.contains("last week"),
+           let thisWeek = calendar.dateInterval(of: .weekOfYear, for: now),
+           let start = calendar.date(byAdding: .weekOfYear, value: -1, to: thisWeek.start) {
+            return DateInterval(start: start, end: thisWeek.start)
+        }
+        if lower.contains("this week"), let thisWeek = calendar.dateInterval(of: .weekOfYear, for: now) {
+            return DateInterval(start: thisWeek.start, end: now.addingTimeInterval(1))
+        }
+        if lower.contains("this month"), let month = calendar.dateInterval(of: .month, for: now) {
+            return DateInterval(start: month.start, end: now.addingTimeInterval(1))
+        }
+        return nil
+    }
+
+    /// Meetings most likely to answer `question`, best first. Title and
+    /// people matches weigh most, then notes, then transcript; ties go to the
+    /// more recent meeting. With no topical words, the most recent meetings.
+    static func rank(_ meetings: [MeetingRecord], question: String, now: Date = Date(), limit: Int = 4) -> [MeetingRecord] {
+        var pool = meetings
+        if let window = dateWindow(for: question, now: now) {
+            pool = pool.filter { window.contains($0.startedAt) }
+        }
+        let wanted = terms(in: question)
+        guard !wanted.isEmpty else {
+            return Array(pool.sorted { $0.startedAt > $1.startedAt }.prefix(limit))
+        }
+        let scored: [(MeetingRecord, Double)] = pool.compactMap { record in
+            let title = MeetingNotesCleanup.significantWords(record.title)
+            let people = MeetingNotesCleanup.significantWords(record.attendees.joined(separator: " "))
+            var notesText = record.userNotes
+            if let notes = record.notes {
+                notesText += " " + notes.summary + " " + notes.sections.flatMap { [$0.heading] + $0.bullets }.joined(separator: " ")
+                notesText += " " + (notes.decisions + notes.actionItems.map(\.task) + notes.followUps).joined(separator: " ")
+            }
+            let notesWords = MeetingNotesCleanup.significantWords(notesText)
+            let transcriptWords = MeetingNotesCleanup.significantWords(record.segments.map(\.text).joined(separator: " "))
+            var score = 0.0
+            for term in wanted {
+                if title.contains(term) { score += 3 }
+                if people.contains(term) { score += 3 }
+                if notesWords.contains(term) { score += 2 }
+                if transcriptWords.contains(term) { score += 1 }
+            }
+            guard score > 0 else { return nil }
+            let ageDays = max(0, now.timeIntervalSince(record.startedAt) / 86_400)
+            return (record, score + 1 / (1 + ageDays))
+        }
+        guard !scored.isEmpty else {
+            // Nothing mentions the topic words ("what happened?"): recent ones.
+            return Array(pool.sorted { $0.startedAt > $1.startedAt }.prefix(limit))
+        }
+        return Array(scored.sorted { $0.1 > $1.1 }.map(\.0).prefix(limit))
+    }
+
+    /// One meeting as compact context: its notes, then transcript lines that
+    /// mention the question's words, cut to `maxCharacters`.
+    static func contextBlock(for record: MeetingRecord, terms: Set<String>, maxCharacters: Int) -> String {
+        var lines: [String] = []
+        let date = record.startedAt.formatted(date: .abbreviated, time: .shortened)
+        lines.append("MEETING: \(record.title) — \(date)\(record.sourceApp.map { " (\($0))" } ?? "")")
+        if !record.attendees.isEmpty { lines.append("PEOPLE: " + record.attendees.joined(separator: ", ")) }
+        if let notes = record.notes {
+            if !notes.summary.isEmpty { lines.append("SUMMARY: " + notes.summary) }
+            for section in notes.sections { lines.append("\(section.heading.uppercased()): " + section.bullets.joined(separator: "; ")) }
+            if !notes.decisions.isEmpty { lines.append("DECISIONS: " + notes.decisions.joined(separator: "; ")) }
+            if !notes.actionItems.isEmpty {
+                lines.append("ACTION ITEMS: " + notes.actionItems.map { $0.task + ($0.owner.map { " (\($0))" } ?? "") }.joined(separator: "; "))
+            }
+        } else if !record.rollingState.isEmpty {
+            lines.append(record.rollingState.promptText)
+        }
+        if !record.userNotes.isEmpty { lines.append("MY NOTES: " + record.userNotes.replacingOccurrences(of: "\n", with: "; ")) }
+
+        let merged = MeetingTranscript.merged(record.segments)
+        let relevant = terms.isEmpty ? [] : merged.filter { !MeetingNotesCleanup.significantWords($0.text).isDisjoint(with: terms) }
+        if !relevant.isEmpty {
+            lines.append("RELEVANT TRANSCRIPT:")
+            lines.append(contentsOf: relevant.map { "[\(MeetingTranscript.timestamp($0.start))] \($0.speaker.label): \($0.text)" })
+        }
+        var block = lines.joined(separator: "\n")
+        if block.count > maxCharacters {
+            block = String(block.prefix(maxCharacters)) + "…"
+        }
+        return block
+    }
+
+    /// The most recent earlier meeting in the same series, for a "last time"
+    /// brief when a recurring meeting starts.
+    static func previousInSeries(of seriesKey: String?, before date: Date, in meetings: [MeetingRecord]) -> MeetingRecord? {
+        guard let seriesKey else { return nil }
+        return meetings
+            .filter { $0.seriesKey == seriesKey && $0.startedAt < date && ($0.notes != nil || !$0.rollingState.isEmpty) }
+            .max { $0.startedAt < $1.startedAt }
+    }
+}

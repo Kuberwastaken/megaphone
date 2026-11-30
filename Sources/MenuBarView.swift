@@ -16,7 +16,9 @@ struct MenuBarView: View {
             header
             permissionAlerts
             dictationTile
-            MeetingTile()
+            if MeetingRecorder.shared.isEnabled {
+                MeetingTile()
+            }
             problems
             lastDictationTile
             controlTiles

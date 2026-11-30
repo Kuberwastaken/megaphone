@@ -46,13 +46,34 @@ final class MeetingRecorder: ObservableObject {
     static let autoStartKey = "meetings_auto_start"
     static let showNotepadKey = "meetings_show_notepad"
 
+    static let enabledKey = "meetings_enabled"
+
+    /// The master switch for meeting notes. Off means no call detection, no
+    /// prompts, no notepad, and no dashboard tile; saved meetings stay
+    /// browsable.
+    var isEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.enabledKey)
+            objectWillChange.send()
+            if newValue {
+                if autoDetect { monitor.start() }
+                primePermissionsOnce()
+            } else {
+                monitor.stop()
+                prompt = nil
+                if phase == .recording { stop() }
+            }
+        }
+    }
+
     /// Watch for calls at all.
     var autoDetect: Bool {
         get { UserDefaults.standard.object(forKey: Self.autoDetectKey) as? Bool ?? true }
         set {
             UserDefaults.standard.set(newValue, forKey: Self.autoDetectKey)
             objectWillChange.send()
-            newValue ? monitor.start() : monitor.stop()
+            newValue && isEnabled ? monitor.start() : monitor.stop()
         }
     }
 
@@ -154,6 +175,7 @@ final class MeetingRecorder: ObservableObject {
     /// Call once at launch.
     func activate() {
         recoverInterruptedMeetings()
+        guard isEnabled else { return }
         if autoDetect { monitor.start() }
         primePermissionsOnce()
     }
@@ -181,7 +203,7 @@ final class MeetingRecorder: ObservableObject {
     // MARK: Detection
 
     private func callStarted(_ app: MeetingApp) {
-        guard phase == .idle, !disabledAppIDs.contains(app.id) else { return }
+        guard isEnabled, phase == .idle, !disabledAppIDs.contains(app.id) else { return }
         let event = useCalendar ? MeetingCalendar.currentEvent() : nil
         let browserWithMeeting = app.isBrowser && (event?.hasMeetingLink ?? false)
         if autoStart, !app.isBrowser || browserWithMeeting {
@@ -216,7 +238,7 @@ final class MeetingRecorder: ObservableObject {
 
     /// Starts taking notes. `app` is nil for a manual start.
     func start(app: MeetingApp?, automatic: Bool) {
-        guard phase == .idle else { return }
+        guard isEnabled, phase == .idle else { return }
         let startedAt = Date()
         let event = useCalendar ? MeetingCalendar.currentEvent() : nil
         var record = MeetingRecord(title: Self.genericTitle(app: app, at: startedAt), startedAt: startedAt)
