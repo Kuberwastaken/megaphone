@@ -84,6 +84,9 @@ private struct LiquidGlassView: NSViewRepresentable {
     }
 
     func updateNSView(_ view: LiquidGlassMTKView, context: Context) {
+        // SwiftUI calls this on every parent update; the shader only needs to
+        // run when something it draws changed. Resizes redraw on their own.
+        guard view.shapes != shapes || view.isDark != isDark else { return }
         view.shapes = shapes
         view.isDark = isDark
         view.needsDisplay = true

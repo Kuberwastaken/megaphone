@@ -3,8 +3,9 @@ import AppKit
 import EventKit
 import SwiftUI
 
-// Settings → Meetings. One column and one job per screen (the lesson from
-// Granola, Yogurt, anarlog, and Muesli): the library, a meeting, settings.
+// Settings → Meetings. One column and one job per screen — the library, a
+// meeting, settings — because the content area is narrow and mixing lists,
+// detail, and settings in columns made each of them cramped.
 // Neutral glass, color only for state (red = recording), secondary actions
 // behind one menu, and the user's own words always in full strength.
 
@@ -41,9 +42,8 @@ struct MeetingsView: View {
     }
 
     private func openRequestedMeeting() {
-        guard let raw = UserDefaults.standard.string(forKey: MeetingsNavigator.selectedMeetingKey),
-              let id = UUID(uuidString: raw) else { return }
-        UserDefaults.standard.removeObject(forKey: MeetingsNavigator.selectedMeetingKey)
+        guard let id = MeetingsNavigator.pendingMeetingID else { return }
+        MeetingsNavigator.pendingMeetingID = nil
         route = .meeting(id)
     }
 }
@@ -64,6 +64,31 @@ private struct Column<Content: View>: View {
     }
 }
 
+private extension View {
+    /// The round glass chrome used for every icon button in these screens.
+    func circleGlassChrome() -> some View {
+        buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large)
+    }
+}
+
+/// A titled group of rows on one glass surface.
+private struct GlassGroup<Content: View>: View {
+    let title: String
+    var alignment: HorizontalAlignment = .center
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 4)
+            VStack(alignment: alignment, spacing: 0) { content }
+                .glassEffect(.regular, in: groupShape)
+        }
+    }
+}
+
 private struct CircleGlassButton: View {
     let symbol: String
     let help: String
@@ -73,9 +98,7 @@ private struct CircleGlassButton: View {
         Button(action: action) {
             Image(systemName: symbol).frame(width: 18, height: 18)
         }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
+        .circleGlassChrome()
         .help(help)
     }
 }
@@ -105,6 +128,7 @@ private struct MeetingsHomeView: View {
     }
 
     var body: some View {
+        let results = self.results
         ScrollView {
             Column {
                 header
@@ -140,7 +164,7 @@ private struct MeetingsHomeView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.top, 24)
                     } else {
-                        ForEach(groupedByDay, id: \.day) { day in
+                        ForEach(groupedByDay(results), id: \.day) { day in
                             group(day.day) {
                                 ForEach(Array(day.meetings.enumerated()), id: \.element.id) { index, meeting in
                                     if index > 0 { RowDivider() }
@@ -169,7 +193,7 @@ private struct MeetingsHomeView: View {
                 }
             }
             Spacer()
-            Toggle("Meeting notes", isOn: Binding(get: { recorder.isEnabled }, set: { recorder.isEnabled = $0 }))
+            Toggle("Meeting notes", isOn: $recorder.isEnabled)
                 .toggleStyle(.switch)
                 .labelsHidden()
                 .help(recorder.isEnabled ? "Turn meeting notes off" : "Turn meeting notes on")
@@ -276,17 +300,10 @@ private struct MeetingsHomeView: View {
     }
 
     private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.leading, 4)
-            VStack(spacing: 0) { content() }
-                .glassEffect(.regular, in: groupShape)
-        }
+        GlassGroup(title: title, content: content)
     }
 
-    private var groupedByDay: [(day: String, meetings: [MeetingRecord])] {
+    private func groupedByDay(_ results: [MeetingRecord]) -> [(day: String, meetings: [MeetingRecord])] {
         var groups: [(day: String, meetings: [MeetingRecord])] = []
         for meeting in results {
             let day = relativeDay(meeting.startedAt)
@@ -647,9 +664,7 @@ private struct MeetingDetailView: View {
                 ShareLink(item: MeetingMarkdown.render(meeting, includeTranscript: false), subject: Text(meeting.title)) {
                     Image(systemName: "square.and.arrow.up").frame(width: 18, height: 18)
                 }
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .controlSize(.large)
+                .circleGlassChrome()
                 .help("Share notes")
                 moreMenu
             }
@@ -687,9 +702,7 @@ private struct MeetingDetailView: View {
             Image(systemName: "ellipsis").frame(width: 18, height: 18)
         }
         .menuIndicator(.hidden)
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
+        .circleGlassChrome()
         .fixedSize()
     }
 
@@ -812,8 +825,9 @@ private struct MeetingDetailView: View {
                     Text(title)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.secondary)
+                    let noteLines = MeetingNotesCleanup.userNoteLines(meeting.userNotes)
                     ForEach(Array(bullets.enumerated()), id: \.offset) { _, bullet in
-                        let mine = MeetingNotesCleanup.isFromUserNotes(bullet, userNotes: meeting.userNotes)
+                        let mine = MeetingNotesCleanup.isFromUserNotes(bullet, userNoteLines: noteLines)
                         HStack(alignment: .firstTextBaseline, spacing: 9) {
                             Text("•").foregroundStyle(.tertiary)
                             Text(bullet).foregroundStyle(mine ? .primary : .secondary)
@@ -861,30 +875,8 @@ private struct MeetingDetailView: View {
 
     // Transcript
 
-    @ViewBuilder
     private var transcriptBody: some View {
-        let lines = MeetingTranscript.merged(MeetingTranscript.removingEchoes(meeting.segments))
-        if lines.isEmpty {
-            Text(isLive ? "Listening…" : "No speech was captured.").foregroundStyle(.secondary)
-        } else {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                ForEach(lines) { line in
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text(MeetingTranscript.timestamp(line.start))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                            .frame(width: 48, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(line.speaker.label).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                            Text(line.text).font(.system(size: 14))
-                        }
-                    }
-                }
-                if isLive {
-                    Text("Listening…").font(.callout).foregroundStyle(.tertiary)
-                }
-            }
-        }
+        TranscriptLines(segments: meeting.segments, isLive: isLive).equatable()
     }
 
     // Footer, related
@@ -902,18 +894,11 @@ private struct MeetingDetailView: View {
     private var related: [MeetingRecord] { Array(store.series(of: meeting).prefix(4)) }
 
     private var relatedSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Earlier in this series")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.leading, 4)
-            VStack(spacing: 0) {
-                ForEach(Array(related.enumerated()), id: \.element.id) { index, meeting in
-                    if index > 0 { RowDivider() }
-                    MeetingRow(meeting: meeting, isLive: false) { route = .meeting(meeting.id) }
-                }
+        GlassGroup(title: "Earlier in this series") {
+            ForEach(Array(related.enumerated()), id: \.element.id) { index, meeting in
+                if index > 0 { RowDivider() }
+                MeetingRow(meeting: meeting, isLive: false) { route = .meeting(meeting.id) }
             }
-            .glassEffect(.regular, in: groupShape)
         }
     }
 
@@ -1018,6 +1003,7 @@ private struct MeetingSettingsView: View {
     @ObservedObject private var recorder = MeetingRecorder.shared
     @ObservedObject private var store = MeetingStore.shared
     @State private var calendarStatus = EKEventStore.authorizationStatus(for: .event)
+    @State private var calendarAccounts: [String] = []
     @State private var copiedAgentCommand = false
 
     var body: some View {
@@ -1030,14 +1016,14 @@ private struct MeetingSettingsView: View {
 
                 section("Meeting notes") {
                     row("Take meeting notes", detail: "Off means no call detection, notepad, or recording. Saved meetings stay.") {
-                        Toggle("", isOn: Binding(get: { recorder.isEnabled }, set: { recorder.isEnabled = $0 })).labelsHidden()
+                        Toggle("", isOn: $recorder.isEnabled).labelsHidden()
                     }
                 }
 
                 Group {
                     section("When a call starts") {
                         row("Action") {
-                            Picker("", selection: Binding(get: { recorder.startMode }, set: { recorder.startMode = $0 })) {
+                            Picker("", selection: $recorder.startMode) {
                                 ForEach(MeetingRecorder.StartMode.allCases, id: \.self) { Text($0.title).tag($0) }
                             }
                             .labelsHidden()
@@ -1068,11 +1054,11 @@ private struct MeetingSettingsView: View {
 
                     section("During the call") {
                         row("Floating notepad") {
-                            Toggle("", isOn: Binding(get: { recorder.showNotepad }, set: { recorder.showNotepad = $0 })).labelsHidden()
+                            Toggle("", isOn: $recorder.showNotepad).labelsHidden()
                         }
                         RowDivider()
                         row("Live captions", detail: "Shown in the notepad. You can also turn them on from the notepad.") {
-                            Toggle("", isOn: Binding(get: { recorder.liveCaptions }, set: { recorder.liveCaptions = $0 })).labelsHidden()
+                            Toggle("", isOn: $recorder.liveCaptions).labelsHidden()
                         }
                     }
 
@@ -1093,7 +1079,7 @@ private struct MeetingSettingsView: View {
 
                     section("Calendar") {
                         row("Use calendar events", detail: "Titles, attendees, and recurring-meeting history.") {
-                            Toggle("", isOn: Binding(get: { recorder.useCalendar }, set: { recorder.useCalendar = $0 })).labelsHidden()
+                            Toggle("", isOn: $recorder.useCalendar).labelsHidden()
                         }
                         RowDivider()
                         row(calendarStatus == .fullAccess ? "Connected" : "Not connected",
@@ -1123,11 +1109,11 @@ private struct MeetingSettingsView: View {
                         }
                         RowDivider()
                         row("Include transcripts in notes files") {
-                            Toggle("", isOn: Binding(get: { store.includeTranscriptInMarkdown }, set: { store.includeTranscriptInMarkdown = $0 })).labelsHidden()
+                            Toggle("", isOn: $store.includeTranscriptInMarkdown).labelsHidden()
                         }
                         RowDivider()
                         row("Delete meetings after") {
-                            Picker("", selection: Binding(get: { store.retentionDays }, set: { store.retentionDays = $0 })) {
+                            Picker("", selection: $store.retentionDays) {
                                 Text("Never").tag(0)
                                 Text("30 days").tag(30)
                                 Text("90 days").tag(90)
@@ -1177,6 +1163,8 @@ private struct MeetingSettingsView: View {
                 }
             }
         }
+        .onAppear { calendarAccounts = MeetingCalendar.connectedAccounts() }
+        .onChange(of: calendarStatus) { _, _ in calendarAccounts = MeetingCalendar.connectedAccounts() }
     }
 
     private var agentCommand: String {
@@ -1184,19 +1172,11 @@ private struct MeetingSettingsView: View {
     }
 
     private var accountsDetail: String {
-        let accounts = MeetingCalendar.connectedAccounts()
-        return accounts.isEmpty ? "No calendar accounts found." : accounts.joined(separator: ", ")
+        calendarAccounts.isEmpty ? "No calendar accounts found." : calendarAccounts.joined(separator: ", ")
     }
 
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.leading, 4)
-            VStack(alignment: .leading, spacing: 0) { content() }
-                .glassEffect(.regular, in: groupShape)
-        }
+        GlassGroup(title: title, alignment: .leading, content: content)
     }
 
     private func row<Trailing: View>(_ title: String, detail: String? = nil, @ViewBuilder trailing: () -> Trailing) -> some View {
@@ -1225,6 +1205,42 @@ private struct MeetingSettingsView: View {
         panel.message = "Meeting notes are saved here as Markdown, organized by year and month."
         if panel.runModal() == .OK, let url = panel.url {
             store.notesFolder = url
+        }
+    }
+}
+
+/// The merged, echo-free transcript. Equatable on its segments so it isn't
+/// recomputed on every unrelated update of the meeting page.
+private struct TranscriptLines: View, Equatable {
+    let segments: [MeetingSegment]
+    let isLive: Bool
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.isLive == rhs.isLive && lhs.segments.count == rhs.segments.count && lhs.segments.last?.id == rhs.segments.last?.id
+    }
+
+    var body: some View {
+        let lines = MeetingTranscript.merged(MeetingTranscript.removingEchoes(segments))
+        if lines.isEmpty {
+            Text(isLive ? "Listening…" : "No speech was captured.").foregroundStyle(.secondary)
+        } else {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                ForEach(lines) { line in
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text(MeetingTranscript.timestamp(line.start))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                            .frame(width: 48, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(line.speaker.label).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            Text(line.text).font(.system(size: 14))
+                        }
+                    }
+                }
+                if isLive {
+                    Text("Listening…").font(.callout).foregroundStyle(.tertiary)
+                }
+            }
         }
     }
 }

@@ -1,6 +1,11 @@
 import AppKit
 import SwiftUI
 
+/// Every dashboard tile shares this rounding, in both the hit shape and the
+/// Metal glass behind it.
+private let tileRadius: CGFloat = 16
+private let tileShape = RoundedRectangle(cornerRadius: tileRadius, style: .continuous)
+
 /// The menu bar dashboard, laid out like Control Center: Liquid Glass tiles
 /// (see LiquidGlass.swift) over the desktop picture, each with a round icon, a
 /// title, and the current value. Colour is reserved for state — the header
@@ -9,7 +14,7 @@ struct MenuBarView: View {
     @EnvironmentObject var appState: AppState
     @ObservedObject private var updateManager = UpdateManager.shared
 
-    private static let tileShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+
 
     var body: some View {
         VStack(spacing: 8) {
@@ -86,11 +91,11 @@ struct MenuBarView: View {
                 Spacer(minLength: 0)
             }
             .padding(10)
-            .contentShape(Self.tileShape)
+            .contentShape(tileShape)
         }
         .buttonStyle(.plain)
         .disabled(appState.isTranscribing)
-        .liquidGlass(cornerRadius: 16)
+        .liquidGlass(cornerRadius: tileRadius)
         .animation(.smooth, value: appState.isRecording)
     }
 
@@ -114,7 +119,7 @@ struct MenuBarView: View {
                 .lineLimit(3)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(10)
-                .liquidGlass(cornerRadius: 16)
+                .liquidGlass(cornerRadius: tileRadius)
         }
     }
 
@@ -127,10 +132,10 @@ struct MenuBarView: View {
                 Spacer(minLength: 0)
             }
             .padding(10)
-            .contentShape(Self.tileShape)
+            .contentShape(tileShape)
         }
         .buttonStyle(.plain)
-        .liquidGlass(cornerRadius: 16)
+        .liquidGlass(cornerRadius: tileRadius)
     }
 
     // MARK: Last dictation
@@ -163,7 +168,7 @@ struct MenuBarView: View {
             }
             .buttonStyle(.plain)
             .padding(10)
-            .liquidGlass(cornerRadius: 16)
+            .liquidGlass(cornerRadius: tileRadius)
         }
     }
 
@@ -274,7 +279,7 @@ struct MenuBarView: View {
                 }
             }
             .padding(10)
-            .liquidGlass(cornerRadius: 16)
+            .liquidGlass(cornerRadius: tileRadius)
         }
     }
 
@@ -299,10 +304,10 @@ struct MenuBarView: View {
                     Spacer(minLength: 0)
                 }
                 .padding(10)
-                .contentShape(Self.tileShape)
+                .contentShape(tileShape)
             }
             .buttonStyle(.plain)
-            .liquidGlass(cornerRadius: 16)
+            .liquidGlass(cornerRadius: tileRadius)
         }
     }
 
@@ -338,8 +343,8 @@ struct MenuBarView: View {
     }
 }
 
-/// Meeting notes at a glance: listening for calls, or the live meeting with
-/// its timer. Opens the notepad during a call, the Meetings page otherwise.
+/// Opens the notepad during a call (where it may have been closed) and the
+/// Meetings page otherwise.
 private struct MeetingTile: View {
     @ObservedObject private var recorder = MeetingRecorder.shared
 
@@ -374,10 +379,10 @@ private struct MeetingTile: View {
                 }
             }
             .padding(10)
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(tileShape)
         }
         .buttonStyle(.plain)
-        .liquidGlass(cornerRadius: 16)
+        .liquidGlass(cornerRadius: tileRadius)
     }
 
     private var title: String {
@@ -449,10 +454,10 @@ private struct ControlTile: View {
             }
             .padding(8)
             .frame(maxWidth: .infinity)
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(tileShape)
         }
         .buttonStyle(.plain)
-        .liquidGlass(cornerRadius: 16)
+        .liquidGlass(cornerRadius: tileRadius)
     }
 }
 

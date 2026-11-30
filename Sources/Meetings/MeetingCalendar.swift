@@ -21,8 +21,8 @@ struct MeetingCalendarEvent {
 
 enum MeetingCalendar {
     /// EventKit isn't thread-safe; every read goes through this queue.
-    private static let queue = DispatchQueue(label: "com.kuberwastaken.megaphone.calendar")
-    private static let store = EKEventStore()
+    static let queue = DispatchQueue(label: "com.kuberwastaken.megaphone.calendar")
+    static let store = EKEventStore()
 
     static var isAuthorized: Bool {
         EKEventStore.authorizationStatus(for: .event) == .fullAccess

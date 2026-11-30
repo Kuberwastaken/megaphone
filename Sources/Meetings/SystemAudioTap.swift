@@ -63,13 +63,10 @@ final class SystemAudioTap {
     /// Called on the delivery queue with a private copy of each IO cycle's audio.
     var onBuffer: ((AVAudioPCMBuffer) -> Void)?
 
-    var hasReceivedNonSilentAudio: Bool { withState { $0.sawSignal } }
-
     private struct State {
         var running = false
         var generation: UInt64 = 0
         var format: AVAudioFormat?
-        var sawSignal = false
         var pending = 0
         var dropped = 0
     }
@@ -165,7 +162,6 @@ final class SystemAudioTap {
             s.generation &+= 1
             s.format = format
             s.running = true
-            s.sawSignal = false
             s.pending = 0
             s.dropped = 0
             return s.generation
@@ -230,7 +226,6 @@ final class SystemAudioTap {
         stateLock.lock()
         let live = state.running && state.generation == generation
         let currentFormat = state.format
-        let checkForSignal = !state.sawSignal
         stateLock.unlock()
         guard live, let format = currentFormat else { return }
 
@@ -238,10 +233,7 @@ final class SystemAudioTap {
             withState { $0.dropped += 1 }
             return
         }
-        let hasSignal = checkForSignal && Self.containsSignal(buffer)
-
         stateLock.lock()
-        if hasSignal { state.sawSignal = true }
         let accepted = state.pending < config.maxPendingBuffers
         if accepted { state.pending += 1 } else { state.dropped += 1 }
         stateLock.unlock()
@@ -281,16 +273,6 @@ final class SystemAudioTap {
             memcpy(to, from, min(Int(source.mDataByteSize), Int(output[index].mDataByteSize)))
         }
         return copy
-    }
-
-    private static func containsSignal(_ buffer: AVAudioPCMBuffer) -> Bool {
-        for audioBuffer in UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList) {
-            guard let data = audioBuffer.mData else { continue }
-            let samples = data.assumingMemoryBound(to: Float.self)
-            let count = Int(audioBuffer.mDataByteSize) / MemoryLayout<Float>.size
-            for index in 0..<count where samples[index] != 0 { return true }
-        }
-        return false
     }
 
     // MARK: Format

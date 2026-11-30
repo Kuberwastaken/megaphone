@@ -70,6 +70,11 @@ struct MeetingNotes: Codable, Equatable, Sendable {
     var decisions: [String]
     var actionItems: [MeetingActionItem]
     var followUps: [String]
+
+    /// Every piece of text in the notes, for search and retrieval.
+    var allText: [String] {
+        [summary] + sections.flatMap { [$0.heading] + $0.bullets } + decisions + actionItems.map(\.task) + followUps
+    }
 }
 
 enum MeetingNotesStatus: String, Codable, Sendable {
@@ -168,6 +173,11 @@ struct MeetingRecord: Codable, Equatable, Identifiable, Sendable {
     var duration: TimeInterval {
         (endedAt ?? Date()).timeIntervalSince(startedAt)
     }
+
+    var durationMinutes: Int { Int((duration / 60).rounded()) }
+
+    /// The final notes' action items, or the live digest's while recording.
+    var actionItems: [MeetingActionItem] { notes?.actionItems ?? rollingState.actionItems }
 
     init(title: String, startedAt: Date) {
         self.title = title

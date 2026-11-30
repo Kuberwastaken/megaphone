@@ -12,8 +12,8 @@ struct MeetingContextInfo: Sendable {
     var template: MeetingTemplate = .standard
     var duration: TimeInterval = 0
 
-    /// Apple's model over-writes; aim the notes at a length that suits the
-    /// meeting (a Yogurt finding).
+    /// Apple's on-device model writes long; aim the notes at a length that
+    /// suits the meeting.
     var targetWords: Int {
         switch duration {
         case ..<(15 * 60): return 150
@@ -37,6 +37,8 @@ actor MeetingSummarizer {
     static let shared = MeetingSummarizer()
 
     private let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+    /// The rolling instructions never change; count their tokens once.
+    private var rollingInstructionTokens: Int?
 
     enum Failure: LocalizedError {
         case unavailable(String)
@@ -60,7 +62,8 @@ actor MeetingSummarizer {
     /// Tokens left for one transcript chunk once the instructions, the current
     /// digest, prompt scaffolding, and room for the reply are accounted for.
     func chunkBudget(for state: MeetingRollingState) async -> Int {
-        let instructionTokens = await tokens(Self.rollingInstructions)
+        if rollingInstructionTokens == nil { rollingInstructionTokens = await tokens(Self.rollingInstructions) }
+        let instructionTokens = rollingInstructionTokens ?? 0
         let stateTokens = await tokens(state.promptText)
         let fixed = instructionTokens + stateTokens + 200
         let replyReserve = 1_100
@@ -123,16 +126,6 @@ actor MeetingSummarizer {
     }
 
     // MARK: Final notes
-
-    /// Turns the digest and the user's own notes into finished meeting notes.
-    func finalNotes(state: MeetingRollingState, userNotes: String, context: MeetingContextInfo) async throws -> MeetingNotes {
-        var last: MeetingNotes?
-        for try await partial in try await streamFinalNotes(state: state, userNotes: userNotes, context: context) {
-            last = partial
-        }
-        guard let last else { throw Failure.timedOut }
-        return last
-    }
 
     /// Streams the final notes as the model writes them; every element is the
     /// notes so far, so the meeting page can fill in live. Decisions, action

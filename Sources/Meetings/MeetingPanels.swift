@@ -96,24 +96,27 @@ final class MeetingPanelController {
         panel.setFrame(frame, display: true, animate: true)
     }
 
-    private enum Toast { case detected, finished }
+    private enum Toast {
+        case detected, finished
+
+        /// A detected call waits longer for an answer than "notes ready".
+        var lifetime: TimeInterval { self == .detected ? 30 : 12 }
+    }
 
     private func showToast(_ kind: Toast) {
         hideToast()
-        let lifetime: TimeInterval = kind == .detected ? 30 : 12
+        let lifetime = kind.lifetime
         let panel = MeetingPanel(size: NSSize(width: 340, height: 84))
-        let view: AnyView
         switch kind {
         case .detected:
-            view = AnyView(MeetingDetectedToast(lifetime: lifetime).environmentObject(recorder))
+            panel.contentView = NSHostingView(rootView: MeetingDetectedToast(lifetime: lifetime).environmentObject(recorder))
         case .finished:
-            view = AnyView(MeetingFinishedToast(lifetime: lifetime, onOpen: { [weak self] record in
+            panel.contentView = NSHostingView(rootView: MeetingFinishedToast(lifetime: lifetime, onOpen: { [weak self] record in
                 self?.hideToast()
                 MeetingsNavigator.open(record)
             }).environmentObject(recorder))
         }
-        panel.contentView = NSHostingView(rootView: view)
-        position(panel, below: notepadPanel == nil ? 8 : (notepadPanel!.frame.height + 16))
+        position(panel, below: notepadPanel.map { $0.frame.height + 16 } ?? 8)
         panel.orderFrontRegardless()
         toastPanel = panel
 
@@ -141,14 +144,14 @@ final class MeetingPanelController {
 }
 
 /// Opens the Meetings page in Settings, optionally at one meeting.
+@MainActor
 enum MeetingsNavigator {
-    static let selectedMeetingKey = "meetings_selected_id"
+    /// The meeting to show when the Meetings page appears (it may not exist
+    /// yet when this is set, so the page picks it up on appear).
+    static var pendingMeetingID: UUID?
 
-    @MainActor
     static func open(_ record: MeetingRecord? = nil) {
-        if let record {
-            UserDefaults.standard.set(record.id.uuidString, forKey: selectedMeetingKey)
-        }
+        if let record { pendingMeetingID = record.id }
         NotificationCenter.default.post(name: .showMeetings, object: nil)
     }
 }
@@ -180,13 +183,14 @@ private struct MeetingNotepadView: View {
         .onChange(of: collapsed) { _, isCollapsed in onCollapse(isCollapsed) }
     }
 
-    // Collapsed: level bars + timer; click to open.
+    // Collapsed, the panel stays out of the way of the call but still shows
+    // that it's listening.
     private var pill: some View {
         Button {
             collapsed = false
         } label: {
             HStack(spacing: 10) {
-                LevelBars(level: recorder.audioLevel)
+                LevelBars(signals: recorder.live)
                 timer
             }
             .frame(width: MeetingPanelController.pillSize.width, height: MeetingPanelController.pillSize.height)
@@ -200,7 +204,7 @@ private struct MeetingNotepadView: View {
     private var expanded: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
-                LevelBars(level: recorder.audioLevel)
+                LevelBars(signals: recorder.live)
                 timer
                 Spacer()
                 Button { collapsed = true } label: {
@@ -235,14 +239,13 @@ private struct MeetingNotepadView: View {
             .frame(maxHeight: .infinity)
 
             if recorder.isCatchingUp || !recorder.catchUp.isEmpty { catchUpCard }
-            if recorder.liveCaptions, !recorder.liveCaption.isEmpty {
-                Text(recorder.liveCaption)
+            if let error = recorder.lastError {
+                Label(error, systemImage: "exclamationmark.triangle")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .transition(.opacity)
+                    .foregroundStyle(.orange)
+                    .lineLimit(3)
             }
+            if recorder.liveCaptions { LiveCaption(signals: recorder.live) }
             controls
         }
         .padding(16)
@@ -320,7 +323,7 @@ private struct MeetingNotepadView: View {
 
     private var controls: some View {
         HStack(spacing: 6) {
-            Button { recorder.toggleCaptions() } label: {
+            Button { recorder.liveCaptions.toggle() } label: {
                 Image(systemName: recorder.liveCaptions ? "captions.bubble.fill" : "captions.bubble")
                     .frame(width: 16, height: 16)
             }
@@ -384,8 +387,10 @@ private struct StopButton: View {
 
 /// Five bars driven by the call's loudness; flat when nobody is talking.
 private struct LevelBars: View {
-    let level: Float
+    @ObservedObject var signals: MeetingLiveSignals
     private let weights: [CGFloat] = [0.55, 0.85, 1.0, 0.75, 0.5]
+
+    private var level: Float { signals.audioLevel }
 
     var body: some View {
         HStack(spacing: 2.5) {
@@ -397,6 +402,21 @@ private struct LevelBars: View {
         }
         .frame(height: 18)
         .animation(.easeOut(duration: 0.12), value: level)
+    }
+}
+
+private struct LiveCaption: View {
+    @ObservedObject var signals: MeetingLiveSignals
+
+    var body: some View {
+        if !signals.caption.isEmpty {
+            Text(signals.caption)
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .transition(.opacity)
+        }
     }
 }
 
@@ -418,21 +438,24 @@ private struct CountdownBar: View {
     }
 }
 
-private struct MeetingDetectedToast: View {
-    @EnvironmentObject private var recorder: MeetingRecorder
+/// The shared toast layout: icon, two lines, actions, and a countdown.
+private struct ToastChrome<Actions: View>: View {
+    let icon: Image
+    let title: String
+    let subtitle: String
     let lifetime: TimeInterval
+    @ViewBuilder var actions: Actions
 
     var body: some View {
         VStack(spacing: 10) {
             HStack(spacing: 12) {
-                Image(systemName: "phone.connection").font(.title3)
+                icon.font(.title3)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("\(recorder.prompt?.displayName ?? "A call") is on").font(.callout.weight(.semibold))
-                    Text("Take notes for this meeting?").font(.caption).foregroundStyle(.secondary)
+                    Text(title).font(.callout.weight(.semibold)).lineLimit(1)
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                Button("Not now") { recorder.dismissPrompt() }.buttonStyle(.glass)
-                Button("Take notes") { recorder.acceptPrompt() }.buttonStyle(.glass)
+                actions.buttonStyle(.glass)
             }
             CountdownBar(lifetime: lifetime)
         }
@@ -444,33 +467,39 @@ private struct MeetingDetectedToast: View {
     }
 }
 
+private struct MeetingDetectedToast: View {
+    @EnvironmentObject private var recorder: MeetingRecorder
+    let lifetime: TimeInterval
+
+    var body: some View {
+        ToastChrome(
+            icon: Image(systemName: "phone.connection"),
+            title: "\(recorder.prompt?.displayName ?? "A call") is on",
+            subtitle: "Take notes for this meeting?",
+            lifetime: lifetime
+        ) {
+            Button("Not now") { recorder.dismissPrompt() }
+            Button("Take notes") { recorder.acceptPrompt() }
+        }
+    }
+}
+
 private struct MeetingFinishedToast: View {
     @EnvironmentObject private var recorder: MeetingRecorder
     let lifetime: TimeInterval
     let onOpen: (MeetingRecord) -> Void
 
     var body: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 12) {
-                Image(systemName: "checkmark.circle.fill").font(.title3).foregroundStyle(.green)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(recorder.justFinished?.title ?? "Notes ready").font(.callout.weight(.semibold)).lineLimit(1)
-                    Text(recorder.justFinished?.notes?.summary ?? "Notes are ready")
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer()
-                Button("Open") {
-                    if let record = recorder.justFinished { onOpen(record) }
-                    recorder.dismissFinished()
-                }
-                .buttonStyle(.glass)
+        ToastChrome(
+            icon: Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.multicolor),
+            title: recorder.justFinished?.title ?? "Notes ready",
+            subtitle: recorder.justFinished?.notes?.summary ?? "Notes are ready",
+            lifetime: lifetime
+        ) {
+            Button("Open") {
+                if let record = recorder.justFinished { onOpen(record) }
+                recorder.dismissFinished()
             }
-            CountdownBar(lifetime: lifetime)
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 14)
-        .padding(.bottom, 8)
-        .frame(width: 340)
-        .glassEffect(.regular, in: panelShape)
     }
 }

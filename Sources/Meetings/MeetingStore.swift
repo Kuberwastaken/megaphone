@@ -88,13 +88,13 @@ final class MeetingStore: ObservableObject {
             UserDefaults.standard.set(newValue.path, forKey: Self.notesFolderKey)
             objectWillChange.send()
             // Re-home every Markdown file under the new folder.
-            for record in meetings { save(record, previousMarkdownPath: nil) }
+            for record in meetings { save(record) }
         }
     }
 
     // MARK: Loading
 
-    func load() {
+    private func load() {
         let files = (try? FileManager.default.contentsOfDirectory(at: recordsFolder, includingPropertiesForKeys: nil)) ?? []
         meetings = files
             .filter { $0.pathExtension == "json" }
@@ -115,19 +115,16 @@ final class MeetingStore: ObservableObject {
     // MARK: Saving
 
     /// Writes the record and its Markdown mirror. Safe to call repeatedly
-    /// while a meeting is live (it is called after every rolling update).
+    /// while a meeting is live (the recorder saves on a 30-second heartbeat
+    /// and after every rolling update).
     func save(_ record: MeetingRecord) {
-        let previous = meetings.first(where: { $0.id == record.id })?.markdownPath
-        save(record, previousMarkdownPath: previous)
-    }
-
-    private func save(_ record: MeetingRecord, previousMarkdownPath: String?) {
         var record = record
+        let existing = meetings.firstIndex(where: { $0.id == record.id })
         let relative = MeetingOrganizer.relativePath(title: record.title, startedAt: record.startedAt)
         let markdownURL = notesFolder.appendingPathComponent(relative)
         do {
             try FileManager.default.createDirectory(at: markdownURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let oldPath = previousMarkdownPath ?? record.markdownPath
+            let oldPath = existing.flatMap { meetings[$0].markdownPath } ?? record.markdownPath
             if let oldPath, oldPath != relative {
                 // Title changed (AI title, or the user renamed it): move the file.
                 try? FileManager.default.removeItem(at: notesFolder.appendingPathComponent(oldPath))
@@ -140,12 +137,13 @@ final class MeetingStore: ObservableObject {
         } catch {
             os_log(.error, log: meetingStoreLog, "could not save meeting: %{public}@", error.localizedDescription)
         }
-        if let index = meetings.firstIndex(where: { $0.id == record.id }) {
-            meetings[index] = record
+        if let existing {
+            meetings[existing] = record
         } else {
             meetings.insert(record, at: 0)
             meetings.sort { $0.startedAt > $1.startedAt }
         }
+        searchCache[record.id] = nil
         scheduleLibraryIndex()
     }
 
@@ -157,6 +155,7 @@ final class MeetingStore: ObservableObject {
             removeEmptyFolders(above: url)
         }
         meetings.removeAll { $0.id == record.id }
+        searchCache[record.id] = nil
         scheduleLibraryIndex()
     }
 
@@ -174,8 +173,8 @@ final class MeetingStore: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
     }
 
-    func writeLibraryIndex() {
-        let records = meetings
+    private func writeLibraryIndex() {
+        let records = MeetingLibraryIndex.newestFirst(meetings)
         let files: [String: String] = [
             "AGENTS.md": MeetingLibraryIndex.agentsMarkdown + "\n",
             "CLAUDE.md": MeetingLibraryIndex.claudeMarkdown + "\n",
@@ -207,12 +206,20 @@ final class MeetingStore: ObservableObject {
 
     // MARK: Browsing
 
+    /// Lowercased search text per meeting, built on first search and dropped
+    /// when the meeting changes (transcripts make it large).
+    private var searchCache: [UUID: String] = [:]
+
     /// Case-insensitive search over titles, notes, people, and transcripts.
     func search(_ query: String) -> [MeetingRecord] {
         let terms = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         guard !terms.isEmpty else { return meetings }
         return meetings.filter { record in
-            let haystack = Self.searchableText(record)
+            let haystack = searchCache[record.id] ?? {
+                let text = Self.searchableText(record)
+                searchCache[record.id] = text
+                return text
+            }()
             return terms.allSatisfy(haystack.contains)
         }
     }
@@ -226,11 +233,7 @@ final class MeetingStore: ObservableObject {
     static func searchableText(_ record: MeetingRecord) -> String {
         var parts = [record.title, record.userNotes, record.sourceApp ?? "", record.calendarEventTitle ?? ""]
         parts += record.attendees
-        if let notes = record.notes {
-            parts.append(notes.summary)
-            parts += notes.sections.flatMap { [$0.heading] + $0.bullets }
-            parts += notes.decisions + notes.actionItems.map(\.task) + notes.followUps
-        }
+        parts += record.notes?.allText ?? []
         parts += record.segments.map(\.text)
         return parts.joined(separator: "\n").lowercased()
     }

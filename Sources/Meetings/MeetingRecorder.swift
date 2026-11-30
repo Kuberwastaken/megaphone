@@ -32,12 +32,15 @@ final class MeetingRecorder: ObservableObject {
     @Published var notepad: String = "" {
         didSet { current?.userNotes = notepad }
     }
-    /// In-progress (not yet final) speech, for live captions.
-    @Published private(set) var liveCaption: String = ""
+    /// Fast-changing call signals (level bars, captions) live on their own
+    /// object so only the views that draw them re-render ~10 times a second.
+    let live = MeetingLiveSignals()
     /// A detected call waiting for the user to say "take notes".
     @Published private(set) var prompt: MeetingApp?
     /// A meeting whose notes just finished, for the "notes ready" toast.
     @Published private(set) var justFinished: MeetingRecord?
+    /// A capture problem in the current meeting (e.g. no system audio),
+    /// shown in the notepad.
     @Published private(set) var lastError: String?
     /// The previous meeting in this series, shown as a "last time" brief.
     @Published private(set) var lastTime: MeetingRecord?
@@ -46,8 +49,6 @@ final class MeetingRecorder: ObservableObject {
     @Published private(set) var isCatchingUp = false
     /// True while the final notes are streaming in.
     @Published private(set) var isWritingNotes = false
-    /// 0…1 loudness of the call (both sides), for the notepad's level bars.
-    @Published private(set) var audioLevel: Float = 0
 
     // MARK: Settings
 
@@ -55,16 +56,24 @@ final class MeetingRecorder: ObservableObject {
     static let autoStartKey = "meetings_auto_start"
     static let showNotepadKey = "meetings_show_notepad"
 
+    private static func flag(_ key: String, default defaultValue: Bool) -> Bool {
+        UserDefaults.standard.object(forKey: key) as? Bool ?? defaultValue
+    }
+
+    private func setFlag(_ key: String, _ value: Bool) {
+        UserDefaults.standard.set(value, forKey: key)
+        objectWillChange.send()
+    }
+
     static let enabledKey = "meetings_enabled"
 
     /// The master switch for meeting notes. Off means no call detection, no
     /// prompts, no notepad, and no dashboard tile; saved meetings stay
     /// browsable.
     var isEnabled: Bool {
-        get { UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true }
+        get { Self.flag(Self.enabledKey, default: true) }
         set {
-            UserDefaults.standard.set(newValue, forKey: Self.enabledKey)
-            objectWillChange.send()
+            setFlag(Self.enabledKey, newValue)
             if newValue {
                 if autoDetect { monitor.start() }
                 primePermissionsOnce()
@@ -78,21 +87,17 @@ final class MeetingRecorder: ObservableObject {
 
     /// Watch for calls at all.
     var autoDetect: Bool {
-        get { UserDefaults.standard.object(forKey: Self.autoDetectKey) as? Bool ?? true }
+        get { Self.flag(Self.autoDetectKey, default: true) }
         set {
-            UserDefaults.standard.set(newValue, forKey: Self.autoDetectKey)
-            objectWillChange.send()
+            setFlag(Self.autoDetectKey, newValue)
             newValue && isEnabled ? monitor.start() : monitor.stop()
         }
     }
 
     /// Record detected calls without asking.
     var autoStart: Bool {
-        get { UserDefaults.standard.object(forKey: Self.autoStartKey) as? Bool ?? true }
-        set {
-            UserDefaults.standard.set(newValue, forKey: Self.autoStartKey)
-            objectWillChange.send()
-        }
+        get { Self.flag(Self.autoStartKey, default: true) }
+        set { setFlag(Self.autoStartKey, newValue) }
     }
 
     enum StartMode: String, CaseIterable {
@@ -131,19 +136,19 @@ final class MeetingRecorder: ObservableObject {
     }
 
     var showNotepad: Bool {
-        get { UserDefaults.standard.object(forKey: Self.showNotepadKey) as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: Self.showNotepadKey); objectWillChange.send() }
+        get { Self.flag(Self.showNotepadKey, default: true) }
+        set { setFlag(Self.showNotepadKey, newValue) }
     }
 
     var liveCaptions: Bool {
-        get { UserDefaults.standard.object(forKey: Self.liveCaptionsKey) as? Bool ?? false }
-        set { UserDefaults.standard.set(newValue, forKey: Self.liveCaptionsKey); objectWillChange.send() }
+        get { Self.flag(Self.liveCaptionsKey, default: false) }
+        set { setFlag(Self.liveCaptionsKey, newValue) }
     }
 
     /// Title meetings and list attendees from the calendar.
     var useCalendar: Bool {
-        get { UserDefaults.standard.object(forKey: Self.useCalendarKey) as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: Self.useCalendarKey); objectWillChange.send() }
+        get { Self.flag(Self.useCalendarKey, default: true) }
+        set { setFlag(Self.useCalendarKey, newValue) }
     }
 
     /// nil means "pick from the meeting title".
@@ -153,7 +158,7 @@ final class MeetingRecorder: ObservableObject {
     }
 
     /// Supplies the current transcription language, Dictionary terms, and
-    /// selected microphone. AppState wires this at launch.
+    /// selected microphone. AppDelegate wires this at launch.
     var speechConfiguration: () -> (language: String, vocabulary: String, microphoneUID: String?) = {
         ("auto", "", nil)
     }
@@ -263,6 +268,7 @@ final class MeetingRecorder: ObservableObject {
         record.seriesKey = MeetingOrganizer.seriesKey(title: event?.title ?? "", calendarSeriesID: event?.seriesID)
         record.status = .live
 
+        lastError = nil
         let config = speechConfiguration()
         // Attendees' names bias recognition toward them ("Priya", not "Pre").
         let names = record.attendees.flatMap { $0.split(separator: " ").map(String.init) }.filter { !$0.contains("@") }
@@ -281,7 +287,7 @@ final class MeetingRecorder: ObservableObject {
         tracks = [me, them]
 
         let meter = AudioLevelMeter { [weak self] level in
-            Task { @MainActor in self?.audioLevel = level }
+            Task { @MainActor in self?.live.audioLevel = level }
         }
         let microphone = MeetingMicrophoneCapture()
         microphone.onBuffer = { buffer in
@@ -316,7 +322,7 @@ final class MeetingRecorder: ObservableObject {
         catchUp = ""
         notepad = ""
         captions = [:]
-        liveCaption = ""
+        live.caption = ""
         current = record
         phase = .recording
         store.save(record)
@@ -326,7 +332,7 @@ final class MeetingRecorder: ObservableObject {
             Task { @MainActor in
                 guard let self, let current = self.current, self.phase == .recording else { return }
                 self.store.save(current)
-                self.scheduleFold(force: false)
+                self.scheduleFold()
             }
         }
         os_log(.info, log: meetingRecorderLog, "meeting started (%{public}@, automatic: %d)", app?.displayName ?? "manual", automatic ? 1 : 0)
@@ -342,12 +348,12 @@ final class MeetingRecorder: ObservableObject {
         systemAudio?.stop()
         microphone = nil
         systemAudio = nil
-        audioLevel = 0
+        live.audioLevel = 0
         record.endedAt = Date()
         record.status = .processing
         current = record
         store.save(record)
-        liveCaption = ""
+        live.caption = ""
 
         let tracks = self.tracks
         self.tracks = []
@@ -355,22 +361,8 @@ final class MeetingRecorder: ObservableObject {
             await withTaskGroup(of: Void.self) { group in
                 for track in tracks { group.addTask { await track.finish() } }
             }
-            await self.finalize(discardIfEmpty: self.startedAutomatically)
+            await self.finalize()
         }
-    }
-
-    /// Throws the current meeting away without saving notes.
-    func discard() {
-        guard let record = current else { return }
-        heartbeat?.invalidate()
-        microphone?.stop()
-        systemAudio?.stop()
-        tracks.forEach { $0.cancel() }
-        tracks = []
-        foldTask?.cancel()
-        store.delete(record)
-        current = nil
-        phase = .idle
     }
 
     /// The user typed a title: it is theirs and never replaced by the AI.
@@ -386,35 +378,38 @@ final class MeetingRecorder: ObservableObject {
         guard current != nil else { return }
         current?.segments.append(segment)
         // While finishing, the final flush owns the rolling notes.
-        if phase == .recording { scheduleFold(force: false) }
+        if phase == .recording { scheduleFold() }
     }
 
     private func updateCaption(_ speaker: MeetingSpeaker, _ text: String) {
         captions[speaker] = text
-        liveCaption = [captions[.them].map { $0.isEmpty ? nil : "Them: \($0)" } ?? nil,
-                       captions[.me].map { $0.isEmpty ? nil : "You: \($0)" } ?? nil]
-            .compactMap { $0 }
+        live.caption = [(MeetingSpeaker.them, captions[.them]), (.me, captions[.me])]
+            .compactMap { speaker, text in text.flatMap { $0.isEmpty ? nil : "\(speaker.label): \($0)" } }
             .joined(separator: "\n")
     }
 
-    /// Folds ready transcript into the rolling notes, one chunk at a time.
-    /// Segments from the last few seconds are held back while live because
-    /// the two tracks finalize at slightly different times.
-    private func scheduleFold(force: Bool) {
+    private func scheduleFold() {
         guard foldTask == nil, current != nil else { return }
         foldTask = Task { @MainActor in
             defer { foldTask = nil }
-            await foldAvailableChunks(force: force)
+            await foldAvailableChunks(force: false)
         }
     }
 
+    /// Folds ready transcript into the rolling notes, one chunk at a time.
+    /// While live, segments from the last few seconds are held back because
+    /// the two tracks finalize at slightly different times.
     private func foldAvailableChunks(force: Bool) async {
         guard await summarizer.isAvailable else { return }
         while let record = current, !Task.isCancelled {
             let elapsed = (record.endedAt ?? Date()).timeIntervalSince(record.startedAt)
-            let pending = MeetingTranscript.removingEchoes(record.segments)
+            // Echo removal only compares lines within its 3 s window, so the
+            // already-folded past can be skipped without changing the result.
+            let recent = record.segments.filter { $0.end >= record.rollingState.coveredUntil - 3 }
+            let pending = MeetingTranscript.removingEchoes(recent)
                 .filter { $0.start >= record.rollingState.coveredUntil && (force || $0.end < elapsed - 10) }
                 .sorted { $0.start < $1.start }
+            guard !pending.isEmpty else { return }
             let budget = await summarizer.chunkBudget(for: record.rollingState)
             guard let chunk = MeetingChunker.nextChunk(pending: pending, budgetTokens: budget, force: force) else { return }
             let context = MeetingContextInfo(title: record.title, attendees: record.attendees, app: record.sourceApp)
@@ -431,7 +426,7 @@ final class MeetingRecorder: ObservableObject {
         }
     }
 
-    private func finalize(discardIfEmpty: Bool) async {
+    private func finalize() async {
         // The tracks' last segments hop to the main actor asynchronously;
         // give them a moment to land before summarizing.
         try? await Task.sleep(for: .milliseconds(300))
@@ -442,7 +437,7 @@ final class MeetingRecorder: ObservableObject {
         record.userNotes = notepad
 
         let spokenWords = record.segments.reduce(0) { $0 + $1.text.split(separator: " ").count }
-        if discardIfEmpty, spokenWords < 5, record.userNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if startedAutomatically, spokenWords < 5, record.userNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             // An automatic capture that caught nothing (a mic check, a call
             // that never connected) isn't worth a note.
             store.delete(record)
@@ -452,7 +447,12 @@ final class MeetingRecorder: ObservableObject {
         }
 
         current = record
-        record = await streamFinalNotes(into: record)
+        isWritingNotes = true
+        record = await Self.withFinalNotes(record, summarizer: summarizer) { [weak self] partial in
+            // The meeting page fills in as the notes stream.
+            self?.current?.notes = partial
+        }
+        isWritingNotes = false
         store.save(record)
         current = nil
         phase = .idle
@@ -460,41 +460,6 @@ final class MeetingRecorder: ObservableObject {
         catchUp = ""
         justFinished = record
         os_log(.info, log: meetingRecorderLog, "meeting saved: %{public}@ (%{public}@)", record.title, record.status.rawValue)
-    }
-
-    /// Streams the final notes into `current` so the meeting page fills in
-    /// live, then returns the finished record.
-    private func streamFinalNotes(into record: MeetingRecord) async -> MeetingRecord {
-        var record = record
-        guard await summarizer.isAvailable, !(record.rollingState.isEmpty && record.userNotes.isEmpty) else {
-            record.status = .transcriptOnly
-            return record
-        }
-        let context = MeetingContextInfo(
-            title: record.title, attendees: record.attendees, app: record.sourceApp,
-            template: record.template, duration: record.duration
-        )
-        isWritingNotes = true
-        defer { isWritingNotes = false }
-        do {
-            var latest: MeetingNotes?
-            for try await partial in try await summarizer.streamFinalNotes(state: record.rollingState, userNotes: record.userNotes, context: context) {
-                latest = partial
-                current?.notes = partial
-            }
-            guard let notes = latest else { throw MeetingSummarizer.Failure.timedOut }
-            record.notes = notes
-            if record.titleSource.isReplaceable, !notes.title.isEmpty, notes.title != context.title {
-                record.title = notes.title
-                record.titleSource = .ai
-            }
-            record.status = .ready
-        } catch {
-            os_log(.error, log: meetingRecorderLog, "final notes failed: %{public}@", error.localizedDescription)
-            record.notes = nil
-            record.status = .transcriptOnly
-        }
-        return record
     }
 
     /// "Catch me up": streams a few bullets about what's happening now.
@@ -523,8 +488,15 @@ final class MeetingRecorder: ObservableObject {
         catchUp = ""
     }
 
-    /// Writes final notes (and an AI title when the current one is generic).
-    static func withFinalNotes(_ record: MeetingRecord, summarizer: MeetingSummarizer) async -> MeetingRecord {
+    /// Writes the final notes, and an AI title when the current one is
+    /// generic. `onPartial` receives the notes as they stream. On failure the
+    /// record keeps whatever notes it already had, so regenerating never
+    /// loses them.
+    static func withFinalNotes(
+        _ record: MeetingRecord,
+        summarizer: MeetingSummarizer,
+        onPartial: ((MeetingNotes) -> Void)? = nil
+    ) async -> MeetingRecord {
         var record = record
         guard await summarizer.isAvailable, !(record.rollingState.isEmpty && record.userNotes.isEmpty) else {
             record.status = .transcriptOnly
@@ -538,9 +510,14 @@ final class MeetingRecorder: ObservableObject {
             duration: record.duration
         )
         do {
-            let notes = try await summarizer.finalNotes(state: record.rollingState, userNotes: record.userNotes, context: context)
+            var latest: MeetingNotes?
+            for try await partial in try await summarizer.streamFinalNotes(state: record.rollingState, userNotes: record.userNotes, context: context) {
+                latest = partial
+                onPartial?(partial)
+            }
+            guard let notes = latest else { throw MeetingSummarizer.Failure.timedOut }
             record.notes = notes
-            if record.titleSource.isReplaceable, !notes.title.isEmpty {
+            if record.titleSource.isReplaceable, !notes.title.isEmpty, notes.title != context.title {
                 record.title = notes.title
                 record.titleSource = .ai
             }
@@ -585,11 +562,6 @@ final class MeetingRecorder: ObservableObject {
             store.save(record)
             Task { await regenerateNotes(for: record) }
         }
-    }
-
-    /// Toggles the live captions from the notepad.
-    func toggleCaptions() {
-        liveCaptions.toggle()
     }
 
     private static func genericTitle(app: MeetingApp?, at date: Date) -> String {
@@ -642,4 +614,15 @@ final class AudioLevelMeter: @unchecked Sendable {
         }
         return (sum / Float((count + 3) / 4)).squareRoot()
     }
+}
+
+
+/// The live meeting's fast-changing signals, observed only by the views that
+/// draw them (level bars, captions).
+@MainActor
+final class MeetingLiveSignals: ObservableObject {
+    /// 0…1 loudness of the call (both sides).
+    @Published var audioLevel: Float = 0
+    /// In-progress speech ("Them: …\nYou: …"), for live captions.
+    @Published var caption: String = ""
 }

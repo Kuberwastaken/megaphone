@@ -58,11 +58,14 @@ enum MeetingTranscript {
             : String(format: "%02d:%02d", minutes, secs)
     }
 
-    /// One line per merged segment: "[04:07] Them: …".
+    /// "[04:07] Them: …", the transcript line format the model reads.
+    static func line(_ segment: MeetingSegment) -> String {
+        "[\(timestamp(segment.start))] \(segment.speaker.label): \(segment.text)"
+    }
+
+    /// One line per merged segment.
     static func render(_ segments: [MeetingSegment]) -> String {
-        merged(segments)
-            .map { "[\(timestamp($0.start))] \($0.speaker.label): \($0.text)" }
-            .joined(separator: "\n")
+        merged(segments).map(line).joined(separator: "\n")
     }
 }
 
@@ -103,7 +106,7 @@ enum MeetingChunker {
         var lines: [String] = []
         var tokens = 0
         for segment in pending {
-            var line = "[\(MeetingTranscript.timestamp(segment.start))] \(segment.speaker.label): \(segment.text)"
+            var line = MeetingTranscript.line(segment)
             var lineTokens = estimate(line) + 1
             if lineTokens > budgetTokens {
                 // A single monologue longer than the whole budget: keep its
@@ -183,7 +186,7 @@ enum MeetingMarkdown {
         out.append("id: \(record.id.uuidString)")
         out.append("title: \(yamlString(record.title))")
         out.append("date: \(dateFormatter.string(from: record.startedAt))")
-        out.append("duration_minutes: \(Int((record.duration / 60).rounded()))")
+        out.append("duration_minutes: \(record.durationMinutes)")
         if let app = record.sourceApp { out.append("app: \(yamlString(app))") }
         if let event = record.calendarEventTitle { out.append("calendar_event: \(yamlString(event))") }
         if !record.attendees.isEmpty {
@@ -192,7 +195,7 @@ enum MeetingMarkdown {
         if let series = record.seriesKey { out.append("series: \(yamlString(series))") }
         out.append("status: \(record.status.rawValue)")
         if let summary = record.notes?.summary, !summary.isEmpty { out.append("summary: \(yamlString(summary))") }
-        let actions = record.notes?.actionItems ?? record.rollingState.actionItems
+        let actions = record.actionItems
         if !actions.isEmpty {
             out.append("action_items:")
             for item in actions {
@@ -388,14 +391,24 @@ enum MeetingNotesCleanup {
     /// (Granola's black-versus-gray). Matches on word overlap with any of the
     /// user's own lines that has at least two meaningful words.
     static func isFromUserNotes(_ line: String, userNotes: String) -> Bool {
-        let lineWords = significantWords(line)
-        guard !lineWords.isEmpty else { return false }
-        return userNotes
+        isFromUserNotes(line, userNoteLines: userNoteLines(userNotes))
+    }
+
+    /// The user's note lines, tokenized once for repeated `isFromUserNotes`
+    /// checks (one per bullet while rendering).
+    static func userNoteLines(_ userNotes: String) -> [Set<String>] {
+        userNotes
             .split(whereSeparator: \.isNewline)
             .map { significantWords(String($0)) }
-            .contains { noteWords in
-                noteWords.count >= 2 && Double(noteWords.intersection(lineWords).count) / Double(noteWords.count) >= 0.5
-            }
+            .filter { $0.count >= 2 }
+    }
+
+    static func isFromUserNotes(_ line: String, userNoteLines: [Set<String>]) -> Bool {
+        let lineWords = significantWords(line)
+        guard !lineWords.isEmpty else { return false }
+        return userNoteLines.contains { noteWords in
+            Double(noteWords.intersection(lineWords).count) / Double(noteWords.count) >= 0.5
+        }
     }
 
     /// Headings that only restate the separate decision/action lists.
@@ -499,11 +512,7 @@ enum MeetingRetrieval {
         let scored: [(MeetingRecord, Double)] = pool.compactMap { record in
             let title = MeetingNotesCleanup.significantWords(record.title)
             let people = MeetingNotesCleanup.significantWords(record.attendees.joined(separator: " "))
-            var notesText = record.userNotes
-            if let notes = record.notes {
-                notesText += " " + notes.summary + " " + notes.sections.flatMap { [$0.heading] + $0.bullets }.joined(separator: " ")
-                notesText += " " + (notes.decisions + notes.actionItems.map(\.task) + notes.followUps).joined(separator: " ")
-            }
+            let notesText = ([record.userNotes] + (record.notes?.allText ?? [])).joined(separator: " ")
             let notesWords = MeetingNotesCleanup.significantWords(notesText)
             let transcriptWords = MeetingNotesCleanup.significantWords(record.segments.map(\.text).joined(separator: " "))
             var score = 0.0
@@ -547,7 +556,7 @@ enum MeetingRetrieval {
         let relevant = terms.isEmpty ? [] : merged.filter { !MeetingNotesCleanup.significantWords($0.text).isDisjoint(with: terms) }
         if !relevant.isEmpty {
             lines.append("RELEVANT TRANSCRIPT:")
-            lines.append(contentsOf: relevant.map { "[\(MeetingTranscript.timestamp($0.start))] \($0.speaker.label): \($0.text)" })
+            lines.append(contentsOf: relevant.map(MeetingTranscript.line))
         }
         var block = lines.joined(separator: "\n")
         if block.count > maxCharacters {
@@ -595,30 +604,40 @@ enum MeetingLibraryIndex {
         }
     }
 
+    private static let isoFormatter = ISO8601DateFormatter()
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
     static func entry(for record: MeetingRecord) -> Entry {
-        let formatter = ISO8601DateFormatter()
-        return Entry(
+        Entry(
             id: record.id.uuidString,
             title: record.title,
-            date: formatter.string(from: record.startedAt),
-            durationMinutes: Int((record.duration / 60).rounded()),
+            date: isoFormatter.string(from: record.startedAt),
+            durationMinutes: record.durationMinutes,
             app: record.sourceApp,
             attendees: record.attendees,
             series: record.seriesKey,
             status: record.status.rawValue,
             summary: record.notes?.summary ?? "",
             decisions: record.notes?.decisions ?? record.rollingState.decisions,
-            actionItems: record.notes?.actionItems ?? record.rollingState.actionItems,
+            actionItems: record.actionItems,
             openQuestions: record.notes?.followUps ?? record.rollingState.openQuestions,
             path: record.markdownPath
         )
     }
 
-    /// Newest first.
+    /// All callers pass records newest first.
+    static func newestFirst(_ records: [MeetingRecord]) -> [MeetingRecord] {
+        records.sorted { $0.startedAt > $1.startedAt }
+    }
+
     static func json(_ records: [MeetingRecord]) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        let entries = records.sorted { $0.startedAt > $1.startedAt }.map(entry)
+        let entries = records.map(entry)
         let data = (try? encoder.encode(["meetings": entries])) ?? Data("{\"meetings\":[]}".utf8)
         return String(decoding: data, as: UTF8.self) + "\n"
     }
@@ -627,7 +646,7 @@ enum MeetingLibraryIndex {
         var out = ["# Meetings", "", "Newest first. Each title links to the full notes and transcript.", ""]
         out.append("| Date | Meeting | People | Summary |")
         out.append("| --- | --- | --- | --- |")
-        for record in records.sorted(by: { $0.startedAt > $1.startedAt }) {
+        for record in records {
             let date = dayString(record.startedAt)
             let title = record.markdownPath.map { "[\(cell(record.title))](\(linkPath($0)))" } ?? cell(record.title)
             let people = cell(record.attendees.joined(separator: ", "))
@@ -640,8 +659,8 @@ enum MeetingLibraryIndex {
     /// Every action item, newest meeting first, as a task list.
     static func actionItemsMarkdown(_ records: [MeetingRecord]) -> String {
         var out = ["# Action items", "", "From every meeting, newest first. Owners appear after the dash.", ""]
-        for record in records.sorted(by: { $0.startedAt > $1.startedAt }) {
-            let items = record.notes?.actionItems ?? record.rollingState.actionItems
+        for record in records {
+            let items = record.actionItems
             guard !items.isEmpty else { continue }
             let heading = record.markdownPath.map { "[\(record.title)](\(linkPath($0)))" } ?? record.title
             out.append("## \(dayString(record.startedAt)) — \(heading)")
@@ -661,7 +680,7 @@ enum MeetingLibraryIndex {
         var out = ["# People", "", "Everyone who has been in a meeting, with the meetings they joined (newest first).", ""]
         for person in byPerson.keys.sorted(by: { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }) {
             out.append("## \(person)")
-            for record in byPerson[person]!.sorted(by: { $0.startedAt > $1.startedAt }) {
+            for record in byPerson[person]! {
                 let title = record.markdownPath.map { "[\(record.title)](\(linkPath($0)))" } ?? record.title
                 out.append("- \(dayString(record.startedAt)) — \(title)")
             }
@@ -709,9 +728,7 @@ enum MeetingLibraryIndex {
     """
 
     private static func dayString(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
+        dayFormatter.string(from: date)
     }
 
     /// Relative Markdown link to a file path with spaces.

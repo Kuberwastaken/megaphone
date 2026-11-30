@@ -153,16 +153,13 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.plain)
                 .listRowBackground(
-                    (appState.selectedSettingsTab ?? .general) == tab
-                        ? AnyView(
-                            Color.clear
-                                .glassEffect(
-                                    .regular.tint(.primary.opacity(0.14)),
-                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                )
-                                .padding(.horizontal, 10)
+                    Color.clear
+                        .glassEffect(
+                            .regular.tint(.primary.opacity(0.14)),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                         )
-                        : AnyView(Color.clear)
+                        .padding(.horizontal, 10)
+                        .opacity((appState.selectedSettingsTab ?? .general) == tab ? 1 : 0)
                 )
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 215, max: 260)

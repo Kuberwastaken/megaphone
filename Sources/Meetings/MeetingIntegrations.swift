@@ -73,7 +73,10 @@ extension MeetingCalendar {
     /// the "Up next" list.
     static func upcoming(within hours: Double = 12, now: Date = Date()) -> [UpcomingMeeting] {
         guard isAuthorized else { return [] }
-        let store = EKEventStore()
+        return queue.sync { upcomingEvents(within: hours, now: now) }
+    }
+
+    private static func upcomingEvents(within hours: Double, now: Date) -> [UpcomingMeeting] {
         let predicate = store.predicateForEvents(withStart: now.addingTimeInterval(-15 * 60),
                                                  end: now.addingTimeInterval(hours * 3_600), calendars: nil)
         return store.events(matching: predicate)
@@ -100,8 +103,7 @@ extension MeetingCalendar {
     /// Calendar accounts macOS syncs (Google, Exchange, iCloud…), for display.
     static func connectedAccounts() -> [String] {
         guard isAuthorized else { return [] }
-        let store = EKEventStore()
-        let titles = store.calendars(for: .event).compactMap { $0.source?.title }
+        let titles = queue.sync { store.calendars(for: .event).compactMap { $0.source?.title } }
         var seen = Set<String>()
         return titles.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
