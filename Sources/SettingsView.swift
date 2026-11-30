@@ -495,6 +495,16 @@ struct GeneralSettingsView: View {
                 SettingsCard("Build", icon: "info.circle.fill") {
                     buildInfoSection
                 }
+
+                HStack(spacing: 4) {
+                    Text("Made with <3 by")
+                    Link("Kuber Mehta", destination: URL(string: "https://x.com/kuberwastaken")!)
+                        .fontWeight(.semibold)
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 4)
             }
             .padding(24)
         }
