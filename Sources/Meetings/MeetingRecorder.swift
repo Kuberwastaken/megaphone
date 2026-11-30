@@ -46,6 +46,8 @@ final class MeetingRecorder: ObservableObject {
     @Published private(set) var isCatchingUp = false
     /// True while the final notes are streaming in.
     @Published private(set) var isWritingNotes = false
+    /// 0…1 loudness of the call (both sides), for the notepad's level bars.
+    @Published private(set) var audioLevel: Float = 0
 
     // MARK: Settings
 
@@ -134,7 +136,7 @@ final class MeetingRecorder: ObservableObject {
     }
 
     var liveCaptions: Bool {
-        get { UserDefaults.standard.object(forKey: Self.liveCaptionsKey) as? Bool ?? true }
+        get { UserDefaults.standard.object(forKey: Self.liveCaptionsKey) as? Bool ?? false }
         set { UserDefaults.standard.set(newValue, forKey: Self.liveCaptionsKey); objectWillChange.send() }
     }
 
@@ -262,8 +264,11 @@ final class MeetingRecorder: ObservableObject {
         record.status = .live
 
         let config = speechConfiguration()
-        let me = MeetingTranscriptionTrack(speaker: .me, localePreference: config.language, vocabulary: config.vocabulary, meetingStart: startedAt)
-        let them = MeetingTranscriptionTrack(speaker: .them, localePreference: config.language, vocabulary: config.vocabulary, meetingStart: startedAt)
+        // Attendees' names bias recognition toward them ("Priya", not "Pre").
+        let names = record.attendees.flatMap { $0.split(separator: " ").map(String.init) }.filter { !$0.contains("@") }
+        let vocabulary = ([config.vocabulary] + names).filter { !$0.isEmpty }.joined(separator: "\n")
+        let me = MeetingTranscriptionTrack(speaker: .me, localePreference: config.language, vocabulary: vocabulary, meetingStart: startedAt)
+        let them = MeetingTranscriptionTrack(speaker: .them, localePreference: config.language, vocabulary: vocabulary, meetingStart: startedAt)
         for track in [me, them] {
             track.onSegment = { [weak self] segment in
                 Task { @MainActor in self?.ingest(segment) }
@@ -275,10 +280,19 @@ final class MeetingRecorder: ObservableObject {
         }
         tracks = [me, them]
 
+        let meter = AudioLevelMeter { [weak self] level in
+            Task { @MainActor in self?.audioLevel = level }
+        }
         let microphone = MeetingMicrophoneCapture()
-        microphone.onBuffer = { buffer in me.append(buffer) }
+        microphone.onBuffer = { buffer in
+            me.append(buffer)
+            meter.add(buffer)
+        }
         let systemAudio = SystemAudioTap()
-        systemAudio.onBuffer = { buffer in them.append(buffer) }  // already a private copy
+        systemAudio.onBuffer = { buffer in  // already a private copy
+            them.append(buffer)
+            meter.add(buffer)
+        }
         do {
             try microphone.start(deviceUID: config.microphoneUID)
         } catch {
@@ -328,6 +342,7 @@ final class MeetingRecorder: ObservableObject {
         systemAudio?.stop()
         microphone = nil
         systemAudio = nil
+        audioLevel = 0
         record.endedAt = Date()
         record.status = .processing
         current = record
@@ -572,9 +587,59 @@ final class MeetingRecorder: ObservableObject {
         }
     }
 
+    /// Toggles the live captions from the notepad.
+    func toggleCaptions() {
+        liveCaptions.toggle()
+    }
+
     private static func genericTitle(app: MeetingApp?, at date: Date) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "h:mm a"
         return "\(app?.displayName ?? "Meeting") call at \(formatter.string(from: date))"
+    }
+}
+
+
+/// Peak loudness of both meeting tracks, published about ten times a second
+/// with a quick attack and slow release so the level bars read as speech.
+final class AudioLevelMeter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var level: Float = 0
+    private var lastPublish = Date.distantPast
+    private let publish: (Float) -> Void
+
+    init(publish: @escaping (Float) -> Void) {
+        self.publish = publish
+    }
+
+    func add(_ buffer: AVAudioPCMBuffer) {
+        guard let rms = Self.rms(buffer) else { return }
+        // Map roughly -55…-10 dBFS onto 0…1.
+        let db = 20 * log10(max(rms, 0.000_01))
+        let normalized = max(0, min(1, (db + 55) / 45))
+        lock.lock()
+        level = normalized > level ? normalized : level * 0.85 + normalized * 0.15
+        let now = Date()
+        let due = now.timeIntervalSince(lastPublish) >= 0.1
+        if due { lastPublish = now }
+        let value = level
+        lock.unlock()
+        if due { publish(value) }
+    }
+
+    private static func rms(_ buffer: AVAudioPCMBuffer) -> Float? {
+        let list = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+        guard buffer.format.commonFormat == .pcmFormatFloat32, let first = list.first, let data = first.mData else { return nil }
+        let count = Int(first.mDataByteSize) / MemoryLayout<Float>.size
+        guard count > 0 else { return nil }
+        let samples = data.assumingMemoryBound(to: Float.self)
+        var sum: Float = 0
+        // Every 4th sample is plenty for a level meter.
+        var index = 0
+        while index < count {
+            sum += samples[index] * samples[index]
+            index += 4
+        }
+        return (sum / Float((count + 3) / 4)).squareRoot()
     }
 }
