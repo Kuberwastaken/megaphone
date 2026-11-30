@@ -124,9 +124,9 @@ final class MeetingActivityMonitor {
     struct Configuration {
         var apps: [MeetingApp] = MeetingApp.defaultCatalog
         var pollInterval: TimeInterval = 2.0
-        /// ~10 s of continuous evidence before a call counts: filters pre-join mic previews,
-        /// device switches, and notification blips.
-        var startAfterPositivePolls = 5
+        /// ~6 s of continuous evidence before a call counts: filters device switches and
+        /// notification blips. A capture that catches nothing is discarded anyway.
+        var startAfterPositivePolls = 3
         /// ~10 s grace: call apps briefly release the mic when the user changes devices.
         var endAfterNegativePolls = 5
         /// Use the private libSystem responsibility lookup to attribute helper processes

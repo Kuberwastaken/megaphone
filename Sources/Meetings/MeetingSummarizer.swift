@@ -323,20 +323,21 @@ actor MeetingSummarizer {
 
     // MARK: Prompts and schemas
 
+    // No concrete examples in these prompts: the small on-device model copies
+    // example content into real notes, so formats are described, not shown.
     static let rollingInstructions = """
     You keep running notes for a meeting while it happens. You get the notes so far and the newest part of the transcript. \
     Return the complete updated notes: keep everything from the current notes that still matters, merge in what is new, \
-    and merge duplicates. Never invent facts. "You" is the person taking these notes and "Them" is everyone else on the call; \
-    use real names only when the transcript or ATTENDEES give them. The transcript comes from speech recognition and \
-    can mishear names and words; use ATTENDEES and common sense to read through obvious mistakes. \
-    Write every point as a short note in your own words, in the third person (for example "Priya fixed both bugs on \
-    staging"), never as a quote of what someone said. \
+    and merge duplicates. Use only what the transcript says; never invent facts, names, numbers, or tasks. "You" is the \
+    person taking these notes and "Them" is everyone else on the call; use real names only when the transcript or \
+    ATTENDEES give them. The transcript comes from speech recognition and can mishear names and words; use ATTENDEES and \
+    common sense to read through obvious mistakes. \
+    Write every point as a short note in your own words and in the third person, never as a quote of what someone said. \
     Topics: one per distinct subject, a short title, the transcript time it started (mm:ss), and up to six short factual points. \
-    Decisions: only what the group explicitly agreed to, written as the outcome ("Beta ships Friday if regression is clean \
-    by Thursday noon"). An idea someone liked but postponed ("let's not decide today") is an open question, not a \
-    decision. Action items: only tasks someone committed to or was asked to do, as a short imperative phrase ("Pull churn \
-    numbers by tier") with any deadline; put the person in the owner field, never in the task text. Never add generic \
-    tasks, and drop tasks the transcript says are already done. \
+    Decisions: only what the group explicitly agreed to, written as the agreed outcome. An idea that was postponed or left \
+    for later is an open question, not a decision. Action items: only tasks someone committed to or was asked to do, \
+    written as a short phrase that starts with a verb, with any deadline; put the person in the owner field, never in the \
+    task text. Never add generic tasks, and drop tasks the transcript says are already done. \
     Open questions: things raised but not resolved. Every list may be empty; only include real items. Stay compact.
     """
 

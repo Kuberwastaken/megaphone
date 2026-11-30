@@ -213,6 +213,17 @@ enum MeetingLogicTests {
             "Sounds good.",
             "I think the launch should move to Thursday too.",
         ])
+
+        // Garbled echoes from a real run through laptop speakers.
+        let garbled = [
+            seg(.them, 8.4, 12, "I think we should ship it on Thursday as a beta."),
+            seg(.me, 8.4, 11, "I think we should. Ag. data."),
+            seg(.them, 14.4, 22, "Thursday beta, Kuber will write the release notes, and Priya will test the auto detection on Zoom and Google Meet before Wednesday."),
+            seg(.me, 16.5, 21, "I'm freeing to test the auto detection on something, people need before Wednesday."),
+            seg(.me, 17, 17.6, "Teacher."),
+            seg(.me, 23, 24, "Yes."),
+        ]
+        expectEqual(MeetingTranscript.removingEchoes(garbled).filter { $0.speaker == .me }.map(\.text), ["Yes."])
     }
 
     private static func testOwnerGroundingAndListHeadings() {

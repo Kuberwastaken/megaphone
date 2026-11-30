@@ -32,19 +32,26 @@ enum MeetingTranscript {
     }
 
     /// Drops "You" lines that are really the microphone hearing the call
-    /// through the speakers: text that mostly repeats a "Them" line from
-    /// around the same moment. Short replies ("yes", "sounds good") are never
-    /// treated as echoes.
+    /// through the speakers. Echoes arrive garbled, so a line counts as one
+    /// when half its words repeat a "Them" line from around the same moment,
+    /// or when it is a one- or two-word fragment heard while the other side
+    /// was talking. Short replies after the other side stops ("yes", "sounds
+    /// good") are kept.
     static func removingEchoes(_ segments: [MeetingSegment], window: TimeInterval = 3) -> [MeetingSegment] {
         let them = segments.filter { $0.speaker == .them }.map { ($0, MeetingNotesCleanup.significantWords($0.text)) }
         return segments.filter { segment in
             guard segment.speaker == .me else { return true }
             let words = MeetingNotesCleanup.significantWords(segment.text)
-            guard words.count >= 3 else { return true }
+            if words.count < 3 {
+                let fragment = segment.text.split(whereSeparator: \.isWhitespace).count <= 2
+                return !(fragment && them.contains { other, _ in
+                    other.start - 0.5 <= segment.start && segment.end <= other.end + 0.5
+                })
+            }
             return !them.contains { other, otherWords in
                 other.start - window <= segment.end
                     && segment.start <= other.end + window
-                    && MeetingNotesCleanup.similarity(words, otherWords) >= 0.7
+                    && MeetingNotesCleanup.similarity(words, otherWords) >= 0.5
             }
         }
     }

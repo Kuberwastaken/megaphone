@@ -32,9 +32,6 @@ final class MeetingPanel: NSPanel {
 final class MeetingPanelController {
     static let shared = MeetingPanelController()
 
-    static let expandedSize = NSSize(width: 340, height: 460)
-    static let pillSize = NSSize(width: 156, height: 44)
-
     private let recorder = MeetingRecorder.shared
     private var notepadPanel: MeetingPanel?
     private var toastPanel: MeetingPanel?
@@ -58,42 +55,41 @@ final class MeetingPanelController {
         switch phase {
         case .recording:
             hideToast()
-            if recorder.showNotepad { showNotepad() }
+            switch recorder.overlayMode {
+            case .pill: showNotepad(expanded: false)
+            case .notepad: showNotepad(expanded: true)
+            case .off: break
+            }
         case .idle:
             notepadPanel?.orderOut(nil)
             notepadPanel = nil
         case .finishing:
-            // The notepad turns into "Writing notes…" until the notes land.
-            if notepadPanel != nil { resize(to: Self.expandedSize) }
+            break
         }
     }
 
-    func showNotepad() {
-        if let notepadPanel {
-            resize(to: Self.expandedSize)
-            notepadPanel.orderFrontRegardless()
-            return
-        }
-        let panel = MeetingPanel(size: Self.expandedSize)
-        panel.contentView = NSHostingView(rootView: MeetingNotepadView(onCollapse: { [weak self] collapsed in
-            self?.resize(to: collapsed ? Self.pillSize : Self.expandedSize)
-        }).environmentObject(recorder))
+    /// Shows the recording pill, or the open notepad when `expanded`.
+    func showNotepad(expanded: Bool = true) {
+        notepadPanel?.orderOut(nil)
+        let panel = MeetingPanel(size: NSSize(width: 160, height: 44))
+        panel.contentView = NSHostingView(rootView: MeetingNotepadView(startExpanded: expanded) { [weak self] size in
+            self?.fit(to: size)
+        }.environmentObject(recorder))
         position(panel, below: 8)
-        // Remember where the user drags it, across meetings.
-        panel.setFrameAutosaveName("MegaphoneMeetingNotepad")
-        panel.setContentSize(Self.expandedSize)
         panel.orderFrontRegardless()
         notepadPanel = panel
     }
 
-    /// Resizes the notepad keeping its top-right corner where it is.
-    private func resize(to size: NSSize) {
-        guard let panel = notepadPanel else { return }
+    /// Sizes the panel to its content, keeping the top-right corner fixed so
+    /// it grows down and to the left from where the user put it.
+    private func fit(to size: CGSize) {
+        guard let panel = notepadPanel, size.width > 0, size.height > 0 else { return }
         var frame = panel.frame
+        guard abs(frame.width - size.width) > 0.5 || abs(frame.height - size.height) > 0.5 else { return }
         frame.origin.x += frame.width - size.width
         frame.origin.y += frame.height - size.height
         frame.size = size
-        panel.setFrame(frame, display: true, animate: true)
+        panel.setFrame(frame, display: true)
     }
 
     private enum Toast {
@@ -134,12 +130,11 @@ final class MeetingPanelController {
         toastPanel = nil
     }
 
-    /// Top-right of the screen with the pointer, under the menu bar.
+    /// The top-right corner of the main display, just under the menu bar.
     private func position(_ panel: NSPanel, below offset: CGFloat) {
-        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
-        guard let visible = screen?.visibleFrame else { return }
+        guard let visible = (NSScreen.screens.first ?? NSScreen.main)?.visibleFrame else { return }
         let size = panel.frame.size
-        panel.setFrameOrigin(NSPoint(x: visible.maxX - size.width - 12, y: visible.maxY - size.height - offset))
+        panel.setFrameOrigin(NSPoint(x: visible.maxX - size.width - 10, y: visible.maxY - size.height - offset))
     }
 }
 
@@ -164,57 +159,68 @@ extension Notification.Name {
 
 private let panelShape = RoundedRectangle(cornerRadius: 24, style: .continuous)
 
+/// The live meeting overlay. It sizes itself to its content and reports that
+/// size so the panel hugs it: a small pill by default, a notepad that grows
+/// with what's in it when opened.
 private struct MeetingNotepadView: View {
     @EnvironmentObject private var recorder: MeetingRecorder
-    let onCollapse: (Bool) -> Void
-    @State private var collapsed = false
+    let onSize: (CGSize) -> Void
+    @State private var expanded: Bool
     @State private var showLastTime = false
+
+    init(startExpanded: Bool, onSize: @escaping (CGSize) -> Void) {
+        self.onSize = onSize
+        _expanded = State(initialValue: startExpanded)
+    }
 
     var body: some View {
         Group {
-            if collapsed, recorder.phase == .recording {
-                pill
-            } else if recorder.phase == .finishing {
+            if recorder.phase == .finishing {
                 finishing
+            } else if expanded {
+                notepad
             } else {
-                expanded
+                pill
             }
         }
-        .onChange(of: collapsed) { _, isCollapsed in onCollapse(isCollapsed) }
+        .fixedSize()
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { onSize($0) }
     }
 
-    // Collapsed, the panel stays out of the way of the call but still shows
-    // that it's listening.
+    // A quiet reminder that the meeting is being captured; click to open.
     private var pill: some View {
         Button {
-            collapsed = false
+            expanded = true
         } label: {
             HStack(spacing: 10) {
                 LevelBars(signals: recorder.live)
                 timer
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
             }
-            .frame(width: MeetingPanelController.pillSize.width, height: MeetingPanelController.pillSize.height)
+            .padding(.horizontal, 16)
+            .frame(height: 40)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: Capsule())
-        .help("Show notepad")
+        .help("Open the meeting notepad")
     }
 
-    private var expanded: some View {
+    private var notepad: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 LevelBars(signals: recorder.live)
                 timer
                 Spacer()
-                Button { collapsed = true } label: {
+                Button { expanded = false } label: {
                     Image(systemName: "chevron.up").frame(width: 14, height: 14)
                 }
                 .buttonStyle(.glass)
                 .buttonBorderShape(.circle)
                 .help("Shrink to a pill")
             }
-            .frame(height: 28)
 
             if let last = recorder.lastTime { lastTimeCard(last) }
 
@@ -223,35 +229,48 @@ private struct MeetingNotepadView: View {
                 set: { recorder.rename(to: $0) }
             ))
             .textFieldStyle(.plain)
-            .font(.system(size: 18, weight: .semibold))
+            .font(.system(size: 17, weight: .semibold))
 
-            ZStack(alignment: .topLeading) {
-                if recorder.notepad.isEmpty {
-                    Text("Jot anything. Megaphone uses your notes to write better ones.")
-                        .foregroundStyle(.tertiary)
-                        .padding(.top, 1)
-                        .allowsHitTesting(false)
-                }
-                TextEditor(text: $recorder.notepad)
-                    .scrollContentBackground(.hidden)
-            }
-            .font(.system(size: 14))
-            .frame(maxHeight: .infinity)
+            notesEditor
 
-            if recorder.isCatchingUp || !recorder.catchUp.isEmpty { catchUpCard }
             if let error = recorder.lastError {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundStyle(.orange)
-                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            if recorder.isCatchingUp || !recorder.catchUp.isEmpty { catchUpCard }
             if recorder.liveCaptions { LiveCaption(signals: recorder.live) }
             controls
         }
         .padding(16)
-        .frame(width: MeetingPanelController.expandedSize.width, height: MeetingPanelController.expandedSize.height, alignment: .top)
+        .frame(width: 320, alignment: .leading)
         .glassEffect(.regular, in: panelShape)
-        .animation(.smooth(duration: 0.2), value: recorder.catchUp.isEmpty)
+    }
+
+    /// Grows with the notes: two lines when empty, about ten before it
+    /// scrolls. A hidden copy of the text sets the height; the editor is laid
+    /// over it so its own (unbounded) ideal height never sizes the panel.
+    private var notesEditor: some View {
+        Text(recorder.notepad.isEmpty ? " \n " : recorder.notepad + " ")
+            .font(.system(size: 14))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .hidden()
+            .frame(maxHeight: 200, alignment: .top)
+            .overlay(alignment: .topLeading) {
+                if recorder.notepad.isEmpty {
+                    Text("Jot anything. Megaphone uses your notes to write better ones.")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.tertiary)
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay {
+                TextEditor(text: $recorder.notepad)
+                    .font(.system(size: 14))
+                    .scrollContentBackground(.hidden)
+                    .padding(.leading, -5)
+            }
     }
 
     private var timer: some View {
@@ -269,7 +288,7 @@ private struct MeetingNotepadView: View {
     private func lastTimeCard(_ last: MeetingRecord) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(.smooth(duration: 0.2)) { showLastTime.toggle() }
+                showLastTime.toggle()
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "clock.arrow.circlepath")
@@ -284,11 +303,13 @@ private struct MeetingNotepadView: View {
             .buttonStyle(.plain)
             if showLastTime {
                 if let summary = last.notes?.summary, !summary.isEmpty {
-                    Text(summary).font(.caption)
+                    Text(summary).font(.caption).fixedSize(horizontal: false, vertical: true)
                 }
-                let open = last.notes?.actionItems ?? last.rollingState.actionItems
-                ForEach(Array(open.prefix(4).enumerated()), id: \.offset) { _, item in
-                    Text("• " + (item.owner.map { "\($0): " } ?? "") + item.task).font(.caption).foregroundStyle(.secondary)
+                ForEach(Array(last.actionItems.prefix(4).enumerated()), id: \.offset) { _, item in
+                    Text("• " + (item.owner.map { "\($0): " } ?? "") + item.task)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -309,12 +330,10 @@ private struct MeetingNotepadView: View {
             if recorder.catchUp.isEmpty {
                 ProgressView().controlSize(.small)
             } else {
-                ScrollView {
-                    Text(recorder.catchUp)
-                        .font(.callout)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 110)
+                Text(recorder.catchUp)
+                    .font(.callout)
+                    .lineLimit(8)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(10)
@@ -337,35 +356,24 @@ private struct MeetingNotepadView: View {
             StopButton { recorder.stop() }
         }
         .buttonStyle(.glass)
-        .controlSize(.regular)
     }
 
+    // After the call: stays pill-sized until the notes land.
     private var finishing: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label("Writing notes on this Mac…", systemImage: "sparkles")
-                .font(.headline)
-            if let notes = recorder.current?.notes, !notes.summary.isEmpty {
-                Text(notes.summary).font(.callout).foregroundStyle(.secondary).transition(.opacity)
-            } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(0..<4, id: \.self) { index in
-                        RoundedRectangle(cornerRadius: 4).fill(.primary.opacity(0.08))
-                            .frame(width: index == 3 ? 140 : nil, height: 10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
+        Button {
+            MeetingsNavigator.open(recorder.current)
+        } label: {
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("Writing notes…").font(.callout.weight(.medium))
             }
-            if !recorder.notepad.isEmpty {
-                Text("Your notes").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Text(recorder.notepad).font(.callout).lineLimit(6)
-            }
-            Spacer()
-            Button("Open meeting") { MeetingsNavigator.open(recorder.current) }
-                .buttonStyle(.glass)
+            .padding(.horizontal, 16)
+            .frame(height: 40)
+            .contentShape(Capsule())
         }
-        .padding(18)
-        .frame(width: MeetingPanelController.expandedSize.width, height: MeetingPanelController.expandedSize.height, alignment: .topLeading)
-        .glassEffect(.regular, in: panelShape)
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Capsule())
+        .help("Open the meeting")
     }
 }
 

@@ -135,9 +135,35 @@ final class MeetingRecorder: ObservableObject {
         }
     }
 
-    var showNotepad: Bool {
-        get { Self.flag(Self.showNotepadKey, default: true) }
-        set { setFlag(Self.showNotepadKey, newValue) }
+    /// What floats over the screen during a meeting.
+    enum OverlayMode: String, CaseIterable {
+        case pill
+        case notepad
+        case off
+
+        var title: String {
+            switch self {
+            case .pill: return "Recording pill"
+            case .notepad: return "Open notepad"
+            case .off: return "None — work in the background"
+            }
+        }
+    }
+
+    static let overlayModeKey = "meetings_overlay_mode"
+
+    var overlayMode: OverlayMode {
+        get {
+            if let raw = UserDefaults.standard.string(forKey: Self.overlayModeKey), let mode = OverlayMode(rawValue: raw) {
+                return mode
+            }
+            // Earlier builds stored a show-notepad switch.
+            return Self.flag(Self.showNotepadKey, default: true) ? .pill : .off
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: Self.overlayModeKey)
+            objectWillChange.send()
+        }
     }
 
     var liveCaptions: Bool {

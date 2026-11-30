@@ -1071,8 +1071,14 @@ private struct MeetingSettingsView: View {
                     }
 
                     section("During the call") {
-                        row("Floating notepad") {
-                            Toggle("", isOn: $recorder.showNotepad).labelsHidden()
+                        row("Overlay", detail: recorder.overlayMode == .off
+                            ? "Nothing on screen; the menu bar icon turns red while a meeting is recorded."
+                            : "Sits in the top-right corner. The pill opens into the notepad.") {
+                            Picker("", selection: $recorder.overlayMode) {
+                                ForEach(MeetingRecorder.OverlayMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                            }
+                            .labelsHidden()
+                            .fixedSize()
                         }
                         RowDivider()
                         row("Live captions", detail: "Shown in the notepad. You can also turn them on from the notepad.") {
