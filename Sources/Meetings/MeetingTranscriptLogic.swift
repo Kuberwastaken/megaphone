@@ -173,7 +173,7 @@ enum MeetingOrganizer {
 }
 
 enum MeetingMarkdown {
-    static func render(_ record: MeetingRecord) -> String {
+    static func render(_ record: MeetingRecord, includeTranscript: Bool = true) -> String {
         var out: [String] = []
         let dateFormatter = ISO8601DateFormatter()
         dateFormatter.formatOptions = [.withInternetDateTime]
@@ -236,7 +236,7 @@ enum MeetingMarkdown {
             out.append("")
         }
 
-        if !record.segments.isEmpty {
+        if includeTranscript, !record.segments.isEmpty {
             out.append("## Transcript")
             out.append("")
             for segment in MeetingTranscript.merged(record.segments) {

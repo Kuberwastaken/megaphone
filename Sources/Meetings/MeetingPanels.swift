@@ -55,9 +55,7 @@ final class MeetingPanelController {
         switch phase {
         case .recording:
             hideToast()
-            if UserDefaults.standard.object(forKey: MeetingRecorder.showNotepadKey) as? Bool ?? true {
-                showNotepad()
-            }
+            if recorder.showNotepad { showNotepad() }
         case .idle:
             notepadPanel?.orderOut(nil)
             notepadPanel = nil
@@ -239,7 +237,7 @@ private struct MeetingNotepadView: View {
 
     @ViewBuilder
     private var caption: some View {
-        if !recorder.liveCaption.isEmpty {
+        if recorder.liveCaptions, !recorder.liveCaption.isEmpty {
             Text(recorder.liveCaption)
                 .font(.caption)
                 .foregroundStyle(.secondary)

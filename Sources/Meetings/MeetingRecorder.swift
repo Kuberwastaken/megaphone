@@ -65,6 +65,63 @@ final class MeetingRecorder: ObservableObject {
         }
     }
 
+    enum StartMode: String, CaseIterable {
+        case automatic, ask, off
+
+        var title: String {
+            switch self {
+            case .automatic: return "Take notes automatically"
+            case .ask: return "Ask me first"
+            case .off: return "Do nothing"
+            }
+        }
+    }
+
+    /// What happens when a call starts (combines detection and auto-start).
+    var startMode: StartMode {
+        get { !autoDetect ? .off : (autoStart ? .automatic : .ask) }
+        set {
+            autoStart = newValue == .automatic
+            autoDetect = newValue != .off
+        }
+    }
+
+    static let disabledAppsKey = "meetings_disabled_apps"
+    static let liveCaptionsKey = "meetings_live_captions"
+    static let useCalendarKey = "meetings_use_calendar"
+    static let defaultTemplateKey = "meetings_default_template"
+
+    /// Call apps the user doesn't want notes for.
+    var disabledAppIDs: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: Self.disabledAppsKey) ?? []) }
+        set {
+            UserDefaults.standard.set(Array(newValue).sorted(), forKey: Self.disabledAppsKey)
+            objectWillChange.send()
+        }
+    }
+
+    var showNotepad: Bool {
+        get { UserDefaults.standard.object(forKey: Self.showNotepadKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: Self.showNotepadKey); objectWillChange.send() }
+    }
+
+    var liveCaptions: Bool {
+        get { UserDefaults.standard.object(forKey: Self.liveCaptionsKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: Self.liveCaptionsKey); objectWillChange.send() }
+    }
+
+    /// Title meetings and list attendees from the calendar.
+    var useCalendar: Bool {
+        get { UserDefaults.standard.object(forKey: Self.useCalendarKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: Self.useCalendarKey); objectWillChange.send() }
+    }
+
+    /// nil means "pick from the meeting title".
+    var defaultTemplate: MeetingTemplate? {
+        get { UserDefaults.standard.string(forKey: Self.defaultTemplateKey).flatMap(MeetingTemplate.init(rawValue:)) }
+        set { UserDefaults.standard.set(newValue?.rawValue, forKey: Self.defaultTemplateKey); objectWillChange.send() }
+    }
+
     /// Supplies the current transcription language, Dictionary terms, and
     /// selected microphone. AppState wires this at launch.
     var speechConfiguration: () -> (language: String, vocabulary: String, microphoneUID: String?) = {
@@ -124,8 +181,8 @@ final class MeetingRecorder: ObservableObject {
     // MARK: Detection
 
     private func callStarted(_ app: MeetingApp) {
-        guard phase == .idle else { return }
-        let event = MeetingCalendar.currentEvent()
+        guard phase == .idle, !disabledAppIDs.contains(app.id) else { return }
+        let event = useCalendar ? MeetingCalendar.currentEvent() : nil
         let browserWithMeeting = app.isBrowser && (event?.hasMeetingLink ?? false)
         if autoStart, !app.isBrowser || browserWithMeeting {
             start(app: app, automatic: true)
@@ -161,7 +218,7 @@ final class MeetingRecorder: ObservableObject {
     func start(app: MeetingApp?, automatic: Bool) {
         guard phase == .idle else { return }
         let startedAt = Date()
-        let event = MeetingCalendar.currentEvent()
+        let event = useCalendar ? MeetingCalendar.currentEvent() : nil
         var record = MeetingRecord(title: Self.genericTitle(app: app, at: startedAt), startedAt: startedAt)
         if let event {
             record.title = event.title
@@ -171,7 +228,7 @@ final class MeetingRecorder: ObservableObject {
         }
         record.sourceApp = app?.displayName
         record.sourceBundleID = app?.bundleIDs.first
-        record.template = MeetingTemplate.suggested(forTitle: event?.title ?? "")
+        record.template = defaultTemplate ?? MeetingTemplate.suggested(forTitle: event?.title ?? "")
         record.seriesKey = MeetingOrganizer.seriesKey(title: event?.title ?? "", calendarSeriesID: event?.seriesID)
         record.status = .live
 

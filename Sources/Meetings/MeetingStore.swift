@@ -17,6 +17,43 @@ final class MeetingStore: ObservableObject {
     @Published private(set) var meetings: [MeetingRecord] = []
 
     private static let notesFolderKey = "meeting_notes_folder"
+    static let markdownTranscriptKey = "meetings_markdown_transcript"
+    static let retentionDaysKey = "meetings_retention_days"
+
+    /// Include the full transcript at the end of each Markdown file.
+    var includeTranscriptInMarkdown: Bool {
+        get { UserDefaults.standard.object(forKey: Self.markdownTranscriptKey) as? Bool ?? true }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.markdownTranscriptKey)
+            objectWillChange.send()
+            for record in meetings { save(record) }
+        }
+    }
+
+    /// Delete meetings older than this many days; 0 keeps everything.
+    var retentionDays: Int {
+        get { UserDefaults.standard.integer(forKey: Self.retentionDaysKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.retentionDaysKey)
+            objectWillChange.send()
+            pruneExpired()
+        }
+    }
+
+    func pruneExpired() {
+        guard retentionDays > 0 else { return }
+        let cutoff = Date().addingTimeInterval(-Double(retentionDays) * 86_400)
+        for record in meetings where record.startedAt < cutoff && record.status != .live {
+            delete(record)
+        }
+    }
+
+    /// Everyone who has been in a meeting, most frequent first.
+    var people: [String] {
+        var counts: [String: Int] = [:]
+        for name in meetings.flatMap(\.attendees) { counts[name, default: 0] += 1 }
+        return counts.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }.map(\.key)
+    }
 
     private let recordsFolder: URL
     private let encoder: JSONEncoder = {
@@ -71,6 +108,7 @@ final class MeetingStore: ObservableObject {
                 }
             }
             .sorted { $0.startedAt > $1.startedAt }
+        pruneExpired()
     }
 
     // MARK: Saving
@@ -95,7 +133,8 @@ final class MeetingStore: ObservableObject {
                 removeEmptyFolders(above: notesFolder.appendingPathComponent(oldPath))
             }
             record.markdownPath = relative
-            try MeetingMarkdown.render(record).write(to: markdownURL, atomically: true, encoding: .utf8)
+            try MeetingMarkdown.render(record, includeTranscript: includeTranscriptInMarkdown)
+                .write(to: markdownURL, atomically: true, encoding: .utf8)
             try encoder.encode(record).write(to: recordURL(record.id), options: .atomic)
         } catch {
             os_log(.error, log: meetingStoreLog, "could not save meeting: %{public}@", error.localizedDescription)
