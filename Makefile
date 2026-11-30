@@ -98,6 +98,7 @@ endif
 	@plutil -replace NSSpeechRecognitionUsageDescription -string "$(APP_NAME) needs speech recognition to convert your voice to text." "$(CONTENTS)/Info.plist"
 	@plutil -replace NSAccessibilityUsageDescription -string "$(APP_NAME) needs accessibility access to detect the text cursor position and paste transcribed text." "$(CONTENTS)/Info.plist"
 	@plutil -replace NSAudioCaptureUsageDescription -string "$(APP_NAME) captures the audio of your calls to take meeting notes on your Mac." "$(CONTENTS)/Info.plist"
+	@plutil -replace NSRemindersFullAccessUsageDescription -string "$(APP_NAME) adds meeting action items to Reminders when you ask it to." "$(CONTENTS)/Info.plist"
 	@plutil -replace NSCalendarsFullAccessUsageDescription -string "$(APP_NAME) reads your calendar to title meeting notes and list who was there." "$(CONTENTS)/Info.plist"
 	@codesign --force --options runtime --sign "$(CODESIGN_IDENTITY)" --entitlements Megaphone.entitlements "$(CORE_EXECUTABLE)"
 	@codesign --force --options runtime --sign "$(CODESIGN_IDENTITY)" --entitlements Megaphone.entitlements "$(APP_BUNDLE)"

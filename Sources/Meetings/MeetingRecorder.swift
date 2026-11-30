@@ -39,6 +39,13 @@ final class MeetingRecorder: ObservableObject {
     /// A meeting whose notes just finished, for the "notes ready" toast.
     @Published private(set) var justFinished: MeetingRecord?
     @Published private(set) var lastError: String?
+    /// The previous meeting in this series, shown as a "last time" brief.
+    @Published private(set) var lastTime: MeetingRecord?
+    /// Streaming "catch me up" text for the current meeting.
+    @Published private(set) var catchUp: String = ""
+    @Published private(set) var isCatchingUp = false
+    /// True while the final notes are streaming in.
+    @Published private(set) var isWritingNotes = false
 
     // MARK: Settings
 
@@ -291,6 +298,8 @@ final class MeetingRecorder: ObservableObject {
 
         activeCallApp = app
         startedAutomatically = automatic
+        lastTime = MeetingRetrieval.previousInSeries(of: record.seriesKey, before: startedAt, in: store.meetings)
+        catchUp = ""
         notepad = ""
         captions = [:]
         liveCaption = ""
@@ -427,12 +436,76 @@ final class MeetingRecorder: ObservableObject {
             return
         }
 
-        record = await Self.withFinalNotes(record, summarizer: summarizer)
+        current = record
+        record = await streamFinalNotes(into: record)
         store.save(record)
         current = nil
         phase = .idle
+        lastTime = nil
+        catchUp = ""
         justFinished = record
         os_log(.info, log: meetingRecorderLog, "meeting saved: %{public}@ (%{public}@)", record.title, record.status.rawValue)
+    }
+
+    /// Streams the final notes into `current` so the meeting page fills in
+    /// live, then returns the finished record.
+    private func streamFinalNotes(into record: MeetingRecord) async -> MeetingRecord {
+        var record = record
+        guard await summarizer.isAvailable, !(record.rollingState.isEmpty && record.userNotes.isEmpty) else {
+            record.status = .transcriptOnly
+            return record
+        }
+        let context = MeetingContextInfo(
+            title: record.title, attendees: record.attendees, app: record.sourceApp,
+            template: record.template, duration: record.duration
+        )
+        isWritingNotes = true
+        defer { isWritingNotes = false }
+        do {
+            var latest: MeetingNotes?
+            for try await partial in try await summarizer.streamFinalNotes(state: record.rollingState, userNotes: record.userNotes, context: context) {
+                latest = partial
+                current?.notes = partial
+            }
+            guard let notes = latest else { throw MeetingSummarizer.Failure.timedOut }
+            record.notes = notes
+            if record.titleSource.isReplaceable, !notes.title.isEmpty, notes.title != context.title {
+                record.title = notes.title
+                record.titleSource = .ai
+            }
+            record.status = .ready
+        } catch {
+            os_log(.error, log: meetingRecorderLog, "final notes failed: %{public}@", error.localizedDescription)
+            record.notes = nil
+            record.status = .transcriptOnly
+        }
+        return record
+    }
+
+    /// "Catch me up": streams a few bullets about what's happening now.
+    func catchMeUp() {
+        guard let record = current, phase == .recording, !isCatchingUp else { return }
+        isCatchingUp = true
+        catchUp = ""
+        let recent = MeetingTranscript.render(
+            MeetingTranscript.removingEchoes(record.segments)
+                .filter { $0.end >= record.rollingState.coveredUntil - 30 }
+        )
+        let context = MeetingContextInfo(title: record.title, attendees: record.attendees, app: record.sourceApp)
+        Task { @MainActor in
+            defer { isCatchingUp = false }
+            do {
+                for try await text in try await summarizer.streamCatchUp(state: record.rollingState, recentTranscript: recent, context: context) {
+                    catchUp = text
+                }
+            } catch {
+                catchUp = "Couldn't catch you up: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func dismissCatchUp() {
+        catchUp = ""
     }
 
     /// Writes final notes (and an AI title when the current one is generic).

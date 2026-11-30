@@ -126,14 +126,39 @@ actor MeetingSummarizer {
 
     /// Turns the digest and the user's own notes into finished meeting notes.
     func finalNotes(state: MeetingRollingState, userNotes: String, context: MeetingContextInfo) async throws -> MeetingNotes {
+        var last: MeetingNotes?
+        for try await partial in try await streamFinalNotes(state: state, userNotes: userNotes, context: context) {
+            last = partial
+        }
+        guard let last else { throw Failure.timedOut }
+        return last
+    }
+
+    /// Streams the final notes as the model writes them; every element is the
+    /// notes so far, so the meeting page can fill in live. Decisions, action
+    /// items and follow-ups come straight from the digest and are present
+    /// from the first element.
+    func streamFinalNotes(state: MeetingRollingState, userNotes: String, context: MeetingContextInfo) async throws -> AsyncThrowingStream<MeetingNotes, Error> {
         try ensureAvailable()
+        let prompt = await finalPrompt(state: state, userNotes: userNotes, context: context)
+        let model = self.model
+        return Self.stream(timeout: 60) { continuation in
+            let session = LanguageModelSession(model: model, tools: [], instructions: Self.finalInstructions)
+            let options = GenerationOptions(temperature: 0.2, maximumResponseTokens: 1_300)
+            for try await snapshot in session.streamResponse(to: prompt, schema: Self.notesSchema, includeSchemaInPrompt: true, options: options) {
+                continuation.yield(Self.notes(from: snapshot.rawContent, state: state, context: context))
+            }
+        }
+    }
+
+    private func finalPrompt(state: MeetingRollingState, userNotes: String, context: MeetingContextInfo) async -> String {
         // The user's notes are the outline; keep them within budget so the
         // digest always fits beside them.
         var notes = userNotes.trimmingCharacters(in: .whitespacesAndNewlines)
         while await tokens(notes) > 700, notes.count > 200 {
             notes = String(notes.prefix(Int(Double(notes.count) * 0.8)))
         }
-        let prompt = """
+        return """
         MEETING: \(context.title)\(context.app.map { "\nAPP: \($0)" } ?? "")\(context.attendees.isEmpty ? "" : "\nATTENDEES: " + context.attendees.joined(separator: ", "))
 
         MY NOTES:
@@ -147,21 +172,20 @@ actor MeetingSummarizer {
             : "Use exactly these sections, in this order: " + context.template.sections.joined(separator: "; ") + ". Leave out a section the meeting did not cover.")
         Aim for about \(context.targetWords) words in total.
         """
-        let session = LanguageModelSession(model: model, tools: [], instructions: Self.finalInstructions)
-        let content = try await respond(session, prompt: prompt, schema: Self.notesSchema, maxTokens: 1_300)
+    }
 
+    /// Reads (possibly partial) generated notes. Missing properties are
+    /// simply empty while the model is still writing them.
+    private static func notes(from content: GeneratedContent, state: MeetingRollingState, context: MeetingContextInfo) -> MeetingNotes {
         let sections: [MeetingNotesSection] = ((try? content.value([GeneratedContent].self, forProperty: "sections")) ?? [])
             .compactMap { section in
-                guard let heading = try? section.value(String.self, forProperty: "heading") else { return nil }
+                guard let heading = try? section.value(String.self, forProperty: "heading"), !heading.isEmpty else { return nil }
                 let bullets = MeetingNotesCleanup.dedupedStrings(
                     (try? section.value([String].self, forProperty: "bullets")) ?? []
                 ).filter { $0.lowercased() != heading.lowercased() }
-                return bullets.isEmpty || MeetingNotesCleanup.isListHeading(heading)
-                    ? nil
-                    : MeetingNotesSection(heading: heading, bullets: bullets)
+                return MeetingNotesCleanup.isListHeading(heading) ? nil : MeetingNotesSection(heading: heading, bullets: bullets)
             }
-        let title = ((try? content.value(String.self, forProperty: "title")) ?? context.title)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = ((try? content.value(String.self, forProperty: "title")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         // Decisions, action items and open questions are copied from the
         // digest rather than regenerated, so the last pass can't invent or
         // duplicate them.
@@ -175,9 +199,95 @@ actor MeetingSummarizer {
         )
     }
 
+    // MARK: Live help
+
+    /// "Catch me up": what is happening right now, from the digest plus the
+    /// newest speech that hasn't been folded into it yet. Streams text.
+    func streamCatchUp(state: MeetingRollingState, recentTranscript: String, context: MeetingContextInfo) async throws -> AsyncThrowingStream<String, Error> {
+        try ensureAvailable()
+        var recent = recentTranscript
+        while await tokens(recent) > 1_300, recent.count > 400 {
+            // Keep the newest speech: drop from the front.
+            recent = String(recent.suffix(Int(Double(recent.count) * 0.8)))
+        }
+        let prompt = """
+        MEETING: \(context.title)
+
+        EARLIER IN THE MEETING:
+        \(state.promptText)
+
+        THE LAST FEW MINUTES:
+        \(recent.isEmpty ? "(nothing new yet)" : recent)
+        """
+        return streamText(instructions: Self.catchUpInstructions, prompt: prompt, maxTokens: 350)
+    }
+
+    /// Answers a question from the given meeting context blocks (best first),
+    /// dropping whole blocks that don't fit the model's context. Streams text.
+    func streamAnswer(question: String, contextBlocks: [String]) async throws -> AsyncThrowingStream<String, Error> {
+        try ensureAvailable()
+        let budget = max(800, model.contextSize - 1_300)
+        var included: [String] = []
+        for block in contextBlocks {
+            let candidate = (included + [block]).joined(separator: "\n\n")
+            if await tokens(candidate) > budget {
+                if included.isEmpty { included.append(String(block.prefix(budget * 2))) }
+                break
+            }
+            included.append(block)
+        }
+        let prompt = """
+        MEETINGS:
+        \(included.isEmpty ? "(no meetings saved yet)" : included.joined(separator: "\n\n"))
+
+        QUESTION: \(question)
+        """
+        return streamText(instructions: Self.answerInstructions, prompt: prompt, maxTokens: 600)
+    }
+
+    func streamText(instructions: String, prompt: String, maxTokens: Int) -> AsyncThrowingStream<String, Error> {
+        let model = self.model
+        return Self.stream(timeout: 45) { continuation in
+            let session = LanguageModelSession(model: model, tools: [], instructions: instructions)
+            let options = GenerationOptions(temperature: 0.3, maximumResponseTokens: maxTokens)
+            for try await snapshot in session.streamResponse(to: prompt, options: options) {
+                continuation.yield(snapshot.content)
+            }
+        }
+    }
+
+    /// Runs `body` in a task feeding an AsyncThrowingStream, cancelling it if
+    /// the consumer goes away or the model stalls past `timeout`.
+    private static func stream<Element: Sendable>(
+        timeout: TimeInterval,
+        _ body: @escaping @Sendable (AsyncThrowingStream<Element, Error>.Continuation) async throws -> Void
+    ) -> AsyncThrowingStream<Element, Error> {
+        AsyncThrowingStream { continuation in
+            let work = Task {
+                do {
+                    try await body(continuation)
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            let watchdog = Task {
+                try? await Task.sleep(for: .seconds(timeout))
+                if !Task.isCancelled {
+                    work.cancel()
+                    continuation.finish(throwing: Failure.timedOut)
+                }
+            }
+            continuation.onTermination = { _ in
+                work.cancel()
+                watchdog.cancel()
+            }
+        }
+    }
+
     // MARK: Model plumbing
 
-    private func ensureAvailable() throws {
+    func ensureAvailable() throws {
         if case .unavailable(let reason) = model.availability {
             throw Failure.unavailable(String(describing: reason))
         }
@@ -230,6 +340,18 @@ actor MeetingSummarizer {
     open question, not a decision. Action items: only tasks someone committed to or was asked to do, with an owner only when \
     the transcript names one; never add generic tasks, and drop tasks the transcript says are already done. \
     Open questions: things raised but not resolved. Every list may be empty; only include real items. Stay compact.
+    """
+
+    static let catchUpInstructions = """
+    You help someone who drifted off during a meeting catch up. In three to five short bullet points, say what is being \
+    discussed right now, anything just decided, and anything someone asked of them ("You" is them, "Them" is everyone \
+    else). Lead with the most recent. Plain bullets starting with "- ", no preamble, never invent anything.
+    """
+
+    static let answerInstructions = """
+    You answer questions about the user's own meetings using only the MEETINGS given. "You" in a transcript is the user. \
+    Answer in a few sentences or short bullets, and say which meeting (title and date) the answer comes from. If the \
+    meetings don't contain the answer, say you couldn't find it in their notes. Never invent anything.
     """
 
     static let finalInstructions = """

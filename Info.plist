@@ -30,6 +30,8 @@
 	<string>Megaphone captures the audio of your calls to take meeting notes on your Mac.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Megaphone reads your calendar to title meeting notes and list who was there.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Megaphone adds meeting action items to Reminders when you ask it to.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Megaphone needs microphone access to transcribe your speech.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
