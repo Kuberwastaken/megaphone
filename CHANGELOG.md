@@ -10,6 +10,26 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 - `MINOR` changes add user-visible features and improvements.
 - `PATCH` changes fix bugs, polish existing behavior, or make small internal improvements.
 
+## [1.3.0] - 2026-12-01
+
+### Added
+
+- **Meeting notes (beta).** Megaphone now takes notes in your meetings on its own, entirely on your Mac — no bot joins the call and audio is never saved.
+  - Notices Zoom, Teams, Webex, FaceTime, Slack, and Discord calls within seconds and starts on its own; calls in a browser (Google Meet and others) ask first unless your calendar has a meeting with a join link right then. Notes stop when the call ends.
+  - Transcribes your microphone and the call's audio separately, so the transcript knows what you said and what everyone else said, and keeps speaker echo out.
+  - Builds notes while the meeting happens, a few minutes at a time, so they're ready within seconds of hanging up — summary, decisions, action items with owners, and follow-ups — streaming onto the page as they're written. Your own typed notes lead, and their points stay in full strength.
+  - A small recording pill in the top-right corner opens into a notepad that grows with your notes, with "Catch me up" and live captions. Or turn the overlay off and let it run in the background.
+  - A Meetings page with search across titles, people, notes, and transcripts; "Ask" questions about one meeting or all of them; upcoming meetings from your calendars; earlier meetings in the same series; templates for 1:1s, standups, sales calls, retros, and interviews.
+  - Select a misheard word in a transcript and correct it; Megaphone fixes the meeting and remembers the word for dictation and future meetings.
+  - Every meeting is a Markdown file in a folder organized by year and month, plus `index.json`, `action-items.md`, `people.md`, and an `AGENTS.md` that lets Claude Code, Codex, or any agent answer questions about your meetings.
+  - Share notes, add action items to Reminders, draft a follow-up email in Mail, or open them in Obsidian.
+- Turn meeting notes off entirely from the Meetings page.
+
+### Changed
+
+- A Liquid Glass redesign for macOS 26: the menu bar panel is now a Control Center–style dashboard of glass tiles, and Settings has a rounder, translucent floating sidebar with glass cards and buttons.
+- Check for Updates and Re-run Setup moved out of the menu bar panel; an update appears there only when one is available.
+
 ## [1.2.0] - 2026-11-30
 
 ### Added

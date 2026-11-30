@@ -17,6 +17,7 @@ Requires: macOS 26 Tahoe on Apple silicon
 - Offers Inline AI (Alpha): begin a dictation with “Hey Megaphone” to ask a question, generate text, or transform the previous dictation using same-app screen context.
 - Learns a private personal Dictionary of names, technical terms, acronyms, and exact heard-to-written corrections.
 - Uses active-app and window context to preserve technical syntax and adapt output to where the user is typing.
+- Takes meeting notes on its own (beta): detects Zoom, Meet, Teams, and FaceTime calls, transcribes you and the other side separately, writes notes on-device while the meeting happens, and files each meeting as Markdown with an AGENTS.md index for AI agents.
 - Supports hold-to-talk, tap-to-toggle, Edit Mode, voice macros, multiple languages, configurable microphones, clipboard restoration, and a run log.
 
 ## Privacy
