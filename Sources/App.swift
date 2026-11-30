@@ -15,6 +15,7 @@ struct MegaphoneApp: App {
             MenuBarLabel()
                 .environmentObject(appDelegate.appState)
         }
+        .menuBarExtraStyle(.window)
     }
 }
 
@@ -62,10 +63,11 @@ final class MenuBarIconVisibility: ObservableObject {
 @MainActor
 struct MenuBarLabel: View {
     @EnvironmentObject var appState: AppState
+    @ObservedObject private var meetings = MeetingRecorder.shared
     @ObservedObject var notificationManager = VocabularyNotificationManager.shared
 
     private var iconName: String {
-        if appState.isRecording { return "record.circle" }
+        if appState.isRecording || meetings.phase == .recording { return "record.circle" }
         if appState.isTranscribing { return "ellipsis.circle" }
         return "waveform"
     }
@@ -75,7 +77,7 @@ struct MenuBarLabel: View {
             if notificationManager.showCheckmark {
                 Image(systemName: "checkmark")
             }
-            if AppBuild.isDevBundle && !appState.isRecording && !appState.isTranscribing {
+            if AppBuild.isDevBundle && !appState.isRecording && !appState.isTranscribing && meetings.phase != .recording {
                 Image(nsImage: StampedMenuBarIcon.templateImage)
                     .renderingMode(.template)
             } else {

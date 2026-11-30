@@ -38,6 +38,7 @@ enum SmartCleanupMode: String, CaseIterable, Identifiable {
 
 enum SettingsTab: String, CaseIterable, Identifiable {
     case general
+    case meetings
     case dictionary
     case smartCleanup
     case macros
@@ -55,6 +56,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .general: return "General"
+        case .meetings: return "Meetings"
         case .dictionary: return "Dictionary"
         case .smartCleanup: return "Smart Cleanup"
         case .macros: return "Voice Macros"
@@ -66,6 +68,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .general: return "gearshape"
+        case .meetings: return "person.2.wave.2"
         case .dictionary: return "text.book.closed"
         case .smartCleanup: return "sparkles"
         case .macros: return "music.mic"
@@ -386,7 +389,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         DictionaryStore.shared.activeTermsText
     }
 
-    private var speechRecognitionVocabulary: String {
+    var speechRecognitionVocabulary: String {
         guard wakeCommandsEnabled else { return dictionaryVocabulary }
         return ([dictionaryVocabulary] + WakePhraseMatcher.recognitionHints)
             .filter { !$0.isEmpty }

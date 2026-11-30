@@ -1,0 +1,866 @@
+import Foundation
+
+// Pure transcript, chunking, organization and Markdown logic for meetings.
+// No audio, model, or UI dependencies, so all of it is unit-tested.
+
+enum MeetingTranscript {
+    /// Orders segments from both sources by time and joins consecutive lines
+    /// from the same speaker that are less than `joinGap` seconds apart.
+    static func merged(_ segments: [MeetingSegment], joinGap: TimeInterval = 2.0) -> [MeetingSegment] {
+        let ordered = segments
+            .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .sorted(by: isOrderedBefore)
+        var result: [MeetingSegment] = []
+        for segment in ordered {
+            var segment = segment
+            segment.text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if var last = result.last, last.speaker == segment.speaker, segment.start - last.end < joinGap {
+                last.text += " " + segment.text
+                last.end = max(last.end, segment.end)
+                result[result.count - 1] = last
+            } else {
+                result.append(segment)
+            }
+        }
+        return result
+    }
+
+    /// Time order; on a tie the user's own line comes first.
+    private static func isOrderedBefore(_ lhs: MeetingSegment, _ rhs: MeetingSegment) -> Bool {
+        if lhs.start != rhs.start { return lhs.start < rhs.start }
+        return lhs.speaker == .me && rhs.speaker == .them
+    }
+
+    /// Drops "You" lines that are really the microphone hearing the call
+    /// through the speakers. Echoes arrive garbled, so a line counts as one
+    /// when half its words repeat a "Them" line from around the same moment,
+    /// or when it is a one- or two-word fragment heard while the other side
+    /// was talking. Short replies after the other side stops ("yes", "sounds
+    /// good") are kept.
+    static func removingEchoes(_ segments: [MeetingSegment], window: TimeInterval = 3) -> [MeetingSegment] {
+        let them = segments.filter { $0.speaker == .them }.map { ($0, MeetingNotesCleanup.significantWords($0.text)) }
+        return segments.filter { segment in
+            guard segment.speaker == .me else { return true }
+            let words = MeetingNotesCleanup.significantWords(segment.text)
+            if words.count < 3 {
+                let fragment = segment.text.split(whereSeparator: \.isWhitespace).count <= 2
+                return !(fragment && them.contains { other, _ in
+                    other.start - 0.5 <= segment.start && segment.end <= other.end + 0.5
+                })
+            }
+            return !them.contains { other, otherWords in
+                other.start - window <= segment.end
+                    && segment.start <= other.end + window
+                    && MeetingNotesCleanup.similarity(words, otherWords) >= 0.5
+            }
+        }
+    }
+
+    /// "04:07", or "1:02:09" past the hour.
+    static func timestamp(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.rounded(.down)))
+        let hours = total / 3600, minutes = (total % 3600) / 60, secs = total % 60
+        return hours > 0
+            ? String(format: "%d:%02d:%02d", hours, minutes, secs)
+            : String(format: "%02d:%02d", minutes, secs)
+    }
+
+    /// "[04:07] Them: …", the transcript line format the model reads.
+    static func line(_ segment: MeetingSegment) -> String {
+        "[\(timestamp(segment.start))] \(segment.speaker.label): \(segment.text)"
+    }
+
+    /// One line per merged segment.
+    static func render(_ segments: [MeetingSegment]) -> String {
+        merged(segments).map(line).joined(separator: "\n")
+    }
+}
+
+/// Token accounting for the on-device model. The exact count comes from
+/// `SystemLanguageModel.tokenCount(for:)` on macOS 26.4+; this conservative
+/// estimate (Apple's tokenizer runs ~2.4 characters per token on English
+/// speech) is the fallback and is deliberately pessimistic so a chunk never
+/// overflows the 4k context.
+enum MeetingTokenEstimate {
+    static func conservative(_ text: String) -> Int {
+        Int((Double(text.count) / 2.2).rounded(.up))
+    }
+}
+
+/// Decides when enough new transcript has accumulated to fold into the
+/// rolling notes, and how much of it fits in one model call.
+enum MeetingChunker {
+    struct Chunk: Equatable {
+        var segments: [MeetingSegment]
+        var text: String
+        var endTime: TimeInterval
+    }
+
+    /// Takes the raw (unmerged, time-ordered) segments newer than the rolling
+    /// state and returns the largest prefix whose rendered text fits
+    /// `budgetTokens`. Raw segments are sentence-sized, so a long monologue
+    /// still splits cleanly across chunks. Returns nil while the pending speech is still too
+    /// short to be worth a model call, unless `force` is set (meeting ended).
+    static func nextChunk(
+        pending: [MeetingSegment],
+        budgetTokens: Int,
+        minimumSeconds: TimeInterval = 150,
+        force: Bool = false,
+        estimate: (String) -> Int = MeetingTokenEstimate.conservative
+    ) -> Chunk? {
+        guard let first = pending.first else { return nil }
+        var taken: [MeetingSegment] = []
+        var lines: [String] = []
+        var tokens = 0
+        for segment in pending {
+            var line = MeetingTranscript.line(segment)
+            var lineTokens = estimate(line) + 1
+            if lineTokens > budgetTokens {
+                // A single monologue longer than the whole budget: keep its
+                // tail end out of this chunk by truncating it to fit.
+                let keep = max(1, Int(Double(line.count) * Double(budgetTokens - tokens) / Double(lineTokens)))
+                line = String(line.prefix(keep))
+                lineTokens = budgetTokens - tokens
+            }
+            if tokens + lineTokens > budgetTokens, !taken.isEmpty { break }
+            taken.append(segment)
+            lines.append(line)
+            tokens += lineTokens
+            if tokens >= budgetTokens { break }
+        }
+        guard let last = taken.last else { return nil }
+        let reachedBudget = tokens >= Int(Double(budgetTokens) * 0.8) || taken.count < pending.count
+        let longEnough = last.end - first.start >= minimumSeconds
+        guard force || reachedBudget || longEnough else { return nil }
+        return Chunk(segments: taken, text: lines.joined(separator: "\n"), endTime: last.end)
+    }
+}
+
+/// Where meetings land on disk, and how recurring meetings are grouped.
+enum MeetingOrganizer {
+    /// "2026/12 December/2026-12-01 1430 Weekly Sync.md", relative to the
+    /// notes folder, so meetings sort chronologically in Finder.
+    static func relativePath(title: String, startedAt: Date, calendar: Calendar = .current) -> String {
+        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: startedAt)
+        let monthName = DateFormatter().standaloneMonthSymbols[(parts.month ?? 1) - 1]
+        let year = String(format: "%04d", parts.year ?? 0)
+        let month = String(format: "%02d", parts.month ?? 1)
+        let stamp = String(format: "%04d-%02d-%02d %02d%02d",
+                           parts.year ?? 0, parts.month ?? 1, parts.day ?? 1, parts.hour ?? 0, parts.minute ?? 0)
+        return "\(year)/\(month) \(monthName)/\(stamp) \(sanitizedFilename(title)).md"
+    }
+
+    /// Strips characters Finder and Markdown tools dislike, collapses
+    /// whitespace, and caps the length.
+    static func sanitizedFilename(_ title: String) -> String {
+        let forbidden = CharacterSet(charactersIn: "/\\:*?\"<>|\n\r\t")
+        let cleaned = title.unicodeScalars
+            .map { forbidden.contains($0) ? " " : String($0) }
+            .joined()
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        let trimmed = String(cleaned.prefix(80)).trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+        return trimmed.isEmpty ? "Meeting" : trimmed
+    }
+
+    /// A stable key for recurring meetings: the calendar series when there is
+    /// one, otherwise the title with dates and numbers removed, so "Weekly
+    /// Sync 12/1" and "Weekly sync (Dec 8)" share a series.
+    static func seriesKey(title: String, calendarSeriesID: String?) -> String? {
+        if let calendarSeriesID, !calendarSeriesID.isEmpty { return "cal:" + calendarSeriesID }
+        let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+        let words = title.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { word in
+                !word.isEmpty
+                    && word.rangeOfCharacter(from: .decimalDigits) == nil
+                    && !months.contains(where: { word.hasPrefix($0) && word.count <= 9 })
+            }
+        let generic: Set<String> = ["meeting", "call", "zoom", "teams", "google", "meet", "facetime", "webex", "slack", "huddle", "untitled"]
+        guard words.contains(where: { !generic.contains($0) }) else { return nil }
+        return "title:" + words.joined(separator: " ")
+    }
+}
+
+enum MeetingMarkdown {
+    static func render(_ record: MeetingRecord, includeTranscript: Bool = true) -> String {
+        var out: [String] = []
+        let dateFormatter = ISO8601DateFormatter()
+        dateFormatter.formatOptions = [.withInternetDateTime]
+
+        // Front matter keeps the file useful to Obsidian, scripts, and agents.
+        out.append("---")
+        out.append("id: \(record.id.uuidString)")
+        out.append("title: \(yamlString(record.title))")
+        out.append("date: \(dateFormatter.string(from: record.startedAt))")
+        out.append("duration_minutes: \(record.durationMinutes)")
+        if let app = record.sourceApp { out.append("app: \(yamlString(app))") }
+        if let event = record.calendarEventTitle { out.append("calendar_event: \(yamlString(event))") }
+        if !record.attendees.isEmpty {
+            out.append("attendees: [" + record.attendees.map(yamlString).joined(separator: ", ") + "]")
+        }
+        if let series = record.seriesKey { out.append("series: \(yamlString(series))") }
+        out.append("status: \(record.status.rawValue)")
+        if let summary = record.notes?.summary, !summary.isEmpty { out.append("summary: \(yamlString(summary))") }
+        let actions = record.actionItems
+        if !actions.isEmpty {
+            out.append("action_items:")
+            for item in actions {
+                out.append("  - task: \(yamlString(item.task))")
+                if let owner = item.owner { out.append("    owner: \(yamlString(owner))") }
+            }
+        }
+        out.append("source: Megaphone")
+        out.append("---")
+        out.append("")
+        out.append("# \(record.title)")
+        out.append("")
+
+        if let notes = record.notes {
+            if !notes.summary.isEmpty {
+                out.append(notes.summary)
+                out.append("")
+            }
+            for section in notes.sections where !section.bullets.isEmpty {
+                out.append("## \(section.heading)")
+                out.append(contentsOf: section.bullets.map { "- \($0)" })
+                out.append("")
+            }
+            appendList("Decisions", notes.decisions, to: &out)
+            if !notes.actionItems.isEmpty {
+                out.append("## Action items")
+                out.append(contentsOf: notes.actionItems.map(actionItemLine))
+                out.append("")
+            }
+            appendList("Follow-ups", notes.followUps, to: &out)
+        } else if !record.rollingState.isEmpty {
+            // No final notes (model unavailable or still processing): the
+            // rolling digest is still far more useful than nothing.
+            for topic in record.rollingState.topics {
+                out.append("## \(topic.title)")
+                out.append(contentsOf: topic.points.map { "- \($0)" })
+                out.append("")
+            }
+            appendList("Decisions", record.rollingState.decisions, to: &out)
+            if !record.rollingState.actionItems.isEmpty {
+                out.append("## Action items")
+                out.append(contentsOf: record.rollingState.actionItems.map(actionItemLine))
+                out.append("")
+            }
+            appendList("Open questions", record.rollingState.openQuestions, to: &out)
+        }
+
+        let userNotes = record.userNotes.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !userNotes.isEmpty {
+            out.append("## My notes")
+            out.append(userNotes)
+            out.append("")
+        }
+
+        if includeTranscript, !record.segments.isEmpty {
+            out.append("## Transcript")
+            out.append("")
+            for segment in MeetingTranscript.merged(record.segments) {
+                out.append("**[\(MeetingTranscript.timestamp(segment.start))] \(segment.speaker.label):** \(segment.text)")
+                out.append("")
+            }
+        }
+        return out.joined(separator: "\n").trimmingCharacters(in: .newlines) + "\n"
+    }
+
+    static func actionItemLine(_ item: MeetingActionItem) -> String {
+        if let owner = item.owner?.trimmingCharacters(in: .whitespaces), !owner.isEmpty {
+            return "- [ ] \(item.task) — \(owner)"
+        }
+        return "- [ ] \(item.task)"
+    }
+
+    private static func appendList(_ heading: String, _ items: [String], to out: inout [String]) {
+        guard !items.isEmpty else { return }
+        out.append("## \(heading)")
+        out.append(contentsOf: items.map { "- \($0)" })
+        out.append("")
+    }
+
+    private static func yamlString(_ value: String) -> String {
+        "\"" + value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+}
+
+extension MeetingRollingState {
+    /// Compact text form fed back to the model on each update.
+    var promptText: String {
+        var lines: [String] = []
+        for topic in topics {
+            lines.append("TOPIC [\(MeetingTranscript.timestamp(topic.startSeconds))] \(topic.title)")
+            lines.append(contentsOf: topic.points.map { "  - \($0)" })
+        }
+        if !decisions.isEmpty { lines.append("DECISIONS"); lines.append(contentsOf: decisions.map { "  - \($0)" }) }
+        if !actionItems.isEmpty {
+            lines.append("ACTION ITEMS")
+            lines.append(contentsOf: actionItems.map { "  - \($0.task)" + ($0.owner.map { " (owner: \($0))" } ?? "") })
+        }
+        if !openQuestions.isEmpty { lines.append("OPEN QUESTIONS"); lines.append(contentsOf: openQuestions.map { "  - \($0)" }) }
+        return lines.isEmpty ? "(nothing yet)" : lines.joined(separator: "\n")
+    }
+}
+
+/// Deterministic clean-up of model-written lists: the on-device model repeats
+/// itself across rolling updates ("Marcus runs regression" / "Run regression
+/// pass — Marcus"), so near-duplicates are merged by word overlap.
+enum MeetingNotesCleanup {
+    static func dedupedStrings(_ items: [String]) -> [String] {
+        var kept: [(text: String, words: Set<String>)] = []
+        for raw in items {
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let words = significantWords(text)
+            if kept.contains(where: { similarity($0.words, words) >= 0.6 }) { continue }
+            kept.append((text, words))
+        }
+        return kept.map(\.text)
+    }
+
+    /// Repairs common model slips in an action item: an owner written into
+    /// the task ("Fix bugs (owner: Priya)", "Priya: fix bugs"), and a task
+    /// phrased as the question that assigned it ("Dana, can you pull …?").
+    static func normalizedActionItem(_ item: MeetingActionItem) -> MeetingActionItem {
+        var task = item.task.trimmingCharacters(in: .whitespacesAndNewlines)
+        var owner = item.owner?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let range = task.range(of: #"\s*\((?:owner|assigned to|assignee)\s*:\s*([^)]+)\)\s*$"#, options: [.regularExpression, .caseInsensitive]) {
+            let inner = String(task[range]).replacingOccurrences(of: #"^\s*\((?:owner|assigned to|assignee)\s*:\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .trimmingCharacters(in: CharacterSet(charactersIn: ") "))
+            if owner?.isEmpty ?? true { owner = inner }
+            task.removeSubrange(range)
+        }
+        if let owner, !owner.isEmpty {
+            for prefix in ["\(owner): ", "\(owner), can you ", "\(owner), could you ", "\(owner) will ", "\(owner) to "] {
+                if task.lowercased().hasPrefix(prefix.lowercased()) {
+                    task = String(task.dropFirst(prefix.count))
+                    break
+                }
+            }
+        }
+        if task.hasSuffix("?") { task.removeLast() }
+        task = task.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        if let first = task.first, first.isLowercase { task = first.uppercased() + task.dropFirst() }
+        return MeetingActionItem(task: task, owner: owner?.isEmpty == true ? nil : owner)
+    }
+
+    /// "Let's not decide today" and friends aren't decisions; the model keeps
+    /// filing them as one.
+    static func isNonDecision(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        let patterns = [
+            #"\b(not|n't|no)\b.{0,20}\b(decide|decided|decision)\b"#,
+            #"\bdecide (later|next time|another time|async)\b"#,
+            #"\b(table|tabled|park|parked|revisit)\b.{0,20}\b(it|this|that|later)\b"#,
+            #"^(let's|lets) (not|wait|see)\b"#,
+        ]
+        return patterns.contains { lower.range(of: $0, options: .regularExpression) != nil }
+    }
+
+    static func decisions(_ items: [String]) -> [String] {
+        dedupedStrings(items).filter { !isNonDecision($0) }
+    }
+
+    /// Strips "(owner: X)" that the model sometimes leaves in note bullets.
+    static func cleanedBullet(_ text: String) -> String {
+        text.replacingOccurrences(of: #"\s*\((?:owner|assigned to|assignee)\s*:[^)]*\)"#, with: "", options: [.regularExpression, .caseInsensitive])
+    }
+
+    /// Merges action items whose tasks overlap, keeping the one that names an
+    /// owner (or the first).
+    static func dedupedActionItems(_ items: [MeetingActionItem]) -> [MeetingActionItem] {
+        var kept: [(item: MeetingActionItem, words: Set<String>)] = []
+        for item in items.map(normalizedActionItem) {
+            let task = item.task.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !task.isEmpty else { continue }
+            let owner = item.owner?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let words = significantWords(task).subtracting(owner.map(significantWords) ?? [])
+            if let index = kept.firstIndex(where: { candidate in
+                let sameOwner = candidate.item.owner == nil || owner == nil
+                    || candidate.item.owner?.lowercased() == owner?.lowercased()
+                return sameOwner && similarity(candidate.words, words) >= 0.5
+            }) {
+                if kept[index].item.owner == nil, owner != nil {
+                    kept[index].item.owner = owner
+                }
+                continue
+            }
+            kept.append((MeetingActionItem(task: task, owner: owner), words))
+        }
+        return kept.map(\.item)
+    }
+
+    /// Whether a note line carries something the user wrote themselves, so
+    /// it can be shown in full strength while AI additions are quieter
+    /// (Granola's black-versus-gray). Matches on word overlap with any of the
+    /// user's own lines that has at least two meaningful words.
+    static func isFromUserNotes(_ line: String, userNotes: String) -> Bool {
+        isFromUserNotes(line, userNoteLines: userNoteLines(userNotes))
+    }
+
+    /// The user's note lines, tokenized once for repeated `isFromUserNotes`
+    /// checks (one per bullet while rendering).
+    static func userNoteLines(_ userNotes: String) -> [Set<String>] {
+        userNotes
+            .split(whereSeparator: \.isNewline)
+            .map { significantWords(String($0)) }
+            .filter { $0.count >= 2 }
+    }
+
+    static func isFromUserNotes(_ line: String, userNoteLines: [Set<String>]) -> Bool {
+        let lineWords = significantWords(line)
+        guard !lineWords.isEmpty else { return false }
+        return userNoteLines.contains { noteWords in
+            Double(noteWords.intersection(lineWords).count) / Double(noteWords.count) >= 0.5
+        }
+    }
+
+    /// Headings that only restate the separate decision/action lists.
+    static func isListHeading(_ heading: String) -> Bool {
+        let lower = heading.lowercased()
+        return ["action item", "decision", "next step", "open question", "follow-up", "follow up", "to-do", "todo"]
+            .contains { lower.contains($0) }
+    }
+
+    /// Drops owners the model made up: an owner must appear in the transcript
+    /// chunk or among names already known for this meeting.
+    static func groundedOwners(_ items: [MeetingActionItem], transcript: String, knownNames: [String]) -> [MeetingActionItem] {
+        let haystack = transcript.lowercased()
+        let known = Set(knownNames.map { $0.lowercased() })
+        return items.map { item in
+            guard let owner = item.owner, !owner.isEmpty else { return item }
+            let lower = owner.lowercased()
+            let firstName = lower.split(separator: " ").first.map(String.init) ?? lower
+            if known.contains(lower) || known.contains(firstName) || haystack.contains(firstName) { return item }
+            return MeetingActionItem(task: item.task, owner: nil)
+        }
+    }
+
+    private static let stopWords: Set<String> = [
+        "the", "a", "an", "to", "of", "for", "and", "on", "in", "by", "with", "is", "are", "be", "will", "next", "week",
+    ]
+
+    static func significantWords(_ text: String) -> Set<String> {
+        Set(text.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { $0.count > 1 && !stopWords.contains($0) }
+            .map { word in
+                // Light stemming so "runs"/"run" and "fixes"/"fix" match.
+                if word.hasSuffix("es"), word.count > 4 { return String(word.dropLast(2)) }
+                if word.hasSuffix("s"), word.count > 3 { return String(word.dropLast()) }
+                return word
+            })
+    }
+
+    static func similarity(_ lhs: Set<String>, _ rhs: Set<String>) -> Double {
+        guard !lhs.isEmpty || !rhs.isEmpty else { return 1 }
+        let smaller = Double(min(lhs.count, rhs.count))
+        guard smaller > 0 else { return 0 }
+        return Double(lhs.intersection(rhs).count) / smaller
+    }
+}
+
+/// Finds what a question is about across saved meetings and packs the most
+/// relevant parts into a context small enough for the on-device model.
+enum MeetingRetrieval {
+    /// Words that carry no topic in a question.
+    private static let questionWords: Set<String> = [
+        "what", "when", "who", "whom", "which", "why", "how", "did", "do", "does", "we", "i", "me", "my", "our",
+        "us", "you", "they", "about", "say", "said", "talk", "talked", "discuss", "discussed", "meeting", "meetings",
+        "call", "calls", "last", "this", "that", "there", "any", "anything", "was", "were", "has", "have", "had",
+        "tell", "remind", "summarize", "summary", "agree", "agreed", "decide", "decided", "yesterday", "today",
+        "week", "month",
+    ]
+
+    static func terms(in question: String) -> Set<String> {
+        MeetingNotesCleanup.significantWords(question).subtracting(questionWords)
+    }
+
+    /// "today", "yesterday", "this week", "last week", "this month" narrow the
+    /// search to those dates.
+    static func dateWindow(for question: String, now: Date = Date(), calendar: Calendar = .current) -> DateInterval? {
+        let lower = question.lowercased()
+        let startOfToday = calendar.startOfDay(for: now)
+        if lower.contains("yesterday"), let start = calendar.date(byAdding: .day, value: -1, to: startOfToday) {
+            return DateInterval(start: start, end: startOfToday)
+        }
+        if lower.contains("today") {
+            return DateInterval(start: startOfToday, end: now.addingTimeInterval(1))
+        }
+        if lower.contains("last week"),
+           let thisWeek = calendar.dateInterval(of: .weekOfYear, for: now),
+           let start = calendar.date(byAdding: .weekOfYear, value: -1, to: thisWeek.start) {
+            return DateInterval(start: start, end: thisWeek.start)
+        }
+        if lower.contains("this week"), let thisWeek = calendar.dateInterval(of: .weekOfYear, for: now) {
+            return DateInterval(start: thisWeek.start, end: now.addingTimeInterval(1))
+        }
+        if lower.contains("this month"), let month = calendar.dateInterval(of: .month, for: now) {
+            return DateInterval(start: month.start, end: now.addingTimeInterval(1))
+        }
+        return nil
+    }
+
+    /// Meetings most likely to answer `question`, best first. Title and
+    /// people matches weigh most, then notes, then transcript; ties go to the
+    /// more recent meeting. With no topical words, the most recent meetings.
+    static func rank(_ meetings: [MeetingRecord], question: String, now: Date = Date(), limit: Int = 4) -> [MeetingRecord] {
+        var pool = meetings
+        if let window = dateWindow(for: question, now: now) {
+            pool = pool.filter { window.contains($0.startedAt) }
+        }
+        let wanted = terms(in: question)
+        guard !wanted.isEmpty else {
+            return Array(pool.sorted { $0.startedAt > $1.startedAt }.prefix(limit))
+        }
+        let scored: [(MeetingRecord, Double)] = pool.compactMap { record in
+            let title = MeetingNotesCleanup.significantWords(record.title)
+            let people = MeetingNotesCleanup.significantWords(record.attendees.joined(separator: " "))
+            let notesText = ([record.userNotes] + (record.notes?.allText ?? [])).joined(separator: " ")
+            let notesWords = MeetingNotesCleanup.significantWords(notesText)
+            let transcriptWords = MeetingNotesCleanup.significantWords(record.segments.map(\.text).joined(separator: " "))
+            var score = 0.0
+            for term in wanted {
+                if title.contains(term) { score += 3 }
+                if people.contains(term) { score += 3 }
+                if notesWords.contains(term) { score += 2 }
+                if transcriptWords.contains(term) { score += 1 }
+            }
+            guard score > 0 else { return nil }
+            let ageDays = max(0, now.timeIntervalSince(record.startedAt) / 86_400)
+            return (record, score + 1 / (1 + ageDays))
+        }
+        guard !scored.isEmpty else {
+            // Nothing mentions the topic words ("what happened?"): recent ones.
+            return Array(pool.sorted { $0.startedAt > $1.startedAt }.prefix(limit))
+        }
+        return Array(scored.sorted { $0.1 > $1.1 }.map(\.0).prefix(limit))
+    }
+
+    /// One meeting as compact context: its notes, then transcript lines that
+    /// mention the question's words, cut to `maxCharacters`.
+    static func contextBlock(for record: MeetingRecord, terms: Set<String>, maxCharacters: Int) -> String {
+        var lines: [String] = []
+        let date = record.startedAt.formatted(date: .abbreviated, time: .shortened)
+        lines.append("MEETING: \(record.title) — \(date)\(record.sourceApp.map { " (\($0))" } ?? "")")
+        if !record.attendees.isEmpty { lines.append("PEOPLE: " + record.attendees.joined(separator: ", ")) }
+        if let notes = record.notes {
+            if !notes.summary.isEmpty { lines.append("SUMMARY: " + notes.summary) }
+            for section in notes.sections { lines.append("\(section.heading.uppercased()): " + section.bullets.joined(separator: "; ")) }
+            if !notes.decisions.isEmpty { lines.append("DECISIONS: " + notes.decisions.joined(separator: "; ")) }
+            if !notes.actionItems.isEmpty {
+                lines.append("ACTION ITEMS: " + notes.actionItems.map { $0.task + ($0.owner.map { " (\($0))" } ?? "") }.joined(separator: "; "))
+            }
+        } else if !record.rollingState.isEmpty {
+            lines.append(record.rollingState.promptText)
+        }
+        if !record.userNotes.isEmpty { lines.append("MY NOTES: " + record.userNotes.replacingOccurrences(of: "\n", with: "; ")) }
+
+        let merged = MeetingTranscript.merged(record.segments)
+        let relevant = terms.isEmpty ? [] : merged.filter { !MeetingNotesCleanup.significantWords($0.text).isDisjoint(with: terms) }
+        if !relevant.isEmpty {
+            lines.append("RELEVANT TRANSCRIPT:")
+            lines.append(contentsOf: relevant.map(MeetingTranscript.line))
+        }
+        var block = lines.joined(separator: "\n")
+        if block.count > maxCharacters {
+            block = String(block.prefix(maxCharacters)) + "…"
+        }
+        return block
+    }
+
+    /// The most recent earlier meeting in the same series, for a "last time"
+    /// brief when a recurring meeting starts.
+    static func previousInSeries(of seriesKey: String?, before date: Date, in meetings: [MeetingRecord]) -> MeetingRecord? {
+        guard let seriesKey else { return nil }
+        return meetings
+            .filter { $0.seriesKey == seriesKey && $0.startedAt < date && ($0.notes != nil || !$0.rollingState.isEmpty) }
+            .max { $0.startedAt < $1.startedAt }
+    }
+}
+
+/// Agent-readable files at the root of the notes folder, regenerated after
+/// every change. With these, Claude Code, Codex, or any agent pointed at the
+/// folder can answer questions about the user's meetings straight from disk:
+/// AGENTS.md explains the layout, index.json has every meeting's structured
+/// data, and the Markdown rollups cover action items and people.
+enum MeetingLibraryIndex {
+    struct Entry: Codable, Equatable {
+        var id: String
+        var title: String
+        var date: String
+        var durationMinutes: Int
+        var app: String?
+        var attendees: [String]
+        var series: String?
+        var status: String
+        var summary: String
+        var decisions: [String]
+        var actionItems: [MeetingActionItem]
+        var openQuestions: [String]
+        var path: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id, title, date, app, attendees, series, status, summary, decisions, path
+            case durationMinutes = "duration_minutes"
+            case actionItems = "action_items"
+            case openQuestions = "open_questions"
+        }
+    }
+
+    private static let isoFormatter = ISO8601DateFormatter()
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    static func entry(for record: MeetingRecord) -> Entry {
+        Entry(
+            id: record.id.uuidString,
+            title: record.title,
+            date: isoFormatter.string(from: record.startedAt),
+            durationMinutes: record.durationMinutes,
+            app: record.sourceApp,
+            attendees: record.attendees,
+            series: record.seriesKey,
+            status: record.status.rawValue,
+            summary: record.notes?.summary ?? "",
+            decisions: record.notes?.decisions ?? record.rollingState.decisions,
+            actionItems: record.actionItems,
+            openQuestions: record.notes?.followUps ?? record.rollingState.openQuestions,
+            path: record.markdownPath
+        )
+    }
+
+    /// All callers pass records newest first.
+    static func newestFirst(_ records: [MeetingRecord]) -> [MeetingRecord] {
+        records.sorted { $0.startedAt > $1.startedAt }
+    }
+
+    static func json(_ records: [MeetingRecord]) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let entries = records.map(entry)
+        let data = (try? encoder.encode(["meetings": entries])) ?? Data("{\"meetings\":[]}".utf8)
+        return String(decoding: data, as: UTF8.self) + "\n"
+    }
+
+    static func indexMarkdown(_ records: [MeetingRecord]) -> String {
+        var out = ["# Meetings", "", "Newest first. Each title links to the full notes and transcript.", ""]
+        out.append("| Date | Meeting | People | Summary |")
+        out.append("| --- | --- | --- | --- |")
+        for record in records {
+            let date = dayString(record.startedAt)
+            let title = record.markdownPath.map { "[\(cell(record.title))](\(linkPath($0)))" } ?? cell(record.title)
+            let people = cell(record.attendees.joined(separator: ", "))
+            let summary = cell(record.notes?.summary ?? record.rollingState.topics.first?.title ?? "")
+            out.append("| \(date) | \(title) | \(people) | \(summary) |")
+        }
+        return out.joined(separator: "\n") + "\n"
+    }
+
+    /// Every action item, newest meeting first, as a task list.
+    static func actionItemsMarkdown(_ records: [MeetingRecord]) -> String {
+        var out = ["# Action items", "", "From every meeting, newest first. Owners appear after the dash.", ""]
+        for record in records {
+            let items = record.actionItems
+            guard !items.isEmpty else { continue }
+            let heading = record.markdownPath.map { "[\(record.title)](\(linkPath($0)))" } ?? record.title
+            out.append("## \(dayString(record.startedAt)) — \(heading)")
+            out.append(contentsOf: items.map(MeetingMarkdown.actionItemLine))
+            out.append("")
+        }
+        if out.count == 4 { out.append("No action items yet.") }
+        return out.joined(separator: "\n") + "\n"
+    }
+
+    /// Each person and the meetings they were in.
+    static func peopleMarkdown(_ records: [MeetingRecord]) -> String {
+        var byPerson: [String: [MeetingRecord]] = [:]
+        for record in records {
+            for person in record.attendees { byPerson[person, default: []].append(record) }
+        }
+        var out = ["# People", "", "Everyone who has been in a meeting, with the meetings they joined (newest first).", ""]
+        for person in byPerson.keys.sorted(by: { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }) {
+            out.append("## \(person)")
+            for record in byPerson[person]! {
+                let title = record.markdownPath.map { "[\(record.title)](\(linkPath($0)))" } ?? record.title
+                out.append("- \(dayString(record.startedAt)) — \(title)")
+            }
+            out.append("")
+        }
+        if byPerson.isEmpty { out.append("No attendees recorded yet. Connect a calendar in Megaphone to fill this in.") }
+        return out.joined(separator: "\n") + "\n"
+    }
+
+    static let agentsMarkdown = """
+    # Megaphone meeting library
+
+    This folder is written by Megaphone, an on-device meeting note taker for macOS. It is meant to be read by \
+    people and by AI agents (Claude Code, Codex, Cursor, …). Everything was transcribed and summarized on this Mac.
+
+    ## Layout
+
+    - `index.json` — every meeting as structured data: id, title, ISO date, duration, app, attendees, series, \
+    status, summary, decisions, action items (task + owner), open questions, and `path` to its Markdown file. \
+    **Start here** to find the right meetings, then open only the files you need.
+    - `index.md` — the same list as a table.
+    - `action-items.md` — every action item across meetings, newest first.
+    - `people.md` — each person and the meetings they were in.
+    - `YYYY/MM Month/YYYY-MM-DD HHmm Title.md` — one file per meeting: YAML front matter, the notes (summary, \
+    themed sections, decisions, action items, follow-ups), the user's own notes under "My notes", and the \
+    transcript under "Transcript" when enabled.
+
+    ## Conventions
+
+    - In transcripts, **You** is the owner of this library (their microphone) and **Them** is everyone else on the \
+    call (the call's audio). Attendee names come from the calendar when there was an event.
+    - Lines look like `**[mm:ss] Them:** text`; timestamps are minutes into the meeting.
+    - "My notes" is what the user typed during the meeting — treat it as what mattered most to them.
+    - `status: transcriptOnly` means AI notes couldn't be written; rely on the transcript.
+    - Files are regenerated by Megaphone. Don't edit them in place; write anything new elsewhere.
+
+    ## Answering questions
+
+    Find candidates in `index.json` (by title, attendees, date, summary), read those meetings' files, quote \
+    transcript lines when precision matters, and name the meeting and date you got each answer from.
+    """
+
+    static let claudeMarkdown = """
+    @AGENTS.md
+    """
+
+    private static func dayString(_ date: Date) -> String {
+        dayFormatter.string(from: date)
+    }
+
+    /// Relative Markdown link to a file path with spaces.
+    static func linkPath(_ path: String) -> String {
+        "<" + path + ">"
+    }
+
+    private static func cell(_ text: String) -> String {
+        text.replacingOccurrences(of: "|", with: "/").replacingOccurrences(of: "\n", with: " ")
+    }
+}
+
+/// Turns per-poll "is this app in a call?" samples into call start and end
+/// events: a call starts after `startAfter` consecutive positive polls (so a
+/// mic preview or a notification blip doesn't count) and ends after
+/// `endAfter` consecutive negative ones (call apps briefly let go of the mic
+/// when the user switches devices).
+struct CallDebouncer {
+    let startAfter: Int
+    let endAfter: Int
+
+    private struct Track {
+        var positives = 0
+        var negatives = 0
+        var active = false
+    }
+
+    private var tracks: [String: Track] = [:]
+
+    init(startAfter: Int, endAfter: Int) {
+        self.startAfter = startAfter
+        self.endAfter = endAfter
+    }
+
+    /// Apps currently considered in a call.
+    var active: Set<String> { Set(tracks.filter { $0.value.active }.keys) }
+
+    mutating func update(detected: Set<String>) -> (started: [String], ended: [String]) {
+        var started: [String] = []
+        var ended: [String] = []
+        for id in Set(tracks.keys).union(detected).sorted() {
+            var track = tracks[id] ?? Track()
+            if detected.contains(id) {
+                track.positives += 1
+                track.negatives = 0
+                if !track.active, track.positives >= startAfter {
+                    track.active = true
+                    started.append(id)
+                }
+            } else {
+                track.negatives += 1
+                track.positives = 0
+                if track.active, track.negatives >= endAfter {
+                    track.active = false
+                    ended.append(id)
+                }
+            }
+            tracks[id] = (track.active || track.positives > 0) ? track : nil
+        }
+        return (started, ended)
+    }
+}
+
+/// What to do when a call is detected.
+enum MeetingAutoStartDecision: Equatable {
+    case record
+    case ask
+    case ignore
+
+    /// Native call apps record on their own when automatic notes are on. A
+    /// browser on its own isn't proof of a meeting (it could be a voice
+    /// message or dictation), so it records only when the calendar has a
+    /// meeting with a join link right now, and asks otherwise.
+    static func decide(
+        notesEnabled: Bool,
+        idle: Bool,
+        appExcluded: Bool,
+        autoStart: Bool,
+        isBrowser: Bool,
+        calendarHasMeetingLink: Bool
+    ) -> MeetingAutoStartDecision {
+        guard notesEnabled, idle, !appExcluded else { return .ignore }
+        if autoStart, !isBrowser || calendarHasMeetingLink { return .record }
+        return .ask
+    }
+}
+
+/// Fixing a misheard word in a saved meeting.
+enum MeetingCorrection {
+    /// Replaces `heard` with `correct` (whole words, any case) everywhere the
+    /// meeting shows text: transcript, notes, digest, action-item owners, and
+    /// the title.
+    static func apply(heard: String, correct: String, to record: MeetingRecord) -> MeetingRecord {
+        let heard = heard.trimmingCharacters(in: .whitespacesAndNewlines)
+        let correct = correct.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !heard.isEmpty, !correct.isEmpty, heard.lowercased() != correct.lowercased() else { return record }
+        let mappings = [TranscriptTidier.CorrectionMapping(spoken: heard, replacement: correct)]
+        func fix(_ text: String) -> String { TranscriptTidier.apply(corrections: mappings, to: text) }
+        func fix(_ item: MeetingActionItem) -> MeetingActionItem {
+            MeetingActionItem(task: fix(item.task), owner: item.owner.map(fix))
+        }
+
+        var record = record
+        record.title = fix(record.title)
+        record.attendees = record.attendees.map(fix)
+        record.segments = record.segments.map { segment in
+            var segment = segment
+            segment.text = fix(segment.text)
+            return segment
+        }
+        record.rollingState.topics = record.rollingState.topics.map {
+            MeetingTopic(title: fix($0.title), points: $0.points.map(fix), startSeconds: $0.startSeconds)
+        }
+        record.rollingState.decisions = record.rollingState.decisions.map(fix)
+        record.rollingState.actionItems = record.rollingState.actionItems.map(fix)
+        record.rollingState.openQuestions = record.rollingState.openQuestions.map(fix)
+        if var notes = record.notes {
+            notes.title = fix(notes.title)
+            notes.summary = fix(notes.summary)
+            notes.sections = notes.sections.map { MeetingNotesSection(heading: fix($0.heading), bullets: $0.bullets.map(fix)) }
+            notes.decisions = notes.decisions.map(fix)
+            notes.actionItems = notes.actionItems.map(fix)
+            notes.followUps = notes.followUps.map(fix)
+            record.notes = notes
+        }
+        return record
+    }
+}

@@ -21,6 +21,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             name: .showSettings,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleShowMeetings),
+            name: .showMeetings,
+            object: nil
+        )
 
         if !appState.hasCompletedSetup {
             showSetupWindow()
@@ -35,8 +41,44 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 appState.showAccessibilityAlert()
             }
             showAppleIntelligenceReadinessIfNeeded()
+            startMeetingNotes()
         }
 
+    }
+
+    /// Meeting notes run in the background from launch: call detection, the
+    /// floating notepad, and recovery of meetings interrupted by a quit.
+    private func startMeetingNotes() {
+        let appState = self.appState
+        // Launch and setup completion are delivered on the main thread.
+        MainActor.assumeIsolated {
+            let recorder = MeetingRecorder.shared
+            recorder.speechConfiguration = { [weak appState] in
+                guard let appState else { return ("auto", "", "", nil) }
+                return (appState.transcriptionLanguage, appState.speechRecognitionVocabulary,
+                        appState.wordCorrections, appState.selectedMicrophoneID)
+            }
+            recorder.learnCorrection = { [weak appState] heard, correct in
+                guard let appState else { return }
+                // Exact correction: fixes the same mishearing everywhere.
+                let known = TranscriptTidier.CorrectionMapping.parse(appState.wordCorrections)
+                if !known.contains(where: { $0.spoken.caseInsensitiveCompare(heard) == .orderedSame }) {
+                    let line = "\(heard) -> \(correct)"
+                    let existing = appState.wordCorrections.trimmingCharacters(in: .whitespacesAndNewlines)
+                    appState.wordCorrections = existing.isEmpty ? line : existing + "\n" + line
+                }
+                // Vocabulary term: biases recognition toward the right word,
+                // which also helps with similar-sounding mishearings.
+                _ = try? DictionaryStore.shared.addManual(correct)
+            }
+            MeetingPanelController.shared.activate()
+            recorder.activate()
+        }
+    }
+
+    @objc private func handleShowMeetings() {
+        appState.selectedSettingsTab = .meetings
+        showSettingsWindow()
     }
 
     private func showAppleIntelligenceReadinessIfNeeded() {
@@ -138,13 +180,21 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             .environmentObject(appState)
         let hostingView = NSHostingView(rootView: settingsView)
 
+        // Full-size content with a unified toolbar lets the split view's
+        // floating glass sidebar run to the top of the window with the
+        // traffic lights inside it, as in System Settings.
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 780, height: 540),
-            styleMask: [.titled, .closable, .resizable, .miniaturizable],
+            contentRect: NSRect(x: 0, y: 0, width: 860, height: 600),
+            styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         window.title = AppName.displayName
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.toolbar = NSToolbar(identifier: "MegaphoneSettings")
+        window.toolbarStyle = .unified
+        window.minSize = NSSize(width: 720, height: 480)
         window.contentView = hostingView
         window.isReleasedWhenClosed = false
         window.center()
@@ -195,6 +245,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func completeSetup() {
         appState.hasCompletedSetup = true
+        startMeetingNotes()
         setupWindow?.close()
         setupWindow = nil
         NSApp.setActivationPolicy(.accessory)

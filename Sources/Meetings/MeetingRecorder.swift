@@ -1,0 +1,687 @@
+import AVFoundation
+import Foundation
+import os
+
+private let meetingRecorderLog = OSLog(subsystem: "com.kuberwastaken.megaphone", category: "MeetingRecorder")
+
+/// Runs meeting notes end to end, set-and-forget:
+///
+/// 1. `MeetingActivityMonitor` notices a call app holding the microphone.
+/// 2. Native call apps start recording automatically; a browser starts only
+///    when a calendar event with a meeting link is happening, otherwise the
+///    user gets a one-tap prompt.
+/// 3. The mic ("You") and the call's system audio ("Them") stream into two
+///    on-device transcription tracks; every few minutes the newest transcript
+///    is folded into rolling notes, and everything is saved as it goes.
+/// 4. When the call app lets go of the mic the meeting ends, the final notes
+///    are written in seconds, the title is upgraded if it was generic, and the
+///    Markdown lands in the notes folder.
+@MainActor
+final class MeetingRecorder: ObservableObject {
+    static let shared = MeetingRecorder()
+
+    enum Phase: Equatable {
+        case idle
+        case recording
+        case finishing
+    }
+
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var current: MeetingRecord?
+    /// What the user types in the notepad during the call.
+    @Published var notepad: String = "" {
+        didSet { current?.userNotes = notepad }
+    }
+    /// Fast-changing call signals (level bars, captions) live on their own
+    /// object so only the views that draw them re-render ~10 times a second.
+    let live = MeetingLiveSignals()
+    /// A detected call waiting for the user to say "take notes".
+    @Published private(set) var prompt: MeetingApp?
+    /// A meeting whose notes just finished, for the "notes ready" toast.
+    @Published private(set) var justFinished: MeetingRecord?
+    /// A capture problem in the current meeting (e.g. no system audio),
+    /// shown in the notepad.
+    @Published private(set) var lastError: String?
+    /// The previous meeting in this series, shown as a "last time" brief.
+    @Published private(set) var lastTime: MeetingRecord?
+    /// Streaming "catch me up" text for the current meeting.
+    @Published private(set) var catchUp: String = ""
+    @Published private(set) var isCatchingUp = false
+    /// True while the final notes are streaming in.
+    @Published private(set) var isWritingNotes = false
+
+    // MARK: Settings
+
+    static let autoDetectKey = "meetings_auto_detect"
+    static let autoStartKey = "meetings_auto_start"
+    static let showNotepadKey = "meetings_show_notepad"
+
+    private static func flag(_ key: String, default defaultValue: Bool) -> Bool {
+        UserDefaults.standard.object(forKey: key) as? Bool ?? defaultValue
+    }
+
+    private func setFlag(_ key: String, _ value: Bool) {
+        UserDefaults.standard.set(value, forKey: key)
+        objectWillChange.send()
+    }
+
+    static let enabledKey = "meetings_enabled"
+
+    /// The master switch for meeting notes. Off means no call detection, no
+    /// prompts, no notepad, and no dashboard tile; saved meetings stay
+    /// browsable.
+    var isEnabled: Bool {
+        get { Self.flag(Self.enabledKey, default: true) }
+        set {
+            setFlag(Self.enabledKey, newValue)
+            if newValue {
+                if autoDetect { monitor.start() }
+                primePermissionsOnce()
+            } else {
+                monitor.stop()
+                prompt = nil
+                if phase == .recording { stop() }
+            }
+        }
+    }
+
+    /// Watch for calls at all.
+    var autoDetect: Bool {
+        get { Self.flag(Self.autoDetectKey, default: true) }
+        set {
+            setFlag(Self.autoDetectKey, newValue)
+            newValue && isEnabled ? monitor.start() : monitor.stop()
+        }
+    }
+
+    /// Record detected calls without asking.
+    var autoStart: Bool {
+        get { Self.flag(Self.autoStartKey, default: true) }
+        set { setFlag(Self.autoStartKey, newValue) }
+    }
+
+    enum StartMode: String, CaseIterable {
+        case automatic, ask, off
+
+        var title: String {
+            switch self {
+            case .automatic: return "Take notes automatically"
+            case .ask: return "Ask me first"
+            case .off: return "Do nothing"
+            }
+        }
+    }
+
+    /// What happens when a call starts (combines detection and auto-start).
+    var startMode: StartMode {
+        get { !autoDetect ? .off : (autoStart ? .automatic : .ask) }
+        set {
+            autoStart = newValue == .automatic
+            autoDetect = newValue != .off
+        }
+    }
+
+    static let disabledAppsKey = "meetings_disabled_apps"
+    static let liveCaptionsKey = "meetings_live_captions"
+    static let useCalendarKey = "meetings_use_calendar"
+    static let defaultTemplateKey = "meetings_default_template"
+
+    /// Call apps the user doesn't want notes for.
+    var disabledAppIDs: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: Self.disabledAppsKey) ?? []) }
+        set {
+            UserDefaults.standard.set(Array(newValue).sorted(), forKey: Self.disabledAppsKey)
+            objectWillChange.send()
+        }
+    }
+
+    /// What floats over the screen during a meeting.
+    enum OverlayMode: String, CaseIterable {
+        case pill
+        case notepad
+        case off
+
+        var title: String {
+            switch self {
+            case .pill: return "Recording pill"
+            case .notepad: return "Open notepad"
+            case .off: return "None — work in the background"
+            }
+        }
+    }
+
+    static let overlayModeKey = "meetings_overlay_mode"
+
+    var overlayMode: OverlayMode {
+        get {
+            if let raw = UserDefaults.standard.string(forKey: Self.overlayModeKey), let mode = OverlayMode(rawValue: raw) {
+                return mode
+            }
+            // Earlier builds stored a show-notepad switch.
+            return Self.flag(Self.showNotepadKey, default: true) ? .pill : .off
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: Self.overlayModeKey)
+            objectWillChange.send()
+        }
+    }
+
+    var liveCaptions: Bool {
+        get { Self.flag(Self.liveCaptionsKey, default: false) }
+        set { setFlag(Self.liveCaptionsKey, newValue) }
+    }
+
+    /// Title meetings and list attendees from the calendar.
+    var useCalendar: Bool {
+        get { Self.flag(Self.useCalendarKey, default: true) }
+        set { setFlag(Self.useCalendarKey, newValue) }
+    }
+
+    /// nil means "pick from the meeting title".
+    var defaultTemplate: MeetingTemplate? {
+        get { UserDefaults.standard.string(forKey: Self.defaultTemplateKey).flatMap(MeetingTemplate.init(rawValue:)) }
+        set { UserDefaults.standard.set(newValue?.rawValue, forKey: Self.defaultTemplateKey); objectWillChange.send() }
+    }
+
+    /// Supplies the current transcription language, Dictionary terms, exact
+    /// corrections ("heard -> wanted" lines), and selected microphone.
+    /// AppDelegate wires this at launch.
+    var speechConfiguration: () -> (language: String, vocabulary: String, corrections: String, microphoneUID: String?) = {
+        ("auto", "", "", nil)
+    }
+
+    /// Saves a word fix to the Dictionary (an exact correction plus a
+    /// vocabulary term), so dictation and future meetings get it right.
+    /// AppDelegate wires this at launch.
+    var learnCorrection: ((_ heard: String, _ correct: String) -> Void)?
+
+    /// Exact corrections applied to every transcript line of the current
+    /// meeting as it arrives.
+    private var corrections: [TranscriptTidier.CorrectionMapping] = []
+
+    // MARK: Internals
+
+    private let store = MeetingStore.shared
+    private let summarizer = MeetingSummarizer.shared
+    private let monitor = MeetingActivityMonitor()
+    private var microphone: MeetingMicrophoneCapture?
+    private var systemAudio: SystemAudioTap?
+    private var tracks: [MeetingTranscriptionTrack] = []
+    private var foldTask: Task<Void, Never>?
+    private var heartbeat: Timer?
+    private var activeCallApp: MeetingApp?
+    private var startedAutomatically = false
+    private var captions: [MeetingSpeaker: String] = [:]
+
+    private init() {
+        monitor.onCallStarted = { [weak self] app in
+            Task { @MainActor in self?.callStarted(app) }
+        }
+        monitor.onCallEnded = { [weak self] app in
+            Task { @MainActor in self?.callEnded(app) }
+        }
+    }
+
+    /// Call once at launch.
+    func activate() {
+        recoverInterruptedMeetings()
+        guard isEnabled else { return }
+        if autoDetect { monitor.start() }
+        primePermissionsOnce()
+    }
+
+    /// Ask for system-audio and calendar access up front, once, instead of
+    /// mid-call. macOS has no public request API for "System Audio Recording":
+    /// its prompt appears the first time a tap starts, so run a throwaway one.
+    private func primePermissionsOnce() {
+        let primedKey = "meetings_permissions_primed"
+        guard !UserDefaults.standard.bool(forKey: primedKey) else { return }
+        UserDefaults.standard.set(true, forKey: primedKey)
+        let probe = SystemAudioTap(configuration: {
+            var config = SystemAudioTap.Configuration()
+            config.aggregateUID += ".permission-probe"
+            return config
+        }())
+        if (try? probe.start()) != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { probe.stop() }
+        }
+        if MeetingCalendar.needsPermission {
+            Task { _ = await MeetingCalendar.requestAccess() }
+        }
+    }
+
+    // MARK: Detection
+
+    private func callStarted(_ app: MeetingApp) {
+        let event = useCalendar && app.isBrowser ? MeetingCalendar.currentEvent() : nil
+        switch MeetingAutoStartDecision.decide(
+            notesEnabled: isEnabled,
+            idle: phase == .idle,
+            appExcluded: disabledAppIDs.contains(app.id),
+            autoStart: autoStart,
+            isBrowser: app.isBrowser,
+            calendarHasMeetingLink: event?.hasMeetingLink ?? false
+        ) {
+        case .record: start(app: app, automatic: true)
+        case .ask: prompt = app
+        case .ignore: break
+        }
+    }
+
+    private func callEnded(_ app: MeetingApp) {
+        if prompt == app { prompt = nil }
+        guard phase == .recording, activeCallApp == app else { return }
+        stop()
+    }
+
+    func acceptPrompt() {
+        guard let app = prompt else { return }
+        prompt = nil
+        start(app: app, automatic: false)
+    }
+
+    func dismissPrompt() {
+        if let app = prompt { monitor.snooze(app) }
+        prompt = nil
+    }
+
+    func dismissFinished() {
+        justFinished = nil
+    }
+
+    // MARK: Recording
+
+    /// Starts taking notes. `app` is nil for a manual start.
+    func start(app: MeetingApp?, automatic: Bool) {
+        guard isEnabled, phase == .idle else { return }
+        let startedAt = Date()
+        let event = useCalendar ? MeetingCalendar.currentEvent() : nil
+        var record = MeetingRecord(title: Self.genericTitle(app: app, at: startedAt), startedAt: startedAt)
+        if let event {
+            record.title = event.title
+            record.titleSource = .calendar
+            record.calendarEventTitle = event.title
+            record.attendees = event.attendees
+        }
+        record.sourceApp = app?.displayName
+        record.sourceBundleID = app?.bundleIDs.first
+        record.template = defaultTemplate ?? MeetingTemplate.suggested(forTitle: event?.title ?? "")
+        record.seriesKey = MeetingOrganizer.seriesKey(title: event?.title ?? "", calendarSeriesID: event?.seriesID)
+        record.status = .live
+
+        lastError = nil
+        let config = speechConfiguration()
+        corrections = TranscriptTidier.CorrectionMapping.parse(config.corrections)
+        // Attendees' names bias recognition toward them ("Priya", not "Pre").
+        let names = record.attendees.flatMap { $0.split(separator: " ").map(String.init) }.filter { !$0.contains("@") }
+        let vocabulary = ([config.vocabulary] + names).filter { !$0.isEmpty }.joined(separator: "\n")
+        let me = MeetingTranscriptionTrack(speaker: .me, localePreference: config.language, vocabulary: vocabulary, meetingStart: startedAt)
+        let them = MeetingTranscriptionTrack(speaker: .them, localePreference: config.language, vocabulary: vocabulary, meetingStart: startedAt)
+        for track in [me, them] {
+            track.onSegment = { [weak self] segment in
+                Task { @MainActor in self?.ingest(segment) }
+            }
+            track.onVolatileText = { [weak self, speaker = track.speaker] text in
+                Task { @MainActor in self?.updateCaption(speaker, text) }
+            }
+            track.start()
+        }
+        tracks = [me, them]
+
+        let meter = AudioLevelMeter { [weak self] level in
+            Task { @MainActor in self?.live.audioLevel = level }
+        }
+        let microphone = MeetingMicrophoneCapture()
+        microphone.onBuffer = { buffer in
+            me.append(buffer)
+            meter.add(buffer)
+        }
+        let systemAudio = SystemAudioTap()
+        systemAudio.onBuffer = { buffer in  // already a private copy
+            them.append(buffer)
+            meter.add(buffer)
+        }
+        do {
+            try microphone.start(deviceUID: config.microphoneUID)
+        } catch {
+            os_log(.error, log: meetingRecorderLog, "meeting mic failed: %{public}@", error.localizedDescription)
+            lastError = "Couldn't open the microphone: \(error.localizedDescription)"
+        }
+        do {
+            try systemAudio.start()
+        } catch {
+            // Without system audio only the user's side is captured; keep
+            // going rather than losing the meeting.
+            os_log(.error, log: meetingRecorderLog, "system audio tap failed: %{public}@", error.localizedDescription)
+            lastError = "Couldn't capture call audio (\(error.localizedDescription)). Only your microphone is being transcribed."
+        }
+        self.microphone = microphone
+        self.systemAudio = systemAudio
+
+        activeCallApp = app
+        startedAutomatically = automatic
+        lastTime = MeetingRetrieval.previousInSeries(of: record.seriesKey, before: startedAt, in: store.meetings)
+        catchUp = ""
+        notepad = ""
+        captions = [:]
+        live.caption = ""
+        current = record
+        phase = .recording
+        store.save(record)
+
+        // Crash safety and rolling notes: persist and try a fold every 30s.
+        heartbeat = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let current = self.current, self.phase == .recording else { return }
+                self.store.save(current)
+                self.scheduleFold()
+            }
+        }
+        os_log(.info, log: meetingRecorderLog, "meeting started (%{public}@, automatic: %d)", app?.displayName ?? "manual", automatic ? 1 : 0)
+    }
+
+    /// Ends the meeting and writes the final notes.
+    func stop() {
+        guard phase == .recording, var record = current else { return }
+        phase = .finishing
+        heartbeat?.invalidate()
+        heartbeat = nil
+        microphone?.stop()
+        systemAudio?.stop()
+        microphone = nil
+        systemAudio = nil
+        live.audioLevel = 0
+        record.endedAt = Date()
+        record.status = .processing
+        current = record
+        store.save(record)
+        live.caption = ""
+
+        let tracks = self.tracks
+        self.tracks = []
+        Task { @MainActor in
+            await withTaskGroup(of: Void.self) { group in
+                for track in tracks { group.addTask { await track.finish() } }
+            }
+            await self.finalize()
+        }
+    }
+
+    /// Fixes a misheard word in a meeting (live or saved) and, when
+    /// `remember` is set, teaches the Dictionary so it's right next time.
+    func correct(_ heard: String, to correct: String, in meeting: MeetingRecord, remember: Bool) {
+        if let live = current, live.id == meeting.id {
+            current = MeetingCorrection.apply(heard: heard, correct: correct, to: live)
+            corrections.append(TranscriptTidier.CorrectionMapping(spoken: heard, replacement: correct))
+            if let current { store.save(current) }
+        } else {
+            store.save(MeetingCorrection.apply(heard: heard, correct: correct, to: meeting))
+        }
+        if remember { learnCorrection?(heard, correct) }
+    }
+
+    /// The user typed a title: it is theirs and never replaced by the AI.
+    func rename(to title: String) {
+        guard current != nil else { return }
+        current?.title = title
+        current?.titleSource = .user
+    }
+
+    // MARK: Transcript and rolling notes
+
+    private func ingest(_ segment: MeetingSegment) {
+        guard current != nil else { return }
+        var segment = segment
+        if !corrections.isEmpty {
+            segment.text = TranscriptTidier.apply(corrections: corrections, to: segment.text)
+        }
+        current?.segments.append(segment)
+        // While finishing, the final flush owns the rolling notes.
+        if phase == .recording { scheduleFold() }
+    }
+
+    private func updateCaption(_ speaker: MeetingSpeaker, _ text: String) {
+        captions[speaker] = text
+        live.caption = [(MeetingSpeaker.them, captions[.them]), (.me, captions[.me])]
+            .compactMap { speaker, text in text.flatMap { $0.isEmpty ? nil : "\(speaker.label): \($0)" } }
+            .joined(separator: "\n")
+    }
+
+    private func scheduleFold() {
+        guard foldTask == nil, current != nil else { return }
+        foldTask = Task { @MainActor in
+            defer { foldTask = nil }
+            await foldAvailableChunks(force: false)
+        }
+    }
+
+    /// Folds ready transcript into the rolling notes, one chunk at a time.
+    /// While live, segments from the last few seconds are held back because
+    /// the two tracks finalize at slightly different times.
+    private func foldAvailableChunks(force: Bool) async {
+        guard await summarizer.isAvailable else { return }
+        while let record = current, !Task.isCancelled {
+            let elapsed = (record.endedAt ?? Date()).timeIntervalSince(record.startedAt)
+            // Echo removal only compares lines within its 3 s window, so the
+            // already-folded past can be skipped without changing the result.
+            let recent = record.segments.filter { $0.end >= record.rollingState.coveredUntil - 3 }
+            let pending = MeetingTranscript.removingEchoes(recent)
+                .filter { $0.start >= record.rollingState.coveredUntil && (force || $0.end < elapsed - 10) }
+                .sorted { $0.start < $1.start }
+            guard !pending.isEmpty else { return }
+            let budget = await summarizer.chunkBudget(for: record.rollingState)
+            guard let chunk = MeetingChunker.nextChunk(pending: pending, budgetTokens: budget, force: force) else { return }
+            let context = MeetingContextInfo(title: record.title, attendees: record.attendees, app: record.sourceApp)
+            do {
+                let next = try await summarizer.fold(chunk, into: record.rollingState, context: context)
+                current?.rollingState = next
+                if let current { store.save(current) }
+            } catch {
+                os_log(.error, log: meetingRecorderLog, "rolling notes failed: %{public}@", error.localizedDescription)
+                // Skip past this chunk so one bad stretch can't stall the notes.
+                current?.rollingState.coveredUntil = chunk.endTime
+                if !force { return }
+            }
+        }
+    }
+
+    private func finalize() async {
+        // The tracks' last segments hop to the main actor asynchronously;
+        // give them a moment to land before summarizing.
+        try? await Task.sleep(for: .milliseconds(300))
+        // Let any in-flight live fold finish, then flush the tail.
+        if let running = foldTask { await running.value }
+        await foldAvailableChunks(force: true)
+        guard var record = current else { return }
+        record.userNotes = notepad
+
+        let spokenWords = record.segments.reduce(0) { $0 + $1.text.split(separator: " ").count }
+        if startedAutomatically, spokenWords < 5, record.userNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // An automatic capture that caught nothing (a mic check, a call
+            // that never connected) isn't worth a note.
+            store.delete(record)
+            current = nil
+            phase = .idle
+            return
+        }
+
+        current = record
+        isWritingNotes = true
+        record = await Self.withFinalNotes(record, summarizer: summarizer) { [weak self] partial in
+            // The meeting page fills in as the notes stream.
+            self?.current?.notes = partial
+        }
+        isWritingNotes = false
+        store.save(record)
+        current = nil
+        phase = .idle
+        lastTime = nil
+        catchUp = ""
+        justFinished = record
+        os_log(.info, log: meetingRecorderLog, "meeting saved: %{public}@ (%{public}@)", record.title, record.status.rawValue)
+    }
+
+    /// "Catch me up": streams a few bullets about what's happening now.
+    func catchMeUp() {
+        guard let record = current, phase == .recording, !isCatchingUp else { return }
+        isCatchingUp = true
+        catchUp = ""
+        let recent = MeetingTranscript.render(
+            MeetingTranscript.removingEchoes(record.segments)
+                .filter { $0.end >= record.rollingState.coveredUntil - 30 }
+        )
+        let context = MeetingContextInfo(title: record.title, attendees: record.attendees, app: record.sourceApp)
+        Task { @MainActor in
+            defer { isCatchingUp = false }
+            do {
+                for try await text in try await summarizer.streamCatchUp(state: record.rollingState, recentTranscript: recent, context: context) {
+                    catchUp = text
+                }
+            } catch {
+                catchUp = "Couldn't catch you up: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func dismissCatchUp() {
+        catchUp = ""
+    }
+
+    /// Writes the final notes, and an AI title when the current one is
+    /// generic. `onPartial` receives the notes as they stream. On failure the
+    /// record keeps whatever notes it already had, so regenerating never
+    /// loses them.
+    static func withFinalNotes(
+        _ record: MeetingRecord,
+        summarizer: MeetingSummarizer,
+        onPartial: ((MeetingNotes) -> Void)? = nil
+    ) async -> MeetingRecord {
+        var record = record
+        guard await summarizer.isAvailable, !(record.rollingState.isEmpty && record.userNotes.isEmpty) else {
+            record.status = .transcriptOnly
+            return record
+        }
+        let context = MeetingContextInfo(
+            title: record.title,
+            attendees: record.attendees,
+            app: record.sourceApp,
+            template: record.template,
+            duration: record.duration
+        )
+        do {
+            var latest: MeetingNotes?
+            for try await partial in try await summarizer.streamFinalNotes(state: record.rollingState, userNotes: record.userNotes, context: context) {
+                latest = partial
+                onPartial?(partial)
+            }
+            guard let notes = latest else { throw MeetingSummarizer.Failure.timedOut }
+            record.notes = notes
+            if record.titleSource.isReplaceable, !notes.title.isEmpty, notes.title != context.title {
+                record.title = notes.title
+                record.titleSource = .ai
+            }
+            record.status = .ready
+        } catch {
+            os_log(.error, log: meetingRecorderLog, "final notes failed: %{public}@", error.localizedDescription)
+            record.status = .transcriptOnly
+        }
+        return record
+    }
+
+    /// Rebuilds the notes for a saved meeting from its transcript.
+    func regenerateNotes(for record: MeetingRecord) async {
+        var record = record
+        record.rollingState = MeetingRollingState()
+        record.status = .processing
+        store.save(record)
+        let segments = MeetingTranscript.removingEchoes(record.segments).sorted { $0.start < $1.start }
+        let context = MeetingContextInfo(title: record.title, attendees: record.attendees, app: record.sourceApp)
+        var cursor = 0
+        while cursor < segments.count, await summarizer.isAvailable {
+            let budget = await summarizer.chunkBudget(for: record.rollingState)
+            guard let chunk = MeetingChunker.nextChunk(pending: Array(segments[cursor...]), budgetTokens: budget, force: true),
+                  !chunk.segments.isEmpty else { break }
+            if let next = try? await summarizer.fold(chunk, into: record.rollingState, context: context) {
+                record.rollingState = next
+            }
+            cursor += chunk.segments.count
+        }
+        record = await Self.withFinalNotes(record, summarizer: summarizer)
+        store.save(record)
+    }
+
+    /// Meetings interrupted by a quit or crash still have their transcript on
+    /// disk; finish their notes in the background.
+    private func recoverInterruptedMeetings() {
+        let interrupted = store.meetings.filter { $0.status == .live || $0.status == .processing }
+        for var record in interrupted {
+            if record.endedAt == nil {
+                record.endedAt = record.segments.map(\.end).max().map { record.startedAt.addingTimeInterval($0) } ?? record.startedAt
+            }
+            store.save(record)
+            Task { await regenerateNotes(for: record) }
+        }
+    }
+
+    private static func genericTitle(app: MeetingApp?, at date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "h:mm a"
+        return "\(app?.displayName ?? "Meeting") call at \(formatter.string(from: date))"
+    }
+}
+
+
+/// Peak loudness of both meeting tracks, published about ten times a second
+/// with a quick attack and slow release so the level bars read as speech.
+final class AudioLevelMeter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var level: Float = 0
+    private var lastPublish = Date.distantPast
+    private let publish: (Float) -> Void
+
+    init(publish: @escaping (Float) -> Void) {
+        self.publish = publish
+    }
+
+    func add(_ buffer: AVAudioPCMBuffer) {
+        guard let rms = Self.rms(buffer) else { return }
+        // Map roughly -55…-10 dBFS onto 0…1.
+        let db = 20 * log10(max(rms, 0.000_01))
+        let normalized = max(0, min(1, (db + 55) / 45))
+        lock.lock()
+        level = normalized > level ? normalized : level * 0.85 + normalized * 0.15
+        let now = Date()
+        let due = now.timeIntervalSince(lastPublish) >= 0.1
+        if due { lastPublish = now }
+        let value = level
+        lock.unlock()
+        if due { publish(value) }
+    }
+
+    private static func rms(_ buffer: AVAudioPCMBuffer) -> Float? {
+        let list = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+        guard buffer.format.commonFormat == .pcmFormatFloat32, let first = list.first, let data = first.mData else { return nil }
+        let count = Int(first.mDataByteSize) / MemoryLayout<Float>.size
+        guard count > 0 else { return nil }
+        let samples = data.assumingMemoryBound(to: Float.self)
+        var sum: Float = 0
+        // Every 4th sample is plenty for a level meter.
+        var index = 0
+        while index < count {
+            sum += samples[index] * samples[index]
+            index += 4
+        }
+        return (sum / Float((count + 3) / 4)).squareRoot()
+    }
+}
+
+
+/// The live meeting's fast-changing signals, observed only by the views that
+/// draw them (level bars, captions).
+@MainActor
+final class MeetingLiveSignals: ObservableObject {
+    /// 0…1 loudness of the call (both sides).
+    @Published var audioLevel: Float = 0
+    /// In-progress speech ("Them: …\nYou: …"), for live captions.
+    @Published var caption: String = ""
+}

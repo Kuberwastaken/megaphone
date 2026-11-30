@@ -23,14 +23,9 @@ private struct SettingsCard<Content: View>: View {
                 .font(.headline)
             content
         }
-        .padding(16)
+        .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
-        .cornerRadius(10)
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.primary.opacity(0.06), lineWidth: 1)
-        )
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }
 
@@ -141,36 +136,40 @@ struct SpeechModelStatusRow: View {
 struct SettingsView: View {
     @EnvironmentObject var appState: AppState
 
+    /// The native split view gives the macOS 26 sidebar for free: a floating,
+    /// rounded Liquid Glass panel that the desktop shows through, with the
+    /// window controls inside it — the same chrome as System Settings.
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(SettingsTab.visibleCases) { tab in
-                    Button {
-                        appState.selectedSettingsTab = tab
-                    } label: {
-                        SettingsSidebarRow(title: tab.title, icon: tab.icon)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .fill(appState.selectedSettingsTab == tab
-                                          ? Color.accentColor.opacity(0.15)
-                                          : Color.clear)
-                            )
-                    }
-                    .buttonStyle(.plain)
+        NavigationSplitView {
+            // Selection is a neutral glass pill rather than the accent-blue
+            // system highlight.
+            List(SettingsTab.visibleCases) { tab in
+                Button {
+                    appState.selectedSettingsTab = tab
+                } label: {
+                    SettingsSidebarRow(tab: tab)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
-
-                Spacer()
+                .buttonStyle(.plain)
+                .listRowBackground(
+                    Color.clear
+                        .glassEffect(
+                            .regular.tint(.primary.opacity(0.14)),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                        .padding(.horizontal, 10)
+                        .opacity((appState.selectedSettingsTab ?? .general) == tab ? 1 : 0)
+                )
             }
-            .padding(10)
-            .frame(width: 180)
-            .background(Color(nsColor: .windowBackgroundColor))
-
-            Divider()
-
+            .navigationSplitViewColumnWidth(min: 200, ideal: 215, max: 260)
+        } detail: {
             Group {
                 switch appState.selectedSettingsTab {
                 case .general, .none:
                     GeneralSettingsView()
+                case .meetings:
+                    MeetingsView()
                 case .dictionary:
                     DictionarySettingsView()
                 case .smartCleanup:
@@ -184,30 +183,47 @@ struct SettingsView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .buttonStyle(.glass)
+            .background(TranslucentWindowBackground().ignoresSafeArea())
+            .toolbar(removing: .title)
         }
+        .navigationSplitViewStyle(.balanced)
     }
 }
 
+/// A sidebar row: a monochrome glyph on a soft neutral squircle.
 private struct SettingsSidebarRow: View {
-    let title: String
-    let icon: String
+    let tab: SettingsTab
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .regular))
-                .frame(width: 16, height: 16, alignment: .center)
+        Label {
+            HStack(spacing: 6) {
+                Text(tab.title)
+                if tab == .meetings { BetaBadge() }
+            }
+        } icon: {
+            Image(systemName: tab.icon)
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.primary)
-
-            Text(title)
-                .font(.body)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(width: 22, height: 22)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.primary.opacity(0.10)))
         }
-        .frame(height: 16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 8)
-        .padding(.horizontal, 10)
+        .padding(.vertical, 2)
     }
+}
+
+/// The desktop shows through the settings pane, blurred, so the glass cards
+/// on top of it have something to catch.
+private struct TranslucentWindowBackground: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .underWindowBackground
+        view.blendingMode = .behindWindow
+        view.state = .followsWindowActiveState
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
 // MARK: - Debug Settings
@@ -349,7 +365,7 @@ struct GeneralSettingsView: View {
                                     .font(.system(.caption, design: .monospaced).weight(.medium))
                             }
                             .buttonStyle(.plain)
-                            .foregroundStyle(.blue)
+                            .foregroundStyle(.primary)
 
                             Spacer()
 
@@ -377,11 +393,9 @@ struct GeneralSettingsView: View {
                                     Text("Star")
                                 }
                                 .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Capsule().fill(Color.yellow.opacity(0.18)))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
                         }
 
                         if !githubCache.recentStargazers.isEmpty {
@@ -419,17 +433,15 @@ struct GeneralSettingsView: View {
                     }
                     .padding(12)
                     .background(
-                        RoundedRectangle(cornerRadius: 12)
-                            .fill(.ultraThinMaterial)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12)
-                                    .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-                            )
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color.primary.opacity(0.06))
                     )
                 }
+                // The page hero sits in its own rounded glass card, like the
+                // header card of a System Settings pane.
+                .padding(22)
                 .frame(maxWidth: .infinity)
-                .padding(.top, 4)
-                .padding(.bottom, 4)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
 
                 SettingsCard("App", icon: "power") {
                     startupSection
@@ -485,6 +497,16 @@ struct GeneralSettingsView: View {
                 SettingsCard("Build", icon: "info.circle.fill") {
                     buildInfoSection
                 }
+
+                HStack(spacing: 4) {
+                    Text("Made with <3 by")
+                    Link("Kuber Mehta", destination: URL(string: "https://x.com/kuberwastaken")!)
+                        .fontWeight(.semibold)
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 4)
             }
             .padding(24)
         }
@@ -1323,7 +1345,7 @@ struct DictionarySettingsView: View {
                                 .focused($newTermFocused)
                                 .onSubmit(addTerm)
                             Button("Add", action: addTerm)
-                                .buttonStyle(.borderedProminent)
+                                .buttonStyle(.glassProminent)
                                 .disabled(newTerm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
 
@@ -1462,7 +1484,7 @@ struct DictionarySettingsView: View {
                 Button("Dismiss") { store.dismissSuggestion(id: entry.id) }
                     .buttonStyle(.borderless)
                 Button("Add") { store.acceptSuggestion(id: entry.id) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.glassProminent)
                     .controlSize(.small)
             } else {
                 Button { store.setStarred(!entry.starred, for: entry.id) } label: {
@@ -2449,7 +2471,7 @@ struct VoiceMacroEditorView: View {
                     macro = nil
                 }
                 .disabled(command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || payload.isEmpty)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.glassProminent)
             }
         }
         .padding(20)
@@ -2592,7 +2614,7 @@ struct TransformEditorView: View {
                     name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         || instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 )
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.glassProminent)
             }
         }
         .padding(20)
