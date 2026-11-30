@@ -89,6 +89,20 @@ private struct GlassGroup<Content: View>: View {
     }
 }
 
+/// Marks meeting notes as a beta feature wherever it's introduced.
+struct BetaBadge: View {
+    var body: some View {
+        Text("BETA")
+            .font(.system(size: 9, weight: .bold))
+            .tracking(0.6)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().strokeBorder(.secondary.opacity(0.5), lineWidth: 1))
+            .accessibilityLabel("Beta")
+    }
+}
+
 private struct CircleGlassButton: View {
     let symbol: String
     let help: String
@@ -185,8 +199,11 @@ private struct MeetingsHomeView: View {
     private var header: some View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("Meetings")
-                    .font(.system(size: 28, weight: .bold))
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Meetings")
+                        .font(.system(size: 28, weight: .bold))
+                    BetaBadge()
+                }
                 HStack(spacing: 6) {
                     Circle().fill(statusColor).frame(width: 7, height: 7)
                     Text(statusText).font(.callout).foregroundStyle(.secondary)

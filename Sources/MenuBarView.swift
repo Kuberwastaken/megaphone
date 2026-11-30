@@ -387,7 +387,7 @@ private struct MeetingTile: View {
 
     private var title: String {
         switch recorder.phase {
-        case .idle: return "Meeting Notes"
+        case .idle: return "Meeting Notes (Beta)"
         case .recording: return recorder.current?.title ?? "Taking notes"
         case .finishing: return "Writing notes…"
         }

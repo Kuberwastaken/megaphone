@@ -197,7 +197,10 @@ private struct SettingsSidebarRow: View {
 
     var body: some View {
         Label {
-            Text(tab.title)
+            HStack(spacing: 6) {
+                Text(tab.title)
+                if tab == .meetings { BetaBadge() }
+            }
         } icon: {
             Image(systemName: tab.icon)
                 .font(.system(size: 11, weight: .medium))
