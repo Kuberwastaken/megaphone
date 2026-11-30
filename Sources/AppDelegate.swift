@@ -138,13 +138,21 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             .environmentObject(appState)
         let hostingView = NSHostingView(rootView: settingsView)
 
+        // Full-size content with a unified toolbar lets the split view's
+        // floating glass sidebar run to the top of the window with the
+        // traffic lights inside it, as in System Settings.
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 780, height: 540),
-            styleMask: [.titled, .closable, .resizable, .miniaturizable],
+            contentRect: NSRect(x: 0, y: 0, width: 860, height: 600),
+            styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         window.title = AppName.displayName
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.toolbar = NSToolbar(identifier: "MegaphoneSettings")
+        window.toolbarStyle = .unified
+        window.minSize = NSSize(width: 720, height: 480)
         window.contentView = hostingView
         window.isReleasedWhenClosed = false
         window.center()
