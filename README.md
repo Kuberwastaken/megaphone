@@ -39,7 +39,7 @@ Downloads the latest release, clears the [quarantine flag](#installing-manual), 
 
 ## Why I built this
 
-I came across [Inscribe's benchmark of Apple's new Speech APIs](https://get-inscribe.com/blog/apple-speech-api-benchmark.html) while scrolling Hacker News yesterday, and the results caught me off guard.
+I came across [Inscribe's benchmark of Apple's new Speech APIs](https://get-inscribe.com/blog/apple-speech-api-benchmark.html) while scrolling Hacker News, and the results caught me off guard.
 
 Across 5,559 LibriSpeech utterances, Apple's new **SpeechAnalyzer** reached a **2.12% word error rate**. That beat Whisper Small at 3.74%, Whisper Base at 5.42%, and Apple's older `SFSpeechRecognizer` at 9.02%. It also ran roughly **three times faster than Whisper Small**, completely on-device.
 
@@ -82,7 +82,7 @@ Releases *are* signed with a persistent certificate, so macOS permissions you gr
 * **Inline AI (Alpha)** — hold your dictation shortcut and begin with “Hey Megaphone” to ask a question, generate text, or transform the sentence you just dictated (for example, “make that formal”). Megaphone uses recent text and active-app context on device. The shorter “Megaphone” trigger is optional, and common recognition slips are handled automatically.
 * **A personal Dictionary** — add names and technical terms yourself, or let Megaphone learn the words you use often. Exact corrections and trigger phrases handle the stubborn edge cases.
 * **Multiple languages** — choose any language supported by Apple's on-device model. Megaphone handles the required model downloads from Settings.
-* **Plenty of settings** — configure shortcuts, sounds, the recording overlay, clipboard behaviour, voice macros, prompts, and more.
+* **Plenty of settings** — configure shortcuts, apps where the shortcuts should stay out of the way, how much pause punctuation to keep, sounds, the recording overlay, clipboard behaviour, voice macros, and more.
 
 ## Why it feels fast
 
@@ -134,24 +134,6 @@ cd megaphone
 make        # requires Xcode 26 and the macOS 26 SDK
 make run
 ```
-
-## Built with ChatGPT 5.6 and Codex CLI
-
-I built Megaphone for the **OpenAI Build Week hackathon** with **ChatGPT 5.6 and Codex CLI**. In Codex CLI, I used **Sol** with different reasoning effort depending on the task. Lower effort was plenty for copy, UI polish, and straightforward refactors. I used medium effort for features like the Dictionary and wake commands, then higher effort for streaming audio, Swift concurrency, cancellation, updater safety, signing, and bugs spread across a bunch of files.
-
-The setup was really fun. Codex CLI ran on a headless Raspberry Pi and Megaphone ran on my Mac. I would explain what I wanted and what could not break. Codex would inspect the repo, make a change, build or test it on the Mac over SSH, read the failure, and try again. We kept everything in small commits, so it was always easy to see what changed or undo one part.
-
-Subagents were great when the work split naturally. One could dig through updater logs or Apple docs while another worked on the README or a visual. The main agent still had to put it together, run the build, and check the real app. That part mattered. A convincing answer was not enough if the app did not work.
-
-Some things that worked well:
-
-* **Use more reasoning where mistakes are expensive.** A copy change does not need the same attention as an audio cancellation bug or an updater replacing a signed app.
-* **Test on the real machine.** Mac builds, codesign output, Accessibility behaviour, updater logs, screenshots, and the live website caught things that looked completely fine in the code.
-* **Explain the behaviour you want.** Saying “I want to dictate a sentence, then say ‘Hey Megaphone, make that formal’” led to a much better solution than telling it which variable to add.
-* **Keep a boring fallback.** Smart Cleanup still has a deterministic pass. Wake-word aliases have tests for false positives. The website pulls release information from GitHub instead of relying on me to update it every time.
-* **Commit small changes.** We changed the app, updater, website, signing, releases, demo media, and docs without ending up with one giant diff nobody could understand.
-
-Codex was most useful because it could keep moving between Swift, shell scripts, GitHub Actions, and the website without losing the thread. I still chose what to build, judged how it felt, recorded the demos, sent screenshots, and decided what shipped. Codex made the gap between an idea and a tested version much shorter. It was also just a lot of fun to build this way.
 
 ## Credits
 
