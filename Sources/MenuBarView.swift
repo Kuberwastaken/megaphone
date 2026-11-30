@@ -1,9 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// The menu bar dashboard, laid out like Control Center: neutral Liquid Glass
-/// tiles with a round icon, a title, and the current value. Colour is reserved
-/// for state — the header dot, and red while recording.
+/// The menu bar dashboard, laid out like Control Center: Liquid Glass tiles
+/// (see LiquidGlass.swift) over the desktop picture, each with a round icon, a
+/// title, and the current value. Colour is reserved for state — the header
+/// dot, and red while recording.
 struct MenuBarView: View {
     @EnvironmentObject var appState: AppState
     @ObservedObject private var updateManager = UpdateManager.shared
@@ -11,21 +12,20 @@ struct MenuBarView: View {
     private static let tileShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
 
     var body: some View {
-        GlassEffectContainer(spacing: 10) {
-            VStack(spacing: 8) {
-                header
-                permissionAlerts
-                dictationTile
-                problems
-                lastDictationTile
-                controlTiles
-                recentTile
-                updateTile
-                footer
-            }
-            .padding(10)
+        VStack(spacing: 8) {
+            header
+            permissionAlerts
+            dictationTile
+            problems
+            lastDictationTile
+            controlTiles
+            recentTile
+            updateTile
+            footer
         }
+        .padding(10)
         .frame(width: 320)
+        .liquidGlassBackdrop()
     }
 
     // MARK: Header
@@ -87,7 +87,7 @@ struct MenuBarView: View {
         }
         .buttonStyle(.plain)
         .disabled(appState.isTranscribing)
-        .glassEffect(.regular.interactive(), in: Self.tileShape)
+        .liquidGlass(cornerRadius: 16)
         .animation(.smooth, value: appState.isRecording)
     }
 
@@ -111,7 +111,7 @@ struct MenuBarView: View {
                 .lineLimit(3)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(10)
-                .glassEffect(.regular, in: Self.tileShape)
+                .liquidGlass(cornerRadius: 16)
         }
     }
 
@@ -127,7 +127,7 @@ struct MenuBarView: View {
             .contentShape(Self.tileShape)
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Self.tileShape)
+        .liquidGlass(cornerRadius: 16)
     }
 
     // MARK: Last dictation
@@ -160,7 +160,7 @@ struct MenuBarView: View {
             }
             .buttonStyle(.plain)
             .padding(10)
-            .glassEffect(.regular, in: Self.tileShape)
+            .liquidGlass(cornerRadius: 16)
         }
     }
 
@@ -271,7 +271,7 @@ struct MenuBarView: View {
                 }
             }
             .padding(10)
-            .glassEffect(.regular, in: Self.tileShape)
+            .liquidGlass(cornerRadius: 16)
         }
     }
 
@@ -299,7 +299,7 @@ struct MenuBarView: View {
                 .contentShape(Self.tileShape)
             }
             .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: Self.tileShape)
+            .liquidGlass(cornerRadius: 16)
         }
     }
 
@@ -381,7 +381,7 @@ private struct ControlTile: View {
             .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .liquidGlass(cornerRadius: 16)
     }
 }
 
