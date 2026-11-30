@@ -101,9 +101,9 @@ actor MeetingSummarizer {
             let stamp = (try? topic.value(String.self, forProperty: "startedAt")) ?? ""
             let previousStart = state.topics.first(where: { $0.title == title })?.startSeconds
             let start: TimeInterval = Self.seconds(fromTimestamp: stamp) ?? previousStart ?? fallbackStart
-            next.topics.append(MeetingTopic(title: title, points: MeetingNotesCleanup.dedupedStrings(points), startSeconds: start))
+            next.topics.append(MeetingTopic(title: title, points: MeetingNotesCleanup.dedupedStrings(points.map(MeetingNotesCleanup.cleanedBullet)), startSeconds: start))
         }
-        next.decisions = MeetingNotesCleanup.dedupedStrings((try? content.value([String].self, forProperty: "decisions")) ?? [])
+        next.decisions = MeetingNotesCleanup.decisions((try? content.value([String].self, forProperty: "decisions")) ?? [])
         // An owner must be someone the meeting actually mentions.
         let known = state.actionItems.compactMap(\.owner) + context.attendees + ["You"]
         next.actionItems = MeetingNotesCleanup.dedupedActionItems(
@@ -181,8 +181,8 @@ actor MeetingSummarizer {
             .compactMap { section in
                 guard let heading = try? section.value(String.self, forProperty: "heading"), !heading.isEmpty else { return nil }
                 let bullets = MeetingNotesCleanup.dedupedStrings(
-                    (try? section.value([String].self, forProperty: "bullets")) ?? []
-                ).filter { $0.lowercased() != heading.lowercased() }
+                    ((try? section.value([String].self, forProperty: "bullets")) ?? []).map(MeetingNotesCleanup.cleanedBullet)
+                ).filter { $0.lowercased() != heading.lowercased() && !MeetingNotesCleanup.isNonDecision($0) }
                 return MeetingNotesCleanup.isListHeading(heading) ? nil : MeetingNotesSection(heading: heading, bullets: bullets)
             }
         let title = ((try? content.value(String.self, forProperty: "title")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -193,9 +193,9 @@ actor MeetingSummarizer {
             title: title.isEmpty ? context.title : title,
             summary: ((try? content.value(String.self, forProperty: "summary")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
             sections: sections,
-            decisions: MeetingNotesCleanup.dedupedStrings(state.decisions),
+            decisions: MeetingNotesCleanup.decisions(state.decisions),
             actionItems: MeetingNotesCleanup.dedupedActionItems(state.actionItems),
-            followUps: MeetingNotesCleanup.dedupedStrings(state.openQuestions)
+            followUps: MeetingNotesCleanup.dedupedStrings(state.openQuestions).filter { !MeetingNotesCleanup.isNonDecision($0) }
         )
     }
 
@@ -334,11 +334,16 @@ actor MeetingSummarizer {
     You keep running notes for a meeting while it happens. You get the notes so far and the newest part of the transcript. \
     Return the complete updated notes: keep everything from the current notes that still matters, merge in what is new, \
     and merge duplicates. Never invent facts. "You" is the person taking these notes and "Them" is everyone else on the call; \
-    use real names only when the transcript gives them. \
+    use real names only when the transcript or ATTENDEES give them. The transcript comes from speech recognition and \
+    can mishear names and words; use ATTENDEES and common sense to read through obvious mistakes. \
+    Write every point as a short note in your own words, in the third person (for example "Priya fixed both bugs on \
+    staging"), never as a quote of what someone said. \
     Topics: one per distinct subject, a short title, the transcript time it started (mm:ss), and up to six short factual points. \
-    Decisions: only what the group explicitly agreed to. An idea someone liked but postponed ("let's not decide today") is an \
-    open question, not a decision. Action items: only tasks someone committed to or was asked to do, with an owner only when \
-    the transcript names one; never add generic tasks, and drop tasks the transcript says are already done. \
+    Decisions: only what the group explicitly agreed to, written as the outcome ("Beta ships Friday if regression is clean \
+    by Thursday noon"). An idea someone liked but postponed ("let's not decide today") is an open question, not a \
+    decision. Action items: only tasks someone committed to or was asked to do, as a short imperative phrase ("Pull churn \
+    numbers by tier") with any deadline; put the person in the owner field, never in the task text. Never add generic \
+    tasks, and drop tasks the transcript says are already done. \
     Open questions: things raised but not resolved. Every list may be empty; only include real items. Stay compact.
     """
 

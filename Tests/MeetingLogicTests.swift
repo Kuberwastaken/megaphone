@@ -23,6 +23,33 @@ enum MeetingLogicTests {
         testRetrievalContextBlock()
         testPreviousInSeries()
         testLibraryIndexFiles()
+        testUserNoteAttribution()
+        testActionItemNormalization()
+        testNonDecisionsAndBullets()
+    }
+
+    private static func testNonDecisionsAndBullets() {
+        expectEqual(MeetingNotesCleanup.decisions(["Beta ships Friday if regression is clean", "Let's not decide today.", "Decided not to decide on pricing", "Revisit this later", "Use Postgres"]),
+                    ["Beta ships Friday if regression is clean", "Use Postgres"])
+        expectEqual(MeetingNotesCleanup.cleanedBullet("Pull churn numbers by tier (owner: Dana)."), "Pull churn numbers by tier.")
+    }
+
+    private static func testActionItemNormalization() {
+        func normalize(_ task: String, _ owner: String?) -> MeetingActionItem {
+            MeetingNotesCleanup.normalizedActionItem(MeetingActionItem(task: task, owner: owner))
+        }
+        expectEqual(normalize("Fix QA bugs (owner: Priya)", nil), MeetingActionItem(task: "Fix QA bugs", owner: "Priya"))
+        expectEqual(normalize("Dana, can you pull churn numbers by tier next week?", "Dana"), MeetingActionItem(task: "Pull churn numbers by tier next week", owner: "Dana"))
+        expectEqual(normalize("Marcus: run the regression pass.", "Marcus"), MeetingActionItem(task: "Run the regression pass", owner: "Marcus"))
+        expectEqual(normalize("Review the blog post by Wednesday", "You"), MeetingActionItem(task: "Review the blog post by Wednesday", owner: "You"))
+    }
+
+    private static func testUserNoteAttribution() {
+        let mine = "beta friday?\npricing - starter tier concerns\nok"
+        expect(MeetingNotesCleanup.isFromUserNotes("The beta ships Friday if regression is clean", userNotes: mine), "Lines built on the user's notes are theirs")
+        expect(MeetingNotesCleanup.isFromUserNotes("Concerns that a starter tier cannibalizes Pro", userNotes: mine), "Overlap with a note line counts")
+        expect(!MeetingNotesCleanup.isFromUserNotes("Marketing blog post is ready for review", userNotes: mine), "Unrelated AI lines are not the user's")
+        expect(!MeetingNotesCleanup.isFromUserNotes("Okay, moving on", userNotes: mine), "One-word notes like 'ok' never claim a line")
     }
 
     private static func testLibraryIndexFiles() {

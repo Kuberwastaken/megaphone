@@ -311,11 +311,59 @@ enum MeetingNotesCleanup {
         return kept.map(\.text)
     }
 
+    /// Repairs common model slips in an action item: an owner written into
+    /// the task ("Fix bugs (owner: Priya)", "Priya: fix bugs"), and a task
+    /// phrased as the question that assigned it ("Dana, can you pull …?").
+    static func normalizedActionItem(_ item: MeetingActionItem) -> MeetingActionItem {
+        var task = item.task.trimmingCharacters(in: .whitespacesAndNewlines)
+        var owner = item.owner?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let range = task.range(of: #"\s*\((?:owner|assigned to|assignee)\s*:\s*([^)]+)\)\s*$"#, options: [.regularExpression, .caseInsensitive]) {
+            let inner = String(task[range]).replacingOccurrences(of: #"^\s*\((?:owner|assigned to|assignee)\s*:\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .trimmingCharacters(in: CharacterSet(charactersIn: ") "))
+            if owner?.isEmpty ?? true { owner = inner }
+            task.removeSubrange(range)
+        }
+        if let owner, !owner.isEmpty {
+            for prefix in ["\(owner): ", "\(owner), can you ", "\(owner), could you ", "\(owner) will ", "\(owner) to "] {
+                if task.lowercased().hasPrefix(prefix.lowercased()) {
+                    task = String(task.dropFirst(prefix.count))
+                    break
+                }
+            }
+        }
+        if task.hasSuffix("?") { task.removeLast() }
+        task = task.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        if let first = task.first, first.isLowercase { task = first.uppercased() + task.dropFirst() }
+        return MeetingActionItem(task: task, owner: owner?.isEmpty == true ? nil : owner)
+    }
+
+    /// "Let's not decide today" and friends aren't decisions; the model keeps
+    /// filing them as one.
+    static func isNonDecision(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        let patterns = [
+            #"\b(not|n't|no)\b.{0,20}\b(decide|decided|decision)\b"#,
+            #"\bdecide (later|next time|another time|async)\b"#,
+            #"\b(table|tabled|park|parked|revisit)\b.{0,20}\b(it|this|that|later)\b"#,
+            #"^(let's|lets) (not|wait|see)\b"#,
+        ]
+        return patterns.contains { lower.range(of: $0, options: .regularExpression) != nil }
+    }
+
+    static func decisions(_ items: [String]) -> [String] {
+        dedupedStrings(items).filter { !isNonDecision($0) }
+    }
+
+    /// Strips "(owner: X)" that the model sometimes leaves in note bullets.
+    static func cleanedBullet(_ text: String) -> String {
+        text.replacingOccurrences(of: #"\s*\((?:owner|assigned to|assignee)\s*:[^)]*\)"#, with: "", options: [.regularExpression, .caseInsensitive])
+    }
+
     /// Merges action items whose tasks overlap, keeping the one that names an
     /// owner (or the first).
     static func dedupedActionItems(_ items: [MeetingActionItem]) -> [MeetingActionItem] {
         var kept: [(item: MeetingActionItem, words: Set<String>)] = []
-        for item in items {
+        for item in items.map(normalizedActionItem) {
             let task = item.task.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !task.isEmpty else { continue }
             let owner = item.owner?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -333,6 +381,21 @@ enum MeetingNotesCleanup {
             kept.append((MeetingActionItem(task: task, owner: owner), words))
         }
         return kept.map(\.item)
+    }
+
+    /// Whether a note line carries something the user wrote themselves, so
+    /// it can be shown in full strength while AI additions are quieter
+    /// (Granola's black-versus-gray). Matches on word overlap with any of the
+    /// user's own lines that has at least two meaningful words.
+    static func isFromUserNotes(_ line: String, userNotes: String) -> Bool {
+        let lineWords = significantWords(line)
+        guard !lineWords.isEmpty else { return false }
+        return userNotes
+            .split(whereSeparator: \.isNewline)
+            .map { significantWords(String($0)) }
+            .contains { noteWords in
+                noteWords.count >= 2 && Double(noteWords.intersection(lineWords).count) / Double(noteWords.count) >= 0.5
+            }
     }
 
     /// Headings that only restate the separate decision/action lists.
