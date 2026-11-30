@@ -740,3 +740,120 @@ enum MeetingLibraryIndex {
         text.replacingOccurrences(of: "|", with: "/").replacingOccurrences(of: "\n", with: " ")
     }
 }
+
+/// Turns per-poll "is this app in a call?" samples into call start and end
+/// events: a call starts after `startAfter` consecutive positive polls (so a
+/// mic preview or a notification blip doesn't count) and ends after
+/// `endAfter` consecutive negative ones (call apps briefly let go of the mic
+/// when the user switches devices).
+struct CallDebouncer {
+    let startAfter: Int
+    let endAfter: Int
+
+    private struct Track {
+        var positives = 0
+        var negatives = 0
+        var active = false
+    }
+
+    private var tracks: [String: Track] = [:]
+
+    init(startAfter: Int, endAfter: Int) {
+        self.startAfter = startAfter
+        self.endAfter = endAfter
+    }
+
+    /// Apps currently considered in a call.
+    var active: Set<String> { Set(tracks.filter { $0.value.active }.keys) }
+
+    mutating func update(detected: Set<String>) -> (started: [String], ended: [String]) {
+        var started: [String] = []
+        var ended: [String] = []
+        for id in Set(tracks.keys).union(detected).sorted() {
+            var track = tracks[id] ?? Track()
+            if detected.contains(id) {
+                track.positives += 1
+                track.negatives = 0
+                if !track.active, track.positives >= startAfter {
+                    track.active = true
+                    started.append(id)
+                }
+            } else {
+                track.negatives += 1
+                track.positives = 0
+                if track.active, track.negatives >= endAfter {
+                    track.active = false
+                    ended.append(id)
+                }
+            }
+            tracks[id] = (track.active || track.positives > 0) ? track : nil
+        }
+        return (started, ended)
+    }
+}
+
+/// What to do when a call is detected.
+enum MeetingAutoStartDecision: Equatable {
+    case record
+    case ask
+    case ignore
+
+    /// Native call apps record on their own when automatic notes are on. A
+    /// browser on its own isn't proof of a meeting (it could be a voice
+    /// message or dictation), so it records only when the calendar has a
+    /// meeting with a join link right now, and asks otherwise.
+    static func decide(
+        notesEnabled: Bool,
+        idle: Bool,
+        appExcluded: Bool,
+        autoStart: Bool,
+        isBrowser: Bool,
+        calendarHasMeetingLink: Bool
+    ) -> MeetingAutoStartDecision {
+        guard notesEnabled, idle, !appExcluded else { return .ignore }
+        if autoStart, !isBrowser || calendarHasMeetingLink { return .record }
+        return .ask
+    }
+}
+
+/// Fixing a misheard word in a saved meeting.
+enum MeetingCorrection {
+    /// Replaces `heard` with `correct` (whole words, any case) everywhere the
+    /// meeting shows text: transcript, notes, digest, action-item owners, and
+    /// the title.
+    static func apply(heard: String, correct: String, to record: MeetingRecord) -> MeetingRecord {
+        let heard = heard.trimmingCharacters(in: .whitespacesAndNewlines)
+        let correct = correct.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !heard.isEmpty, !correct.isEmpty, heard.lowercased() != correct.lowercased() else { return record }
+        let mappings = [TranscriptTidier.CorrectionMapping(spoken: heard, replacement: correct)]
+        func fix(_ text: String) -> String { TranscriptTidier.apply(corrections: mappings, to: text) }
+        func fix(_ item: MeetingActionItem) -> MeetingActionItem {
+            MeetingActionItem(task: fix(item.task), owner: item.owner.map(fix))
+        }
+
+        var record = record
+        record.title = fix(record.title)
+        record.attendees = record.attendees.map(fix)
+        record.segments = record.segments.map { segment in
+            var segment = segment
+            segment.text = fix(segment.text)
+            return segment
+        }
+        record.rollingState.topics = record.rollingState.topics.map {
+            MeetingTopic(title: fix($0.title), points: $0.points.map(fix), startSeconds: $0.startSeconds)
+        }
+        record.rollingState.decisions = record.rollingState.decisions.map(fix)
+        record.rollingState.actionItems = record.rollingState.actionItems.map(fix)
+        record.rollingState.openQuestions = record.rollingState.openQuestions.map(fix)
+        if var notes = record.notes {
+            notes.title = fix(notes.title)
+            notes.summary = fix(notes.summary)
+            notes.sections = notes.sections.map { MeetingNotesSection(heading: fix($0.heading), bullets: $0.bullets.map(fix)) }
+            notes.decisions = notes.decisions.map(fix)
+            notes.actionItems = notes.actionItems.map(fix)
+            notes.followUps = notes.followUps.map(fix)
+            record.notes = notes
+        }
+        return record
+    }
+}

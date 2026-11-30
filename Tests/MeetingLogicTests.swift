@@ -26,6 +26,58 @@ enum MeetingLogicTests {
         testUserNoteAttribution()
         testActionItemNormalization()
         testNonDecisionsAndBullets()
+        testCallDebouncer()
+        testAutoStartDecision()
+        testMeetingCorrection()
+    }
+
+    private static func testCallDebouncer() {
+        var debouncer = CallDebouncer(startAfter: 3, endAfter: 2)
+        expectEqual(debouncer.update(detected: ["zoom"]).started, [])
+        expectEqual(debouncer.update(detected: []).started, [], file: #fileID, line: #line)
+        // A blip that stops before the threshold never starts a call.
+        for _ in 0..<2 { _ = debouncer.update(detected: ["zoom"]) }
+        expectEqual(debouncer.update(detected: ["zoom"]).started, ["zoom"])
+        expectEqual(debouncer.active, ["zoom"])
+        // A one-poll gap (switching mics) doesn't end it; two do.
+        expectEqual(debouncer.update(detected: []).ended, [])
+        expectEqual(debouncer.update(detected: ["zoom"]).ended, [])
+        expectEqual(debouncer.update(detected: []).ended, [])
+        expectEqual(debouncer.update(detected: []).ended, ["zoom"])
+        expectEqual(debouncer.active, [])
+        // Two apps are tracked independently.
+        var both = CallDebouncer(startAfter: 1, endAfter: 1)
+        expectEqual(both.update(detected: ["zoom", "teams"]).started, ["teams", "zoom"])
+        expectEqual(both.update(detected: ["zoom"]).ended, ["teams"])
+    }
+
+    private static func testAutoStartDecision() {
+        func decide(enabled: Bool = true, idle: Bool = true, excluded: Bool = false, auto: Bool = true, browser: Bool = false, link: Bool = false) -> MeetingAutoStartDecision {
+            MeetingAutoStartDecision.decide(notesEnabled: enabled, idle: idle, appExcluded: excluded, autoStart: auto, isBrowser: browser, calendarHasMeetingLink: link)
+        }
+        expectEqual(decide(), .record)
+        expectEqual(decide(browser: true), .ask)
+        expectEqual(decide(browser: true, link: true), .record)
+        expectEqual(decide(auto: false), .ask)
+        expectEqual(decide(enabled: false), .ignore)
+        expectEqual(decide(idle: false), .ignore)
+        expectEqual(decide(excluded: true), .ignore)
+    }
+
+    private static func testMeetingCorrection() {
+        var record = MeetingRecord(title: "Sync with Pre", startedAt: Date())
+        record.segments = [seg(.them, 1, 3, "Pre fixed both bugs. Present the demo."), seg(.me, 4, 5, "Thanks pre.")]
+        record.notes = MeetingNotes(title: "Sync with Pre", summary: "Pre fixed the bugs.", sections: [MeetingNotesSection(heading: "QA", bullets: ["Pre fixed both"])],
+                                    decisions: [], actionItems: [MeetingActionItem(task: "Ship the fix", owner: "Pre")], followUps: [])
+        record.rollingState.actionItems = [MeetingActionItem(task: "Ask Pre", owner: nil)]
+        let fixed = MeetingCorrection.apply(heard: "Pre", correct: "Priya", to: record)
+        expectEqual(fixed.title, "Sync with Priya")
+        expectEqual(fixed.segments.map(\.text), ["Priya fixed both bugs. Present the demo.", "Thanks Priya."])
+        expectEqual(fixed.notes?.summary, "Priya fixed the bugs.")
+        expectEqual(fixed.notes?.sections.first?.bullets, ["Priya fixed both"])
+        expectEqual(fixed.notes?.actionItems.first?.owner, "Priya")
+        expectEqual(fixed.rollingState.actionItems.first?.task, "Ask Priya")
+        expectEqual(MeetingCorrection.apply(heard: " ", correct: "Priya", to: record), record)
     }
 
     private static func testNonDecisionsAndBullets() {

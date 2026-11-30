@@ -54,8 +54,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             let recorder = MeetingRecorder.shared
             recorder.speechConfiguration = { [weak appState] in
-                guard let appState else { return ("auto", "", nil) }
-                return (appState.transcriptionLanguage, appState.speechRecognitionVocabulary, appState.selectedMicrophoneID)
+                guard let appState else { return ("auto", "", "", nil) }
+                return (appState.transcriptionLanguage, appState.speechRecognitionVocabulary,
+                        appState.wordCorrections, appState.selectedMicrophoneID)
+            }
+            recorder.learnCorrection = { [weak appState] heard, correct in
+                guard let appState else { return }
+                // Exact correction: fixes the same mishearing everywhere.
+                let known = TranscriptTidier.CorrectionMapping.parse(appState.wordCorrections)
+                if !known.contains(where: { $0.spoken.caseInsensitiveCompare(heard) == .orderedSame }) {
+                    let line = "\(heard) -> \(correct)"
+                    let existing = appState.wordCorrections.trimmingCharacters(in: .whitespacesAndNewlines)
+                    appState.wordCorrections = existing.isEmpty ? line : existing + "\n" + line
+                }
+                // Vocabulary term: biases recognition toward the right word,
+                // which also helps with similar-sounding mishearings.
+                _ = try? DictionaryStore.shared.addManual(correct)
             }
             MeetingPanelController.shared.activate()
             recorder.activate()

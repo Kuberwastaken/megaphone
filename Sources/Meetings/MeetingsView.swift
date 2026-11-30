@@ -594,6 +594,7 @@ private struct MeetingDetailView: View {
     @State private var title = ""
     @State private var confirmingDelete = false
     @State private var banner: String?
+    @State private var wordFix: WordFix?
     @FocusState private var askFocused: Bool
 
     private var tabs: [Tab] {
@@ -636,6 +637,14 @@ private struct MeetingDetailView: View {
         .safeAreaInset(edge: .bottom) { askBar }
         .onAppear { title = meeting.title }
         .onChange(of: meeting.title) { _, newValue in title = newValue }
+        .sheet(item: $wordFix) { fix in
+            CorrectWordSheet(heard: fix.heard) { heard, correct, remember in
+                recorder.correct(heard, to: correct, in: meeting, remember: remember)
+                banner = remember
+                    ? "Fixed \u{201C}\(heard)\u{201D} → \u{201C}\(correct)\u{201D} and saved it to your Dictionary"
+                    : "Fixed \u{201C}\(heard)\u{201D} → \u{201C}\(correct)\u{201D}"
+            }
+        }
         .confirmationDialog("Delete \u{201C}\(meeting.title)\u{201D}?", isPresented: $confirmingDelete) {
             Button("Delete", role: .destructive) {
                 store.delete(meeting)
@@ -678,6 +687,7 @@ private struct MeetingDetailView: View {
                 NSPasteboard.general.setString(MeetingMarkdown.render(meeting), forType: .string)
                 banner = "Copied"
             }
+            Button("Fix a Word…") { wordFix = WordFix(heard: "") }
             Button("Draft Follow-up Email") { draftEmail() }
                 .disabled(meeting.notes == nil)
             Button("Add Action Items to Reminders") { addReminders() }
@@ -876,7 +886,15 @@ private struct MeetingDetailView: View {
     // Transcript
 
     private var transcriptBody: some View {
-        TranscriptLines(segments: meeting.segments, isLive: isLive).equatable()
+        VStack(alignment: .leading, spacing: 12) {
+            if !meeting.segments.isEmpty {
+                Label("Something misheard? Select it, then right-click → Correct.", systemImage: "character.cursor.ibeam")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            TranscriptLines(segments: meeting.segments, isLive: isLive) { wordFix = WordFix(heard: $0) }
+                .equatable()
+        }
     }
 
     // Footer, related
@@ -1214,9 +1232,12 @@ private struct MeetingSettingsView: View {
 private struct TranscriptLines: View, Equatable {
     let segments: [MeetingSegment]
     let isLive: Bool
+    let onCorrect: (String) -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.isLive == rhs.isLive && lhs.segments.count == rhs.segments.count && lhs.segments.last?.id == rhs.segments.last?.id
+        lhs.isLive == rhs.isLive && lhs.segments.count == rhs.segments.count
+            && lhs.segments.last?.id == rhs.segments.last?.id && lhs.segments.last?.text == rhs.segments.last?.text
+            && lhs.segments.map(\.text) == rhs.segments.map(\.text)
     }
 
     var body: some View {
@@ -1224,23 +1245,153 @@ private struct TranscriptLines: View, Equatable {
         if lines.isEmpty {
             Text(isLive ? "Listening…" : "No speech was captured.").foregroundStyle(.secondary)
         } else {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                ForEach(lines) { line in
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text(MeetingTranscript.timestamp(line.start))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                            .frame(width: 48, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(line.speaker.label).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                            Text(line.text).font(.system(size: 14))
-                        }
-                    }
-                }
+            VStack(alignment: .leading, spacing: 10) {
+                SelectableTranscript(lines: lines, onCorrect: onCorrect)
                 if isLive {
                     Text("Listening…").font(.callout).foregroundStyle(.tertiary)
                 }
             }
         }
+    }
+}
+
+/// The transcript as selectable text, so a misheard word can be selected
+/// and corrected from the context menu.
+private struct SelectableTranscript: NSViewRepresentable {
+    let lines: [MeetingSegment]
+    let onCorrect: (String) -> Void
+
+    func makeNSView(context: Context) -> NSTextView {
+        // TextKit 1, so the height can be measured for SwiftUI layout.
+        let view = NSTextView(usingTextLayoutManager: false)
+        view.isEditable = false
+        view.isSelectable = true
+        view.drawsBackground = false
+        view.textContainerInset = .zero
+        view.textContainer?.lineFragmentPadding = 0
+        view.textContainer?.widthTracksTextView = true
+        view.delegate = context.coordinator
+        return view
+    }
+
+    func updateNSView(_ view: NSTextView, context: Context) {
+        context.coordinator.onCorrect = onCorrect
+        let text = Self.attributed(lines)
+        if view.textStorage?.isEqual(to: text) == false {
+            view.textStorage?.setAttributedString(text)
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextView, context: Context) -> CGSize? {
+        guard let container = nsView.textContainer, let layout = nsView.layoutManager else { return nil }
+        let width = proposal.width ?? 520
+        container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        layout.ensureLayout(for: container)
+        return CGSize(width: width, height: ceil(layout.usedRect(for: container).height))
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var onCorrect: ((String) -> Void)?
+
+        func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
+            let selected = (view.string as NSString).substring(with: view.selectedRange())
+                .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            guard !selected.isEmpty, selected.count <= 60, !selected.contains("\n") else { return menu }
+            let item = NSMenuItem(title: "Correct \u{201C}\(selected)\u{201D}…", action: #selector(correct(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = selected
+            menu.insertItem(item, at: 0)
+            menu.insertItem(.separator(), at: 1)
+            return menu
+        }
+
+        @objc private func correct(_ sender: NSMenuItem) {
+            if let text = sender.representedObject as? String { onCorrect?(text) }
+        }
+    }
+
+    private static func attributed(_ lines: [MeetingSegment]) -> NSAttributedString {
+        let result = NSMutableAttributedString()
+        let header: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+            .foregroundColor: NSColor.secondaryLabelColor,
+        ]
+        let stamp: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular),
+            .foregroundColor: NSColor.tertiaryLabelColor,
+        ]
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.paragraphSpacing = 12
+        paragraph.lineSpacing = 2
+        let body: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 14),
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: paragraph,
+        ]
+        for (index, line) in lines.enumerated() {
+            if index > 0 { result.append(NSAttributedString(string: "\n")) }
+            result.append(NSAttributedString(string: MeetingTranscript.timestamp(line.start) + "  ", attributes: stamp))
+            result.append(NSAttributedString(string: line.speaker.label + "\n", attributes: header))
+            result.append(NSAttributedString(string: line.text, attributes: body))
+        }
+        return result
+    }
+}
+
+/// A word to fix, for the correction sheet.
+private struct WordFix: Identifiable {
+    let id = UUID()
+    let heard: String
+}
+
+private struct CorrectWordSheet: View {
+    let heard: String
+    let onApply: (_ heard: String, _ correct: String, _ remember: Bool) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var wrong = ""
+    @State private var right = ""
+    @State private var remember = true
+    @FocusState private var focusRight: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Fix a word").font(.title3.weight(.semibold))
+            Form {
+                TextField("Heard", text: $wrong)
+                TextField("Should be", text: $right)
+                    .focused($focusRight)
+                    .onSubmit(apply)
+            }
+            Toggle("Remember for next time", isOn: $remember)
+            Text("Fixes this meeting's transcript and notes. Remembering adds it to your Dictionary, so dictation and future meetings get it right — including similar-sounding mishearings.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Fix", action: apply)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(wrong.trimmingCharacters(in: .whitespaces).isEmpty || right.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(22)
+        .frame(width: 380)
+        .onAppear {
+            wrong = heard
+            right = heard
+            focusRight = true
+        }
+    }
+
+    private func apply() {
+        let wrong = wrong.trimmingCharacters(in: .whitespacesAndNewlines)
+        let right = right.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !wrong.isEmpty, !right.isEmpty, wrong != right else { return }
+        onApply(wrong, right, remember)
+        dismiss()
     }
 }

@@ -152,17 +152,12 @@ final class MeetingActivityMonitor {
     var onCallStarted: ((MeetingApp) -> Void)?
     var onCallEnded: ((MeetingApp) -> Void)?
 
-    private struct Track {
-        var positives = 0
-        var negatives = 0
-        var active = false
-        var app: MeetingApp?
-    }
-
     private let config: Configuration
     private let queue = DispatchQueue(label: "com.kuberwastaken.megaphone.meeting-activity", qos: .utility)
     private var timer: DispatchSourceTimer?
-    private var tracks: [String: Track] = [:]
+    private var debouncer: CallDebouncer
+    /// The catalog entry last seen for each app id, to report it on end.
+    private var latestApp: [String: MeetingApp] = [:]
     /// Apps the user said "not now" to; no new prompt until this time.
     private var snoozedUntil: [String: Date] = [:]
 
@@ -176,6 +171,8 @@ final class MeetingActivityMonitor {
 
     init(configuration: Configuration = Configuration()) {
         self.config = configuration
+        self.debouncer = CallDebouncer(startAfter: configuration.startAfterPositivePolls,
+                                       endAfter: configuration.endAfterNegativePolls)
         var exact: [String: MeetingApp] = [:]
         var prefixes: [(prefix: String, app: MeetingApp)] = []
         var names: [String: MeetingApp] = [:]
@@ -213,7 +210,8 @@ final class MeetingActivityMonitor {
             guard let self else { return }
             self.timer?.cancel()
             self.timer = nil
-            self.tracks.removeAll()
+            self.debouncer = CallDebouncer(startAfter: self.config.startAfterPositivePolls,
+                                           endAfter: self.config.endAfterNegativePolls)
         }
     }
 
@@ -226,33 +224,15 @@ final class MeetingActivityMonitor {
 
     private func poll() {
         let detected = detectNow()
-        var started: [MeetingApp] = []
-        var ended: [MeetingApp] = []
-
-        for id in Set(tracks.keys).union(detected.keys) {
-            var track = tracks[id] ?? Track()
-            if let evidence = detected[id] {
-                track.positives += 1
-                track.negatives = 0
-                track.app = evidence.app
-                if !track.active, track.positives >= config.startAfterPositivePolls {
-                    track.active = true
-                    if (snoozedUntil[id] ?? .distantPast) < Date() {
-                        started.append(evidence.app)
-                        meetingActivityLog.info("Call started in \(evidence.app.displayName, privacy: .public)")
-                    }
-                }
-            } else {
-                track.negatives += 1
-                track.positives = 0
-                if track.active, track.negatives >= config.endAfterNegativePolls {
-                    track.active = false
-                    if let app = track.app { ended.append(app) }
-                }
-            }
-            tracks[id] = (track.active || track.positives > 0) ? track : nil
+        for evidence in detected.values { latestApp[evidence.app.id] = evidence.app }
+        let (startedIDs, endedIDs) = debouncer.update(detected: Set(detected.keys))
+        let started = startedIDs
+            .filter { (snoozedUntil[$0] ?? .distantPast) < Date() }
+            .compactMap { latestApp[$0] }
+        let ended = endedIDs.compactMap { latestApp[$0] }
+        for app in started {
+            meetingActivityLog.info("Call started in \(app.displayName, privacy: .public)")
         }
-
         guard !started.isEmpty || !ended.isEmpty else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }

@@ -157,11 +157,21 @@ final class MeetingRecorder: ObservableObject {
         set { UserDefaults.standard.set(newValue?.rawValue, forKey: Self.defaultTemplateKey); objectWillChange.send() }
     }
 
-    /// Supplies the current transcription language, Dictionary terms, and
-    /// selected microphone. AppDelegate wires this at launch.
-    var speechConfiguration: () -> (language: String, vocabulary: String, microphoneUID: String?) = {
-        ("auto", "", nil)
+    /// Supplies the current transcription language, Dictionary terms, exact
+    /// corrections ("heard -> wanted" lines), and selected microphone.
+    /// AppDelegate wires this at launch.
+    var speechConfiguration: () -> (language: String, vocabulary: String, corrections: String, microphoneUID: String?) = {
+        ("auto", "", "", nil)
     }
+
+    /// Saves a word fix to the Dictionary (an exact correction plus a
+    /// vocabulary term), so dictation and future meetings get it right.
+    /// AppDelegate wires this at launch.
+    var learnCorrection: ((_ heard: String, _ correct: String) -> Void)?
+
+    /// Exact corrections applied to every transcript line of the current
+    /// meeting as it arrives.
+    private var corrections: [TranscriptTidier.CorrectionMapping] = []
 
     // MARK: Internals
 
@@ -217,13 +227,18 @@ final class MeetingRecorder: ObservableObject {
     // MARK: Detection
 
     private func callStarted(_ app: MeetingApp) {
-        guard isEnabled, phase == .idle, !disabledAppIDs.contains(app.id) else { return }
-        let event = useCalendar ? MeetingCalendar.currentEvent() : nil
-        let browserWithMeeting = app.isBrowser && (event?.hasMeetingLink ?? false)
-        if autoStart, !app.isBrowser || browserWithMeeting {
-            start(app: app, automatic: true)
-        } else {
-            prompt = app
+        let event = useCalendar && app.isBrowser ? MeetingCalendar.currentEvent() : nil
+        switch MeetingAutoStartDecision.decide(
+            notesEnabled: isEnabled,
+            idle: phase == .idle,
+            appExcluded: disabledAppIDs.contains(app.id),
+            autoStart: autoStart,
+            isBrowser: app.isBrowser,
+            calendarHasMeetingLink: event?.hasMeetingLink ?? false
+        ) {
+        case .record: start(app: app, automatic: true)
+        case .ask: prompt = app
+        case .ignore: break
         }
     }
 
@@ -270,6 +285,7 @@ final class MeetingRecorder: ObservableObject {
 
         lastError = nil
         let config = speechConfiguration()
+        corrections = TranscriptTidier.CorrectionMapping.parse(config.corrections)
         // Attendees' names bias recognition toward them ("Priya", not "Pre").
         let names = record.attendees.flatMap { $0.split(separator: " ").map(String.init) }.filter { !$0.contains("@") }
         let vocabulary = ([config.vocabulary] + names).filter { !$0.isEmpty }.joined(separator: "\n")
@@ -365,6 +381,19 @@ final class MeetingRecorder: ObservableObject {
         }
     }
 
+    /// Fixes a misheard word in a meeting (live or saved) and, when
+    /// `remember` is set, teaches the Dictionary so it's right next time.
+    func correct(_ heard: String, to correct: String, in meeting: MeetingRecord, remember: Bool) {
+        if let live = current, live.id == meeting.id {
+            current = MeetingCorrection.apply(heard: heard, correct: correct, to: live)
+            corrections.append(TranscriptTidier.CorrectionMapping(spoken: heard, replacement: correct))
+            if let current { store.save(current) }
+        } else {
+            store.save(MeetingCorrection.apply(heard: heard, correct: correct, to: meeting))
+        }
+        if remember { learnCorrection?(heard, correct) }
+    }
+
     /// The user typed a title: it is theirs and never replaced by the AI.
     func rename(to title: String) {
         guard current != nil else { return }
@@ -376,6 +405,10 @@ final class MeetingRecorder: ObservableObject {
 
     private func ingest(_ segment: MeetingSegment) {
         guard current != nil else { return }
+        var segment = segment
+        if !corrections.isEmpty {
+            segment.text = TranscriptTidier.apply(corrections: corrections, to: segment.text)
+        }
         current?.segments.append(segment)
         // While finishing, the final flush owns the rolling notes.
         if phase == .recording { scheduleFold() }
