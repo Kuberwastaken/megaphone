@@ -171,6 +171,8 @@ struct SettingsView: View {
                 switch appState.selectedSettingsTab {
                 case .general, .none:
                     GeneralSettingsView()
+                case .meetings:
+                    MeetingsView()
                 case .dictionary:
                     DictionarySettingsView()
                 case .smartCleanup:

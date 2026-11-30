@@ -21,6 +21,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             name: .showSettings,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleShowMeetings),
+            name: .showMeetings,
+            object: nil
+        )
 
         if !appState.hasCompletedSetup {
             showSetupWindow()
@@ -35,8 +41,30 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 appState.showAccessibilityAlert()
             }
             showAppleIntelligenceReadinessIfNeeded()
+            startMeetingNotes()
         }
 
+    }
+
+    /// Meeting notes run in the background from launch: call detection, the
+    /// floating notepad, and recovery of meetings interrupted by a quit.
+    private func startMeetingNotes() {
+        let appState = self.appState
+        // Launch and setup completion are delivered on the main thread.
+        MainActor.assumeIsolated {
+            let recorder = MeetingRecorder.shared
+            recorder.speechConfiguration = { [weak appState] in
+                guard let appState else { return ("auto", "", nil) }
+                return (appState.transcriptionLanguage, appState.speechRecognitionVocabulary, appState.selectedMicrophoneID)
+            }
+            MeetingPanelController.shared.activate()
+            recorder.activate()
+        }
+    }
+
+    @objc private func handleShowMeetings() {
+        appState.selectedSettingsTab = .meetings
+        showSettingsWindow()
     }
 
     private func showAppleIntelligenceReadinessIfNeeded() {
@@ -203,6 +231,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func completeSetup() {
         appState.hasCompletedSetup = true
+        startMeetingNotes()
         setupWindow?.close()
         setupWindow = nil
         NSApp.setActivationPolicy(.accessory)

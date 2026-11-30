@@ -16,6 +16,7 @@ struct MenuBarView: View {
             header
             permissionAlerts
             dictationTile
+            MeetingTile()
             problems
             lastDictationTile
             controlTiles
@@ -332,6 +333,74 @@ struct MenuBarView: View {
         .foregroundStyle(.secondary)
         .padding(.horizontal, 6)
         .padding(.top, 2)
+    }
+}
+
+/// Meeting notes at a glance: listening for calls, or the live meeting with
+/// its timer. Opens the notepad during a call, the Meetings page otherwise.
+private struct MeetingTile: View {
+    @ObservedObject private var recorder = MeetingRecorder.shared
+
+    var body: some View {
+        Button {
+            if recorder.phase == .recording {
+                MeetingPanelController.shared.showNotepad()
+            } else {
+                MeetingsNavigator.open(MeetingStore.shared.meetings.first)
+            }
+        } label: {
+            HStack(spacing: 12) {
+                TileIcon(
+                    symbol: recorder.phase == .idle ? "person.2.wave.2" : "waveform",
+                    isActive: recorder.phase == .recording,
+                    activeColor: .red,
+                    size: 38
+                )
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.body.weight(.semibold))
+                    subtitle
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if recorder.phase == .idle {
+                    Button("Start") { recorder.start(app: nil, automatic: false) }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                }
+            }
+            .padding(10)
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .liquidGlass(cornerRadius: 16)
+    }
+
+    private var title: String {
+        switch recorder.phase {
+        case .idle: return "Meeting Notes"
+        case .recording: return recorder.current?.title ?? "Taking notes"
+        case .finishing: return "Writing notes…"
+        }
+    }
+
+    @ViewBuilder
+    private var subtitle: some View {
+        switch recorder.phase {
+        case .idle:
+            Text(recorder.autoDetect ? "Listening for calls" : "Call detection is off")
+        case .recording:
+            if let started = recorder.current?.startedAt {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text("Recording · \(recorder.current?.sourceApp ?? "Meeting") · \(MeetingTranscript.timestamp(context.date.timeIntervalSince(started)))")
+                        .monospacedDigit()
+                }
+            }
+        case .finishing:
+            Text("Almost done")
+        }
     }
 }
 
