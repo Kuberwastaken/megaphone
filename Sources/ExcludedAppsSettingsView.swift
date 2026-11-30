@@ -13,7 +13,7 @@ struct ExcludedAppsSettingsSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("While one of these apps is in front, Megaphone's dictation shortcuts do nothing and the keys pass straight through — useful for games and apps that need Fn, Right Option, or your custom shortcut for themselves. Dictation already in progress still finishes.")
+            Text("While one of these apps is in front, Megaphone's dictation shortcuts do nothing and the keys pass straight through — useful for games and apps that need Fn, Right Option, or your custom shortcut for themselves. A dictation you started in another app can still be stopped or cancelled.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 

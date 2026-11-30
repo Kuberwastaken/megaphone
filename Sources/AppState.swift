@@ -1706,6 +1706,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// NSWorkspace at all.
     private func frontmostAppIgnoresShortcuts() -> Bool {
         guard !excludedApps.isEmpty else { return false }
+        // A session that started in another app stays fully controllable after
+        // focus moves into an excluded one: the toggle shortcut still stops it
+        // and the cancel key still cancels it. Exclusion only prevents starts.
+        guard !isRecording, !isTranscribing, shortcutSessionController.activeMode == nil else {
+            return false
+        }
         return isAppExcluded(bundleIdentifier: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
     }
 
