@@ -10,6 +10,21 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 - `MINOR` changes add user-visible features and improvements.
 - `PATCH` changes fix bugs, polish existing behavior, or make small internal improvements.
 
+## [1.2.0] - 2026-11-30
+
+### Added
+
+- Excluded Apps: pick apps where Megaphone's dictation shortcuts stay out of the way. While one of them is in front, nothing starts and Fn, Right Option, or your custom shortcut pass straight through to the app — handy for apps with their own dictation, and for games. A dictation you started elsewhere can still be stopped or cancelled. Manage the list in Settings → General. (Thanks to @feifanzhou.)
+- Pause Punctuation in Settings: keep the commas, ellipses, and sentence breaks the speech model adds whenever you pause (*As recognised*, the default), drop just the ellipses, or go *Minimal* and remove pause commas and false sentence breaks while keeping lists, numbers, questions, and real sentences intact. (Thanks to @thatjonwilliams.)
+
+### Fixed
+
+- Exact Corrections now apply in every cleanup mode. Smart cleanup only treated them as a hint and Exact mode skipped them; they are now enforced on the final text, and never applied twice (`next -> Next.js` stays `Next.js`). (Thanks to @thatjonwilliams.)
+- Exact Corrections accept a plain `>` as well as `->`, `=>`, and `→`, and ignore quotes copied from the example, so `versel > Vercel` just works.
+- Turning on “Show menu bar icon” now shows the icon right away instead of only after toggling the setting a second time.
+- Smart cleanup no longer passes off a result that silently dropped part of what you said as a success; Megaphone falls back to the deterministic cleanup instead. (Thanks to @KadenThomp36.)
+- Text from the on-device model that arrives wrapped in JSON or tags is unwrapped before it is pasted.
+
 ## [1.1.8] - 2026-07-23
 
 ### Added

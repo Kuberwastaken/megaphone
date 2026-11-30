@@ -2,33 +2,33 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key>
-    <string>Megaphone</string>
-    <key>CFBundleDisplayName</key>
-    <string>Megaphone</string>
-    <key>CFBundleIdentifier</key>
-    <string>com.kuberwastaken.megaphone</string>
-    <key>CFBundleVersion</key>
-	<string>1.1.8</string>
-    <key>CFBundleShortVersionString</key>
-	<string>1.1.8</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>CFBundleExecutable</key>
-    <string>Megaphone</string>
-    <key>CFBundleIconFile</key>
-    <string>AppIcon</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>13.0</string>
-    <key>MegaphoneCoreExecutable</key>
-    <string>MegaphoneCore</string>
-    <key>LSUIElement</key>
-    <true/>
-    <key>NSMicrophoneUsageDescription</key>
-    <string>Megaphone needs microphone access to transcribe your speech.</string>
-    <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Megaphone needs speech recognition to convert your voice to text.</string>
-    <key>NSAccessibilityUsageDescription</key>
-    <string>Megaphone needs accessibility access to detect the text cursor position and paste transcribed text.</string>
+	<key>CFBundleDisplayName</key>
+	<string>Megaphone</string>
+	<key>CFBundleExecutable</key>
+	<string>Megaphone</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.kuberwastaken.megaphone</string>
+	<key>CFBundleName</key>
+	<string>Megaphone</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.2.0</string>
+	<key>CFBundleVersion</key>
+	<string>1.2.0</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>MegaphoneCoreExecutable</key>
+	<string>MegaphoneCore</string>
+	<key>NSAccessibilityUsageDescription</key>
+	<string>Megaphone needs accessibility access to detect the text cursor position and paste transcribed text.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Megaphone needs microphone access to transcribe your speech.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Megaphone needs speech recognition to convert your voice to text.</string>
 </dict>
 </plist>
