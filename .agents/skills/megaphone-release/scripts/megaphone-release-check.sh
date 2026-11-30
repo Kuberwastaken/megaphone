@@ -36,7 +36,7 @@ done
 megaphone_remote=""
 while IFS= read -r remote; do
   url="$(git remote get-url "$remote" 2>/dev/null || true)"
-  if [[ "$url" == *"Kuberwastaken/megaphone"* ]]; then
+  if [[ "$(printf %s "$url" | tr "[:upper:]" "[:lower:]")" == *"kuberwastaken/megaphone"* ]]; then
     megaphone_remote="$remote"
     break
   fi
