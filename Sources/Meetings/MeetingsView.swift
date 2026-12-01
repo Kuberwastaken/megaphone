@@ -909,7 +909,7 @@ private struct MeetingDetailView: View {
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }
-            TranscriptLines(segments: meeting.segments, isLive: isLive) { wordFix = WordFix(heard: $0) }
+            TranscriptLines(segments: meeting.segments, remoteLabel: meeting.label(for: .them), isLive: isLive) { wordFix = WordFix(heard: $0) }
                 .equatable()
         }
     }
@@ -1254,11 +1254,12 @@ private struct MeetingSettingsView: View {
 /// recomputed on every unrelated update of the meeting page.
 private struct TranscriptLines: View, Equatable {
     let segments: [MeetingSegment]
+    let remoteLabel: String
     let isLive: Bool
     let onCorrect: (String) -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.isLive == rhs.isLive && lhs.segments.count == rhs.segments.count
+        lhs.isLive == rhs.isLive && lhs.remoteLabel == rhs.remoteLabel && lhs.segments.count == rhs.segments.count
             && lhs.segments.last?.id == rhs.segments.last?.id && lhs.segments.last?.text == rhs.segments.last?.text
             && lhs.segments.map(\.text) == rhs.segments.map(\.text)
     }
@@ -1269,7 +1270,7 @@ private struct TranscriptLines: View, Equatable {
             Text(isLive ? "Listening…" : "No speech was captured.").foregroundStyle(.secondary)
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                SelectableTranscript(lines: lines, onCorrect: onCorrect)
+                SelectableTranscript(lines: lines, remoteLabel: remoteLabel, onCorrect: onCorrect)
                 if isLive {
                     Text("Listening…").font(.callout).foregroundStyle(.tertiary)
                 }
@@ -1282,6 +1283,7 @@ private struct TranscriptLines: View, Equatable {
 /// and corrected from the context menu.
 private struct SelectableTranscript: NSViewRepresentable {
     let lines: [MeetingSegment]
+    let remoteLabel: String
     let onCorrect: (String) -> Void
 
     func makeNSView(context: Context) -> NSTextView {
@@ -1299,7 +1301,7 @@ private struct SelectableTranscript: NSViewRepresentable {
 
     func updateNSView(_ view: NSTextView, context: Context) {
         context.coordinator.onCorrect = onCorrect
-        let text = Self.attributed(lines)
+        let text = Self.attributed(lines, remoteLabel: remoteLabel)
         if view.textStorage?.isEqual(to: text) == false {
             view.textStorage?.setAttributedString(text)
         }
@@ -1335,7 +1337,7 @@ private struct SelectableTranscript: NSViewRepresentable {
         }
     }
 
-    private static func attributed(_ lines: [MeetingSegment]) -> NSAttributedString {
+    private static func attributed(_ lines: [MeetingSegment], remoteLabel: String) -> NSAttributedString {
         let result = NSMutableAttributedString()
         let header: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
@@ -1356,7 +1358,7 @@ private struct SelectableTranscript: NSViewRepresentable {
         for (index, line) in lines.enumerated() {
             if index > 0 { result.append(NSAttributedString(string: "\n")) }
             result.append(NSAttributedString(string: MeetingTranscript.timestamp(line.start) + "  ", attributes: stamp))
-            result.append(NSAttributedString(string: line.speaker.label + "\n", attributes: header))
+            result.append(NSAttributedString(string: (line.speaker == .me ? "You" : remoteLabel) + "\n", attributes: header))
             result.append(NSAttributedString(string: line.text, attributes: body))
         }
         return result

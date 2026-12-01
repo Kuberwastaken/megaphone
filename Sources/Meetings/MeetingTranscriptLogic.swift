@@ -261,7 +261,7 @@ enum MeetingMarkdown {
             out.append("## Transcript")
             out.append("")
             for segment in MeetingTranscript.merged(record.segments) {
-                out.append("**[\(MeetingTranscript.timestamp(segment.start))] \(segment.speaker.label):** \(segment.text)")
+                out.append("**[\(MeetingTranscript.timestamp(segment.start))] \(record.label(for: segment.speaker)):** \(segment.text)")
                 out.append("")
             }
         }

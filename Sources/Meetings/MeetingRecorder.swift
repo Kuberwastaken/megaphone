@@ -440,7 +440,9 @@ final class MeetingRecorder: ObservableObject {
     private func updateCaption(_ speaker: MeetingSpeaker, _ text: String) {
         captions[speaker] = text
         live.caption = [(MeetingSpeaker.them, captions[.them]), (.me, captions[.me])]
-            .compactMap { speaker, text in text.flatMap { $0.isEmpty ? nil : "\(speaker.label): \($0)" } }
+            .compactMap { [remote = current?.remoteSpeakerName] speaker, text in
+                text.flatMap { $0.isEmpty ? nil : "\(speaker == .me ? "You" : (remote ?? "Them")): \($0)" }
+            }
             .joined(separator: "\n")
     }
 

@@ -18,6 +18,23 @@ enum MeetingSpeaker: String, Codable, Sendable {
     }
 }
 
+enum MeetingPerson {
+    /// A short display name for a calendar attendee:
+    /// "swami.r@razorpay.com" → "Swami", "Priya Shah" → "Priya".
+    static func shortName(_ attendee: String) -> String {
+        let trimmed = attendee.trimmingCharacters(in: .whitespaces)
+        let token: String
+        if trimmed.contains("@") {
+            let local = trimmed.split(separator: "@").first.map(String.init) ?? trimmed
+            token = local.split(whereSeparator: { ".-_+".contains($0) }).first.map(String.init) ?? local
+        } else {
+            token = trimmed.split(separator: " ").first.map(String.init) ?? trimmed
+        }
+        guard let first = token.first else { return trimmed }
+        return first.uppercased() + token.dropFirst()
+    }
+}
+
 /// One finalized stretch of speech from one source.
 struct MeetingSegment: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
@@ -178,6 +195,23 @@ struct MeetingRecord: Codable, Equatable, Identifiable, Sendable {
 
     /// The final notes' action items, or the live digest's while recording.
     var actionItems: [MeetingActionItem] { notes?.actionItems ?? rollingState.actionItems }
+
+    /// The other party's name when the meeting is a 1:1 with one known
+    /// attendee. nil for group calls: a mixed remote stream can't be split by
+    /// person without speaker diarization, which macOS doesn't provide.
+    var remoteSpeakerName: String? {
+        guard attendees.count == 1, let only = attendees.first, !only.isEmpty else { return nil }
+        return MeetingPerson.shortName(only)
+    }
+
+    /// Display name for a transcript speaker: "You", the other person's name in
+    /// a 1:1, or "Them".
+    func label(for speaker: MeetingSpeaker) -> String {
+        switch speaker {
+        case .me: return "You"
+        case .them: return remoteSpeakerName ?? "Them"
+        }
+    }
 
     init(title: String, startedAt: Date) {
         self.title = title
