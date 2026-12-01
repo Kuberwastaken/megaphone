@@ -341,12 +341,9 @@ final class MeetingRecorder: ObservableObject {
             them.append(buffer)
             meter.add(buffer)
         }
-        do {
-            try microphone.start(deviceUID: config.microphoneUID)
-        } catch {
-            os_log(.error, log: meetingRecorderLog, "meeting mic failed: %{public}@", error.localizedDescription)
-            lastError = "Couldn't open the microphone: \(error.localizedDescription)"
-        }
+        // Self-healing across device switches; never throws, so a mic hiccup
+        // can't abort the meeting.
+        microphone.start(deviceUID: config.microphoneUID)
         do {
             try systemAudio.start()
         } catch {
