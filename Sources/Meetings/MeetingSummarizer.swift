@@ -112,7 +112,7 @@ actor MeetingSummarizer {
         next.actionItems = MeetingNotesCleanup.dedupedActionItems(
             MeetingNotesCleanup.groundedOwners(Self.actionItems(from: content), transcript: chunk.text, knownNames: known)
         )
-        next.openQuestions = MeetingNotesCleanup.dedupedStrings((try? content.value([String].self, forProperty: "openQuestions")) ?? [])
+        next.openQuestions = MeetingNotesCleanup.meaningful((try? content.value([String].self, forProperty: "openQuestions")) ?? [])
         next.coveredUntil = chunk.endTime
 
         // A reply that dropped everything is a model failure, not a meeting
@@ -188,7 +188,7 @@ actor MeetingSummarizer {
             sections: sections,
             decisions: MeetingNotesCleanup.decisions(state.decisions),
             actionItems: MeetingNotesCleanup.dedupedActionItems(state.actionItems),
-            followUps: MeetingNotesCleanup.dedupedStrings(state.openQuestions).filter { !MeetingNotesCleanup.isNonDecision($0) }
+            followUps: MeetingNotesCleanup.meaningful(state.openQuestions).filter { !MeetingNotesCleanup.isNonDecision($0) }
         )
     }
 
@@ -338,7 +338,10 @@ actor MeetingSummarizer {
     for later is an open question, not a decision. Action items: only tasks someone committed to or was asked to do, \
     written as a short phrase that starts with a verb, with any deadline; put the person in the owner field, never in the \
     task text. Never add generic tasks, and drop tasks the transcript says are already done. \
-    Open questions: things raised but not resolved. Every list may be empty; only include real items. Stay compact.
+    Open questions: specific unresolved questions actually raised in this meeting — never generic process questions \
+    ("what are the next steps", "how to prioritize", "who is responsible"). Greetings and small talk are not topics, \
+    decisions, or tasks; ignore them. When the transcript is unclear or garbled, include fewer items, not invented ones. \
+    Every list may be empty; only include real items. Stay compact.
     """
 
     static let catchUpInstructions = """
@@ -358,7 +361,9 @@ actor MeetingSummarizer {
     MEETING DIGEST built from the transcript. MY NOTES show what matters to them: cover every point in them, expanded with \
     details from the digest, and keep their wording for names, numbers, and terms. Then add anything else important from the \
     digest. Be factual and concise and never invent anything. \
-    Title: what the meeting was about, at most eight words, without the app name or date. Summary: one to three sentences. \
+    Title: what the meeting was about, at most eight words, without the app name or date. \
+    Summary: one to three sentences covering the whole meeting evenly — what it was actually about and what came of it, \
+    not just how it opened; ignore greetings and small talk. \
     Sections: two to six themed sections of short bullet points about what was discussed, merging related digest topics; \
     decisions and action items are listed separately, so do not repeat them as bullets.
     """

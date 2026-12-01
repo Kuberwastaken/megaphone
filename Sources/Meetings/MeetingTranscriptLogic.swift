@@ -364,6 +364,46 @@ enum MeetingNotesCleanup {
         dedupedStrings(items).filter { !isNonDecision($0) }
     }
 
+    /// Generic project-management filler the small model falls back to when a
+    /// meeting is unclear ("What are the next steps", "How to prioritize
+    /// tasks"), which is noise rather than anything said in the meeting.
+    static func isGenericItem(_ text: String) -> Bool {
+        let words = text.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+        let norm = words.joined(separator: " ")
+
+        let genericPhrases: Set<String> = [
+            "next steps", "action items", "follow up", "follow ups", "open questions", "general discussion",
+            "status update", "to be decided", "to be determined", "discuss further", "more to come", "tbd",
+            "prepare for questions", "review and update documentation", "communicate with stakeholders",
+            "who is responsible", "what is the status",
+        ]
+        if genericPhrases.contains(norm) { return true }
+
+        // "how/what/who/when ... <generic project word>" with no specific content.
+        let generic: Set<String> = [
+            "steps", "responsible", "prioritize", "prioritise", "timeline", "deadline", "quality", "questions",
+            "question", "tasks", "task", "documentation", "stakeholders", "process", "updates", "update",
+            "progress", "status", "details", "alignment", "priorities", "completion",
+        ]
+        let fillers: Set<String> = ["to", "the", "a", "is", "are", "will", "should", "for", "of", "each", "and", "on", "be", "do", "we", "i", "how", "what", "who", "when", "ensure", "handle"]
+        if let first = words.first, ["how", "what", "who", "when"].contains(first) {
+            let content = Set(words.dropFirst()).subtracting(fillers)
+            if !content.isDisjoint(with: generic), content.subtracting(generic).count <= 1 {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Drops generic filler and over-short entries from a model-written list.
+    static func meaningful(_ items: [String], minWords: Int = 2) -> [String] {
+        dedupedStrings(items).filter { item in
+            !isGenericItem(item) && significantWords(item).count >= minWords
+        }
+    }
+
     /// Strips "(owner: X)" that the model sometimes leaves in note bullets.
     static func cleanedBullet(_ text: String) -> String {
         text.replacingOccurrences(of: #"\s*\((?:owner|assigned to|assignee)\s*:[^)]*\)"#, with: "", options: [.regularExpression, .caseInsensitive])
@@ -375,7 +415,8 @@ enum MeetingNotesCleanup {
         var kept: [(item: MeetingActionItem, words: Set<String>)] = []
         for item in items.map(normalizedActionItem) {
             let task = item.task.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !task.isEmpty else { continue }
+            // Drop empty, generic, and one-word ("Done.", "Bugs") tasks.
+            guard !task.isEmpty, !isGenericItem(task), significantWords(task).count >= 2 else { continue }
             let owner = item.owner?.trimmingCharacters(in: .whitespacesAndNewlines)
             let words = significantWords(task).subtracting(owner.map(significantWords) ?? [])
             if let index = kept.firstIndex(where: { candidate in

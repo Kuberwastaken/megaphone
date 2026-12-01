@@ -69,9 +69,11 @@ final class MeetingRecorder: ObservableObject {
 
     /// The master switch for meeting notes. Off means no call detection, no
     /// prompts, no notepad, and no dashboard tile; saved meetings stay
-    /// browsable.
+    /// browsable. Off by default: meeting notes are still being refined, so
+    /// people opt in from Settings → Meetings rather than having it (and its
+    /// permission prompts) on out of the box.
     var isEnabled: Bool {
-        get { Self.flag(Self.enabledKey, default: true) }
+        get { Self.flag(Self.enabledKey, default: false) }
         set {
             setFlag(Self.enabledKey, newValue)
             if newValue {
