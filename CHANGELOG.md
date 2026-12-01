@@ -19,6 +19,7 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 ### Added
 
 - In a one-on-one meeting, the transcript, notes, and live captions show the other person's name instead of "Them". Group calls still use "Them" (a single mixed audio stream can't be split per person on-device), and the notes keep attributing points to named people.
+- Meetings are named from what's actually happening — the calendar event only titles a call when it's genuinely in progress, checked against the call app's window title — so a call that isn't the nearby event no longer takes its name or attendees. "Coming up" now lists only meetings that haven't started yet.
 
 ## [1.3.0] - 2026-12-01
 
