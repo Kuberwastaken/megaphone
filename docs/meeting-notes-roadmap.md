@@ -24,20 +24,35 @@ FluidAudio, Muesli, anarlog/Hyprnote, Meetily).
 macOS 26 has **no** on-device speaker-diarization API, so this needs either a
 bundled model or a UI signal. Phased, cheapest first:
 
-1. **Remote names from the meeting UI (no model).** Google Meet exposes the
-   active speaker in the DOM (anarlog's `meeting-speakers.js`: the speaking-ring
-   CSS + `data-participant-*`), pollable ~200 ms, giving a named active-speaker
-   stream to correlate with the "them" transcript by time overlap. Needs a small
-   Chrome extension (Meet's `data-*`/ring are not in the macOS Accessibility
-   tree). Zoom/Teams: read the roster once via Accessibility
-   (meeting-transcriber `ParticipantReader`) for a name picker; live Zoom
-   attribution isn't available from AX.
-2. **In-room speakers (acoustic, mic track only).** No UI signal exists, so this
-   must be acoustic: bundle an end-to-end CoreML diarizer — LS-EEND (≤10
-   speakers) or Sortformer (≤4), ~100–200 MB, CPU+ANE — run on the mic track to
-   split `M_0, M_1, …`. Gate it like Muesli (`SpeakerAttribution.localDiarization`):
-   if only one voice has ≥5 s, keep the whole track as "You" — never manufacture
-   speakers in a solo call. Name slots via a short enrollment or self-intros.
+1. **Remote names from the screen (no model, no extension).** We already hold
+   Screen Recording (for window titles), so capture the meeting window
+   (ScreenCaptureKit) and OCR it on-device with Vision (`VNRecognizeTextRequest`).
+   - *First cut:* read the visible name labels → a **roster** of who's on screen,
+     fed to the small model so it attaches real names to "Them" instead of
+     guessing, and to the name picker.
+   - *Then:* detect the highlighted/active tile (Meet's speaking ring, Zoom's
+     yellow border) by sampling tile-border colours, giving a named
+     active-speaker stream to correlate with the "them" transcript by time
+     overlap. This is the fragile part (grid vs spotlight view, truncated names),
+     so treat it as best-effort on top of the roster.
+   - A Chrome extension (anarlog's `meeting-speakers.js`: reads the DOM
+     `data-participant-*` + speaking-ring directly) is the *more reliable*
+     Meet-only fallback if OCR proves too flaky, but it's a separate component
+     and Chrome-only, so it's not the default. Meet's DOM/ring are **not** in the
+     macOS Accessibility tree, which is why reading pixels (or injecting a script)
+     is required rather than `AXUIElement`.
+   - Zoom/Teams also expose the roster once via Accessibility
+     (meeting-transcriber `ParticipantReader`); live Zoom attribution isn't in AX.
+2. **In-room speakers (acoustic, mic track only) — an optional download.** No UI
+   signal exists, so this must be acoustic: an end-to-end CoreML diarizer —
+   LS-EEND (≤10 speakers) or Sortformer (≤4), ~100–200 MB, CPU+ANE — run on the
+   mic track to split `M_0, M_1, …`. **Ship it as an opt-in model download**
+   ("Download speaker detection" in Meeting settings), reusing the same
+   on-demand asset pattern as the speech models, so the base app stays lean and
+   only people who need in-room splitting pay the size. Gate it like Muesli
+   (`SpeakerAttribution.localDiarization`): if only one voice has ≥5 s, keep the
+   whole track as "You" — never manufacture speakers in a solo call. Name slots
+   via a short enrollment or self-intros.
 3. **Cross-session memory.** WeSpeaker 256-d centroids per enrolled person in a
    local `speakers.json` (meeting-transcriber `SpeakerMatcher`, ~0.40 threshold)
    so returning colleagues auto-name.
