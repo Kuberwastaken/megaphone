@@ -295,18 +295,25 @@ final class MeetingRecorder: ObservableObject {
     func start(app: MeetingApp?, automatic: Bool) {
         guard isEnabled, phase == .idle else { return }
         let startedAt = Date()
-        let event = useCalendar ? MeetingCalendar.currentEvent() : nil
-        var record = MeetingRecord(title: Self.genericTitle(app: app, at: startedAt), startedAt: startedAt)
-        if let event {
-            record.title = event.title
-            record.titleSource = .calendar
-            record.calendarEventTitle = event.title
-            record.attendees = event.attendees
-        }
+        // Name the meeting from what's actually happening: the calendar event
+        // that is ongoing now (if any), checked against the call app's on-screen
+        // window title. Attendees come only from a matched event, never guessed,
+        // so a call that isn't the nearby event never inherits the wrong people.
+        let event = useCalendar ? MeetingCalendar.currentEvent(app: app) : nil
+        let match = event.map { CalendarMatch(title: $0.title, attendees: $0.attendees, seriesID: $0.seriesID) }
+        let windowTitle = app.flatMap { MeetingWindowTitle.current(for: $0) }
+        let identity = MeetingTitleResolver.resolve(
+            event: match, windowTitle: windowTitle,
+            fallback: Self.genericTitle(app: app, at: startedAt)
+        )
+        var record = MeetingRecord(title: identity.title, startedAt: startedAt)
+        record.titleSource = identity.titleSource
+        record.calendarEventTitle = identity.calendarEventTitle
+        record.attendees = identity.attendees
         record.sourceApp = app?.displayName
         record.sourceBundleID = app?.bundleIDs.first
-        record.template = defaultTemplate ?? MeetingTemplate.suggested(forTitle: event?.title ?? "")
-        record.seriesKey = MeetingOrganizer.seriesKey(title: event?.title ?? "", calendarSeriesID: event?.seriesID)
+        record.template = defaultTemplate ?? MeetingTemplate.suggested(forTitle: identity.title)
+        record.seriesKey = MeetingOrganizer.seriesKey(title: identity.title, calendarSeriesID: identity.seriesID)
         record.status = .live
 
         lastError = nil

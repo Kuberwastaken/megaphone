@@ -81,7 +81,10 @@ extension MeetingCalendar {
                                                  end: now.addingTimeInterval(hours * 3_600), calendars: nil)
         return store.events(matching: predicate)
             .filter { event in
-                guard !event.isAllDay, event.status != .canceled, let end = event.endDate, end > now else { return false }
+                // Only events that haven't started yet: "Coming up" should
+                // never list a meeting that's already happening or happened.
+                guard !event.isAllDay, event.status != .canceled,
+                      let start = event.startDate, start > now.addingTimeInterval(60) else { return false }
                 let declined = (event.attendees ?? []).contains { $0.isCurrentUser && $0.participantStatus == .declined }
                 let others = (event.attendees ?? []).filter { !$0.isCurrentUser && $0.participantType == .person }
                 return !declined && (meetingURL(in: event) != nil || !others.isEmpty)

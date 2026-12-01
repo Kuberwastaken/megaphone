@@ -42,8 +42,9 @@ enum MeetingCalendar {
         }
     }
 
-    /// The event happening around `now` (±10 minutes), if calendar access is granted.
-    static func currentEvent(at now: Date = Date()) -> MeetingCalendarEvent? {
+    /// The calendar event in progress right now (if any), used to title a
+    /// call and list who's on it. `app` is the detected call app, for logging.
+    static func currentEvent(at now: Date = Date(), app: MeetingApp? = nil) -> MeetingCalendarEvent? {
         guard isAuthorized else { return nil }
         return queue.sync { bestEvent(at: now) }
     }
@@ -67,8 +68,12 @@ enum MeetingCalendar {
             // "Lunch" or "Focus" blocks aren't meetings.
             guard hasLink || !others.isEmpty else { continue }
 
-            let timing = (start <= now && now < end) ? 0 : (start > now ? 1 : 2)
-            let rank: Rank = (timing, hasLink ? 0 : 1, others.isEmpty ? 1 : 0, abs(start.timeIntervalSince(now)))
+            // Only an event in progress now can be this call: join up to 2
+            // minutes early, keep up to 5 past the scheduled end. A nearby
+            // event that isn't actually happening must not title the call.
+            guard start.addingTimeInterval(-120) <= now, now < end.addingTimeInterval(300) else { continue }
+            let ongoing = (start <= now && now < end) ? 0 : 1
+            let rank: Rank = (ongoing, hasLink ? 0 : 1, others.isEmpty ? 1 : 0, abs(start.timeIntervalSince(now)))
             if let current = best, !(rank < current.rank) { continue }
 
             let names = others.compactMap { participant -> String? in

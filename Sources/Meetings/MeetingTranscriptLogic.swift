@@ -864,3 +864,49 @@ enum MeetingCorrection {
         return record
     }
 }
+
+/// The part of a calendar event the title resolver needs (no EventKit types,
+/// so it stays pure and testable). Built from a MeetingCalendarEvent.
+struct CalendarMatch: Equatable {
+    var title: String
+    var attendees: [String]
+    var seriesID: String?
+}
+
+/// A meeting's identity when it starts: title, where the title came from, and
+/// the attendees we're confident about.
+struct ResolvedMeetingIdentity: Equatable {
+    var title: String
+    var titleSource: MeetingTitleSource
+    var attendees: [String]
+    var calendarEventTitle: String?
+    var seriesID: String?
+}
+
+/// Decides what a meeting is called, from the calendar event believed to be
+/// this call (ongoing and plausible, or nil), the call app's on-screen window
+/// title (or nil), and a time-based fallback. Attendees are only taken from a
+/// calendar event — never guessed — so a call that isn't the nearby event
+/// never inherits the wrong people.
+enum MeetingTitleResolver {
+    static func resolve(event: CalendarMatch?, windowTitle: String?, fallback: String) -> ResolvedMeetingIdentity {
+        let window = windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let event {
+            // An on-screen title that shares nothing with the event means the
+            // actual call isn't that event: trust the screen, drop attendees.
+            if let window, !window.isEmpty, !sharesWords(window, event.title) {
+                return ResolvedMeetingIdentity(title: window, titleSource: .generic, attendees: [], calendarEventTitle: nil, seriesID: nil)
+            }
+            return ResolvedMeetingIdentity(title: event.title, titleSource: .calendar, attendees: event.attendees,
+                                           calendarEventTitle: event.title, seriesID: event.seriesID)
+        }
+        if let window, !window.isEmpty {
+            return ResolvedMeetingIdentity(title: window, titleSource: .generic, attendees: [], calendarEventTitle: nil, seriesID: nil)
+        }
+        return ResolvedMeetingIdentity(title: fallback, titleSource: .generic, attendees: [], calendarEventTitle: nil, seriesID: nil)
+    }
+
+    private static func sharesWords(_ a: String, _ b: String) -> Bool {
+        !MeetingNotesCleanup.significantWords(a).isDisjoint(with: MeetingNotesCleanup.significantWords(b))
+    }
+}
