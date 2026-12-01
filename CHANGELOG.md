@@ -10,6 +10,16 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 - `MINOR` changes add user-visible features and improvements.
 - `PATCH` changes fix bugs, polish existing behavior, or make small internal improvements.
 
+## [1.3.1] - 2026-12-01
+
+### Fixed
+
+- Meeting notes now keep capturing your side of a call when you switch audio device mid-meeting. Plugging in a headset or AirPods used to stop the microphone for the rest of the call, so only the other side was transcribed; the mic now follows the device you switch to and recovers within a couple of seconds.
+
+### Added
+
+- In a one-on-one meeting, the transcript, notes, and live captions show the other person's name instead of "Them". Group calls still use "Them" (a single mixed audio stream can't be split per person on-device), and the notes keep attributing points to named people.
+
 ## [1.3.0] - 2026-12-01
 
 ### Added

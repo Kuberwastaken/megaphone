@@ -35,7 +35,9 @@ curl -L -o /tmp/Megaphone.dmg https://github.com/Kuberwastaken/megaphone/release
 ```
 
 > [!NOTE]
-> *Recent updates (v1.3.0, see the [changelog](CHANGELOG.md)):*
+> *Recent updates (v1.3.1, see the [changelog](CHANGELOG.md)):*
+> - **Meeting mic fix** — your side of a call keeps recording when you switch to a headset or AirPods mid-meeting.
+> - **Names instead of "Them"** — one-on-one transcripts and notes show the other person's name.
 > - **Meeting notes (beta)** — Megaphone notices your Zoom, Meet, Teams, and FaceTime calls and takes notes on its own, on your Mac: summary, decisions, action items, and the full transcript, filed as Markdown your agents can read.
 > - **Liquid Glass redesign** — a Control Center–style menu bar panel and a rounder, translucent Settings window for macOS 26.
 > - **Fix a misheard word once** — correct it in a meeting transcript and Megaphone remembers it for dictation and future meetings.
