@@ -10,6 +10,16 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 - `MINOR` changes add user-visible features and improvements.
 - `PATCH` changes fix bugs, polish existing behavior, or make small internal improvements.
 
+## [1.3.2] - 2026-12-01
+
+### Changed
+
+- Meeting notes (beta) now start **off**. It's still being refined for long, multi-person calls, so you turn it on when you want it from Settings → Meetings — and the system-audio and calendar prompts no longer appear unless you do.
+
+### Fixed
+
+- The on-device notes no longer pad themselves with generic filler ("What are the next steps", "How to prioritize tasks") or one-word action items when a meeting is noisy, and the summary now covers the whole meeting instead of leaning on how it opened.
+
 ## [1.3.1] - 2026-12-01
 
 ### Fixed

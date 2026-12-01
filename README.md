@@ -35,9 +35,9 @@ curl -L -o /tmp/Megaphone.dmg https://github.com/Kuberwastaken/megaphone/release
 ```
 
 > [!NOTE]
-> *Recent updates (v1.3.1, see the [changelog](CHANGELOG.md)):*
-> - **Meeting mic fix** — your side of a call keeps recording when you switch to a headset or AirPods mid-meeting.
-> - **Names instead of "Them"** — one-on-one transcripts and notes show the other person's name.
+> *Recent updates (v1.3.2, see the [changelog](CHANGELOG.md)):*
+> - **Meeting notes now start off** — it's still being refined for long, multi-person calls; turn it on from Settings → Meetings.
+> - **Mic + naming fixes** — your side keeps recording across a headset switch, and one-on-ones show the other person's name.
 > - **Meeting notes (beta)** — Megaphone notices your Zoom, Meet, Teams, and FaceTime calls and takes notes on its own, on your Mac: summary, decisions, action items, and the full transcript, filed as Markdown your agents can read.
 > - **Liquid Glass redesign** — a Control Center–style menu bar panel and a rounder, translucent Settings window for macOS 26.
 > - **Fix a misheard word once** — correct it in a meeting transcript and Megaphone remembers it for dictation and future meetings.
@@ -86,7 +86,7 @@ Releases *are* signed with a persistent certificate, so the permissions you gran
 - **Inline AI (Alpha)** — Hold your shortcut and start with *"Hey Megaphone"* to ask a question, draft text, or transform what you just dictated (for example, *"make that formal"*). It reads recent text and active-app context entirely on-device, with an optional shorter *"Megaphone"* trigger and automatic recovery for common misrecognitions.
 - **Personal dictionary** — Add names and technical jargon manually, or let Megaphone learn words you use often. Exact replacements and trigger phrases handle stubborn edge cases.
 - **Multi-language support** — Pick any language supported by Apple's on-device model. Megaphone manages model downloads directly from Settings.
-- **Meeting notes (beta)** — Join a call and Megaphone takes notes by itself: no bot in the meeting and no audio saved. It transcribes you and the other side separately, writes the notes while the meeting happens so they're ready seconds after you hang up, and files every meeting as Markdown with an `AGENTS.md` index so Claude Code, Codex, or any agent can answer questions about your meetings. Search, ask questions, fix misheard words, or send action items to Reminders.
+- **Meeting notes (beta, off by default)** — Turn it on in Settings → Meetings. Join a call and Megaphone takes notes by itself: no bot in the meeting and no audio saved. It transcribes you and the other side separately, writes the notes while the meeting happens so they're ready seconds after you hang up, and files every meeting as Markdown with an `AGENTS.md` index so Claude Code, Codex, or any agent can answer questions about your meetings. Search, ask questions, fix misheard words, or send action items to Reminders.
 - **Deep customization** — Configure shortcuts, per-app exclusions, pause punctuation, sound effects, the recording overlay, clipboard behavior, voice macros, and more.
 
 ## Why it feels fast
