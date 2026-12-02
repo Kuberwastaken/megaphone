@@ -192,6 +192,20 @@ source — it's a clean-room reimpl of Char, GPL-3.0; the thresholds are facts):
 - **Reasoning-strip** post-processing (Meetily `clean_llm_markdown_detailed`):
   strip `<think>` envelopes / code fences, reject output that still leaks them.
 
+## Slack huddles
+
+- **Title** now defaults to "Slack huddle" (the AI retitles from the transcript)
+  rather than the workspace name; the window title is ignored for Slack.
+- **Attendees**: the AX member-list read is skipped for Slack (it returned the
+  whole channel's members, not the huddle). Open: read the *actual* huddle
+  participants — scope AX to the huddle panel/tiles specifically, or watch the
+  huddle presence, instead of the channel roster. Until then huddles have no
+  named attendees (speakers stay You/Them unless diarization is installed).
+- **Missed text**: huddle audio has few natural pauses, so SpeechAnalyzer
+  finalizes long stretches and drops context. This is the VAD-endpointing item
+  in the dictation roadmap (Silero hysteresis) applied to the meeting tracks —
+  segment on silence so phrases finalize and the rolling digest keeps up.
+
 ## Other fixes still open
 
 - **Meet call-end detection**: end the meeting when the browser's meeting
