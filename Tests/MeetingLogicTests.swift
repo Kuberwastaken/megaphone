@@ -33,6 +33,29 @@ enum MeetingLogicTests {
         testCoverageBuckets()
         testParticipantNameFilter()
         testSpeakerClusters()
+        testTermCorrection()
+    }
+
+    private static func testTermCorrection() {
+        // Technical context accumulates across the call, as it does live.
+        var hits = Set<String>()
+        for line in [
+            "why do you need the MCP", "the MCP will help with API usage",
+            "we don't want to hammer the fresh disk API", "either way we're getting a backend",
+            "keep data in a cash so we don't hit the endpoint",
+        ] { hits.formUnion(MeetingTermCorrection.markerHits(in: line)) }
+        expect(MeetingTermCorrection.isTechnical(hits: hits), "MCP + API + backend + endpoint marks the call technical")
+        let fixed = MeetingTermCorrection.correct("we can maintain a cash through the MCP so we don't hammer the fresh disk API")
+        expect(fixed.contains("cache"), "cash -> cache in a technical call")
+        expect(!fixed.contains(" cash "), "no stray 'cash' remains")
+        expect(fixed.contains("Freshdesk"), "fresh disk -> Freshdesk")
+        // Whole-word only: 'cashier' and 'cash flow statement' are untouched.
+        expectEqual(MeetingTermCorrection.correct("the cashier balanced the register"), "the cashier balanced the register")
+        // Non-technical text stays itself; the gate is the caller's job, but a
+        // finance sentence shouldn't trip the technical threshold.
+        let financeLine = "we need the cash in the bank account by Friday for payroll"
+        expect(!MeetingTermCorrection.isTechnical(hits: MeetingTermCorrection.markerHits(in: financeLine)),
+               "a finance sentence is not technical, so cash stays cash")
     }
 
     private static func testSpeakerClusters() {

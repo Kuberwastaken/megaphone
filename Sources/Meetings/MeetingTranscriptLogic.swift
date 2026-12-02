@@ -287,6 +287,76 @@ enum MeetingMarkdown {
     }
 }
 
+/// Fixes domain homophones the speech recognizer makes — "cache" heard as
+/// "cash", "Freshdesk" as "fresh disk", "MCP" as "MCD" — but only once a
+/// meeting is clearly about that domain, so a finance call's "cash" is left
+/// alone. The recognizer is also biased toward these terms up front (see
+/// `MeetingVocabulary`); this cleans up what biasing misses. Pure and tested;
+/// the user's own saved corrections (the Dictionary) layer on top.
+enum MeetingTermCorrection {
+    /// Words whose presence marks a conversation as technical. Enough distinct
+    /// ones must appear before any technical correction is applied.
+    static let technicalMarkers: Set<String> = [
+        "api", "apis", "server", "servers", "backend", "frontend", "endpoint", "endpoints",
+        "database", "cache", "caching", "deploy", "deployment", "kubernetes", "docker",
+        "latency", "async", "oauth", "webhook", "repo", "repository", "token", "json",
+        "sql", "query", "integration", "mcp", "ratelimit", "throughput", "schema", "proxy",
+        "pipeline", "runtime", "compiler", "kernel", "middleware", "staging", "production",
+    ]
+    static let markerThreshold = 3
+
+    /// (misheard phrase, correct term), lowercased patterns, longest first so a
+    /// multi-word phrase matches before its parts. High-precision only.
+    static let technicalRules: [(pattern: String, replacement: String)] = [
+        ("fresh discuss", "Freshdesk"), ("fresh disk", "Freshdesk"), ("fresh desk", "Freshdesk"),
+        ("my sequel", "MySQL"), ("no sequel", "NoSQL"), ("post gres", "Postgres"),
+        ("get hub", "GitHub"), ("git hub", "GitHub"), ("dock her", "Docker"),
+        ("red is", "Redis"), ("engine x", "nginx"),
+        ("cash", "cache"), ("jason", "JSON"), ("colonel", "kernel"), ("asics", "async"),
+        ("m c d", "MCP"), ("mcd", "MCP"),
+    ].sorted { $0.pattern.count > $1.pattern.count }
+
+    private static let compiled: [(regex: NSRegularExpression, replacement: String)] = technicalRules.compactMap {
+        let escaped = NSRegularExpression.escapedPattern(for: $0.pattern).replacingOccurrences(of: "\\ ", with: "\\s+")
+        guard let regex = try? NSRegularExpression(pattern: "\\b" + escaped + "\\b", options: [.caseInsensitive]) else { return nil }
+        return (regex, $0.replacement)
+    }
+
+    /// The distinct technical markers present in a piece of text.
+    static func markerHits(in text: String) -> Set<String> {
+        let words = Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
+        return words.intersection(technicalMarkers)
+    }
+
+    /// Whether the accumulated marker hits clear the threshold.
+    static func isTechnical(hits: Set<String>) -> Bool { hits.count >= markerThreshold }
+
+    /// Applies the technical corrections to one line of text.
+    static func correct(_ text: String) -> String {
+        var result = text
+        for (regex, replacement) in compiled {
+            let range = NSRange(result.startIndex..., in: result)
+            result = regex.stringByReplacingMatches(in: result, options: [], range: range, withTemplate: NSRegularExpression.escapedTemplate(for: replacement))
+        }
+        return result
+    }
+}
+
+/// Domain vocabulary fed to the recognizer so it leans toward the right words
+/// before it mishears them. Combined with the user's own terms and the meeting
+/// attendees at the start of a call.
+enum MeetingVocabulary {
+    /// Common technical proper nouns and terms worth biasing toward for a
+    /// technical user. Kept moderate: too many contextual strings dilute the
+    /// bias.
+    static let technical = [
+        "cache", "backend", "frontend", "endpoint", "API", "MCP", "OAuth", "webhook",
+        "Kubernetes", "Docker", "Redis", "Postgres", "MySQL", "NoSQL", "GitHub", "GitLab",
+        "JSON", "SQL", "nginx", "Kafka", "GraphQL", "latency", "async", "middleware",
+        "Freshdesk", "Trino", "Slack", "schema", "throughput", "rate limit", "proxy",
+    ].joined(separator: "\n")
+}
+
 extension MeetingRollingState {
     /// Compact text form fed back to the model on each update.
     var promptText: String {

@@ -200,6 +200,10 @@ final class MeetingRecorder: ObservableObject {
     /// Exact corrections applied to every transcript line of the current
     /// meeting as it arrives.
     private var corrections: [TranscriptTidier.CorrectionMapping] = []
+    /// Distinct technical markers heard so far, and whether enough have appeared
+    /// to treat the call as technical (so "cash" becomes "cache" only then).
+    private var technicalMarkers = Set<String>()
+    private var contextIsTechnical = false
 
     // MARK: Internals
 
@@ -321,11 +325,14 @@ final class MeetingRecorder: ObservableObject {
         record.status = .live
 
         lastError = nil
+        technicalMarkers = []
+        contextIsTechnical = false
         let config = speechConfiguration()
         corrections = TranscriptTidier.CorrectionMapping.parse(config.corrections)
-        // Attendees' names bias recognition toward them ("Priya", not "Pre").
+        // Attendees' names bias recognition toward them ("Priya", not "Pre"); a
+        // technical glossary biases it toward "cache"/"Freshdesk"/"MCP" too.
         let names = record.attendees.flatMap { $0.split(separator: " ").map(String.init) }.filter { !$0.contains("@") }
-        let vocabulary = ([config.vocabulary] + names).filter { !$0.isEmpty }.joined(separator: "\n")
+        let vocabulary = ([config.vocabulary, MeetingVocabulary.technical] + names).filter { !$0.isEmpty }.joined(separator: "\n")
         let me = MeetingTranscriptionTrack(speaker: .me, localePreference: config.language, vocabulary: vocabulary, meetingStart: startedAt)
         let them = MeetingTranscriptionTrack(speaker: .them, localePreference: config.language, vocabulary: vocabulary, meetingStart: startedAt)
         for track in [me, them] {
@@ -481,6 +488,11 @@ final class MeetingRecorder: ObservableObject {
         if !corrections.isEmpty {
             segment.text = TranscriptTidier.apply(corrections: corrections, to: segment.text)
         }
+        // Once the call is clearly technical, fix domain homophones live
+        // ("cash" -> "cache"); earlier lines are swept at finalization.
+        technicalMarkers.formUnion(MeetingTermCorrection.markerHits(in: segment.text))
+        if !contextIsTechnical, MeetingTermCorrection.isTechnical(hits: technicalMarkers) { contextIsTechnical = true }
+        if contextIsTechnical { segment.text = MeetingTermCorrection.correct(segment.text) }
         current?.segments.append(segment)
         // While finishing, the final flush owns the rolling notes.
         if phase == .recording { scheduleFold() }
@@ -554,6 +566,16 @@ final class MeetingRecorder: ObservableObject {
             return
         }
 
+        // A final homophone sweep, so lines captured before the call was
+        // recognised as technical get the same corrections (idempotent).
+        if contextIsTechnical {
+            record.segments = record.segments.map {
+                var segment = $0
+                segment.text = MeetingTermCorrection.correct(segment.text)
+                return segment
+            }
+        }
+
         // Acoustic speaker detection on the recorded tracks (if installed),
         // before notes so the summarizer sees the labelled transcript.
         await applyDiarization(to: &record)
@@ -598,6 +620,9 @@ final class MeetingRecorder: ObservableObject {
         guard MeetingDiarizerModel.isInstalled, micURL != nil || systemURL != nil else { return }
 
         let segments = record.segments
+        // The people on the call, as short names, to put real names on the
+        // remote speakers instead of "Speaker 1".
+        let roster = record.attendees.map(MeetingPerson.shortName).filter { !$0.isEmpty }
         let labelled: [MeetingSegment]? = await Task.detached(priority: .userInitiated) {
             guard let engine = MeetingDiarizerEngine() else { return nil }
             func diarize(_ url: URL?) -> DiarResult {
@@ -614,11 +639,23 @@ final class MeetingRecorder: ObservableObject {
 
             let dominantMic = micGated.speakingTimes.max { $0.value < $1.value }.map { "M_" + $0.key }
             var names: [String: String] = [:]
+            // Mic track: the dominant voice is "You", other in-room voices are
+            // "In-room N" (no roster can name people in the room).
             for key in Set(micGated.segments.map(\.speaker)) {
                 names["M_" + key] = MeetingDiarizer.displayName(for: "M_" + key, dominantMicKey: dominantMic)
             }
-            for key in Set(systemGated.segments.map(\.speaker)) {
-                names["R_" + key] = MeetingDiarizer.displayName(for: "R_" + key, dominantMicKey: dominantMic)
+            // Remote track: try to put real names on the detected speakers by
+            // matching the roster against who talked most; fall back to
+            // "Speaker N" for any left unmatched.
+            let remoteKeys = Set(systemGated.segments.map { "R_" + $0.speaker })
+            let remoteTimes = Dictionary(uniqueKeysWithValues: systemGated.speakingTimes.map { ("R_" + $0.key, $0.value) })
+            let matched = MeetingDiarizer.preMatchRoster(
+                mapping: Dictionary(uniqueKeysWithValues: remoteKeys.map { ($0, $0) }),
+                speakingTimes: remoteTimes, roster: roster
+            )
+            for key in remoteKeys {
+                let name = matched[key] ?? key
+                names[key] = name == key ? MeetingDiarizer.displayName(for: key, dominantMicKey: dominantMic) : name
             }
             return MeetingDiarizer.label(segments, system: systemGated, mic: micGated, names: names)
         }.value
