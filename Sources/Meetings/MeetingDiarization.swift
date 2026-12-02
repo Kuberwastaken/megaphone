@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 // Pure, testable speaker-diarization logic: turning per-track speaker
@@ -290,5 +291,56 @@ enum MeetingDiarizer {
     private static func slotNumber(_ id: String) -> String {
         guard id.hasPrefix("S"), let n = Int(id.dropFirst()) else { return id }
         return String(n + 1)
+    }
+}
+
+/// Online cosine-centroid speaker clustering (FluidAudio `SpeakerManager`):
+/// L2-normalize each embedding, assign to the nearest centroid within the
+/// threshold or start a new speaker, and fold accepted embeddings into the
+/// centroid with an EMA. Pure and deterministic.
+struct SpeakerClusters {
+    private var centroids: [[Float]] = []
+    private let assignThreshold: Float
+    private let updateThreshold: Float
+    private let alpha: Float
+
+    init(assignThreshold: Float = 0.65, updateThreshold: Float = 0.45, alpha: Float = 0.9) {
+        self.assignThreshold = assignThreshold
+        self.updateThreshold = updateThreshold
+        self.alpha = alpha
+    }
+
+    mutating func assign(_ embedding: [Float], duration: Float) -> Int {
+        let vector = Self.l2Normalized(embedding)
+        var bestIndex = -1
+        var bestDistance = Float.greatestFiniteMagnitude
+        for (index, centroid) in centroids.enumerated() {
+            let distance = Self.cosineDistance(vector, centroid)
+            if distance < bestDistance { bestDistance = distance; bestIndex = index }
+        }
+        if bestIndex >= 0, bestDistance < assignThreshold {
+            if bestDistance < updateThreshold {
+                var updated = centroids[bestIndex]
+                for i in 0..<updated.count { updated[i] = alpha * updated[i] + (1 - alpha) * vector[i] }
+                centroids[bestIndex] = Self.l2Normalized(updated)
+            }
+            return bestIndex
+        }
+        centroids.append(vector)
+        return centroids.count - 1
+    }
+
+    static func l2Normalized(_ v: [Float]) -> [Float] {
+        var norm: Float = 0
+        vDSP_svesq(v, 1, &norm, vDSP_Length(v.count))
+        let scale = norm > 0 ? 1 / norm.squareRoot() : 0
+        return v.map { $0 * scale }
+    }
+
+    static func cosineDistance(_ a: [Float], _ b: [Float]) -> Float {
+        guard a.count == b.count, !a.isEmpty else { return .infinity }
+        var dot: Float = 0
+        vDSP_dotpr(a, 1, b, 1, &dot, vDSP_Length(a.count))
+        return 1 - max(-1, min(1, dot))   // a, b are unit vectors
     }
 }

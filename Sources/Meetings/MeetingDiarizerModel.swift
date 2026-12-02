@@ -32,10 +32,10 @@ final class MeetingDiarizerModel: ObservableObject {
 
     /// HF repo pinned to an immutable revision (FluidAudio's `.diarizer` rev),
     /// so the model never shifts under us.
-    static let repo = "FluidInference/speaker-diarization-coreml"
-    static let revision = "df2625ac79a7ac6b65ad868fee6d80f320da4232"
+    nonisolated static let repo = "FluidInference/speaker-diarization-coreml"
+    nonisolated static let revision = "df2625ac79a7ac6b65ad868fee6d80f320da4232"
 
-    static let bundles: [Bundle] = [
+    nonisolated static let bundles: [Bundle] = [
         Bundle(name: "pyannote_segmentation.mlmodelc", files: [
             "analytics/coremldata.bin", "coremldata.bin", "metadata.json", "model.mil", "weights/weight.bin",
         ]),
@@ -45,26 +45,26 @@ final class MeetingDiarizerModel: ObservableObject {
     ]
 
     /// Where the models live once installed.
-    static var directory: URL {
+    nonisolated static var directory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("Megaphone/DiarizerModels", isDirectory: true)
     }
 
     /// Full HF download URL for one file inside a bundle.
-    static func downloadURL(bundle: String, file: String) -> URL {
+    nonisolated static func downloadURL(bundle: String, file: String) -> URL {
         URL(string: "https://huggingface.co/\(repo)/resolve/\(revision)/\(bundle)/\(file)")!
     }
 
     /// The local `.mlmodelc` URLs the engine loads, in (segmentation, embedding)
     /// order, or nil when not fully installed.
-    static var installedModelURLs: (segmentation: URL, embedding: URL)? {
+    nonisolated static var installedModelURLs: (segmentation: URL, embedding: URL)? {
         guard isInstalled else { return nil }
         return (directory.appendingPathComponent(bundles[0].name),
                 directory.appendingPathComponent(bundles[1].name))
     }
 
     /// True when every file of every bundle is present on disk.
-    static var isInstalled: Bool {
+    nonisolated static var isInstalled: Bool {
         bundles.allSatisfy { bundle in
             bundle.files.allSatisfy { file in
                 FileManager.default.fileExists(atPath:

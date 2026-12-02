@@ -32,6 +32,25 @@ enum MeetingLogicTests {
         testDiarizationHarness()
         testCoverageBuckets()
         testParticipantNameFilter()
+        testSpeakerClusters()
+    }
+
+    private static func testSpeakerClusters() {
+        var clusters = SpeakerClusters()
+        // Two distinct 4-d voices; repeats of each must land on the same id.
+        let a: [Float] = [1, 0, 0, 0]
+        let b: [Float] = [0, 1, 0, 0]
+        let idA = clusters.assign(a, duration: 3)
+        let idB = clusters.assign(b, duration: 3)
+        expect(idA != idB, "Orthogonal embeddings are different speakers")
+        // A near-copy of A (small perturbation) rejoins A, not a third speaker.
+        expectEqual(clusters.assign([0.98, 0.02, 0, 0], duration: 2), idA)
+        expectEqual(clusters.assign(b, duration: 2), idB)
+        // Cosine distance basics.
+        let unitA = SpeakerClusters.l2Normalized([3, 0, 0, 0])
+        expectEqual(unitA[0], 1)
+        expect(SpeakerClusters.cosineDistance([1, 0], [1, 0]) < 0.0001, "Identical vectors have ~0 distance")
+        expect(SpeakerClusters.cosineDistance([1, 0], [0, 1]) > 0.99, "Orthogonal vectors have ~1 distance")
     }
 
     private static func testParticipantNameFilter() {
