@@ -37,6 +37,42 @@ enum MeetingLogicTests {
         testPhoneticCorrection()
         testTranscriptCleanup()
         testFrontmatterExtras()
+        testContextPacks()
+    }
+
+    private static func testContextPacks() {
+        let software = ContextPack(id: "sw", name: "SW", terms: ["cache", "Kubernetes"], appBundleIDs: ["com.microsoft.VSCode"])
+        let design = ContextPack(id: "ds", name: "DS", terms: ["bezier"], urlPatterns: ["figma.com"])
+        let personal = ContextPack(id: "me", name: "Me", terms: ["Freshdesk"], alwaysOn: true)
+        let all = [software, design, personal]
+
+        // App match + always-on stack; no URL.
+        let inEditor = PackResolver.packs(forApp: "com.microsoft.VSCode", url: nil, enabledPacks: all)
+        expectEqual(inEditor.map(\.id), ["sw", "me"])
+        // URL match (Figma in a browser) + always-on; no app match.
+        let inFigma = PackResolver.packs(forApp: "com.google.Chrome", url: "https://www.figma.com/file/abc", enabledPacks: all)
+        expectEqual(inFigma.map(\.id), ["ds", "me"])
+        // Unrelated app → only always-on applies.
+        expectEqual(PackResolver.packs(forApp: "com.apple.mail", url: nil, enabledPacks: all).map(\.id), ["me"])
+        // A disabled pack never applies.
+        var offSoftware = software; offSoftware.enabled = false
+        expectEqual(PackResolver.packs(forApp: "com.microsoft.VSCode", url: nil, enabledPacks: [offSoftware, personal]).map(\.id), ["me"])
+
+        // URL matching rules.
+        expect(PackResolver.urlMatches("figma.com", "https://figma.com/x"), "bare host matches")
+        expect(PackResolver.urlMatches("figma.com", "https://www.figma.com/x"), "www stripped")
+        expect(PackResolver.urlMatches("*.atlassian.net", "https://acme.atlassian.net/jira"), "wildcard subdomain")
+        expect(!PackResolver.urlMatches("figma.com", "https://notfigma.com/x"), "not a false suffix match")
+        expect(PackResolver.urlMatches("salesforce.com/lightning", "https://na1.salesforce.com/lightning/page"), "path prefix")
+        expect(!PackResolver.urlMatches("salesforce.com/lightning", "https://salesforce.com/setup"), "wrong path")
+
+        // Dictionary terms rank ahead of pack terms and the cap is honored.
+        let merged = PackResolver.mergedTerms(dictionary: ["Aarushi", "cache"], packs: [software], limit: 3)
+        expectEqual(merged, ["Aarushi", "cache", "Kubernetes"])  // dedupes "cache", caps at 3
+
+        // The catalog is well-formed.
+        expect(ContextPackCatalog.builtIn.count >= 6, "several built-in packs")
+        expect(ContextPackCatalog.builtIn.allSatisfy { !$0.terms.isEmpty }, "every pack has terms")
     }
 
     private static func testFrontmatterExtras() {
