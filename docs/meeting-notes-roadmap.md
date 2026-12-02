@@ -6,7 +6,8 @@ is grounded in a deep read of five local-first meeting apps (clones kept in the
 gitignored `refs/`): **Hyprnote** (fastrepl/hyprnote, the SOTA bar — same
 Apple SpeechAnalyzer + Foundation Models + dual-track spine as us),
 **meeting-transcriber** (MIT), **FluidAudio** (Apache-2.0), **muesli** (MIT),
-and **Meetily** (MIT).
+and **Meetily** (MIT) — plus the STT engines **whisper.cpp**, **whisperX**,
+**vibe** and **openai/whisper** for biasing/correction patterns.
 
 The guiding finding: Megaphone already shares Hyprnote's architecture, so the
 wins are mostly harness/prompt work plus one optional model download — not a
@@ -103,6 +104,46 @@ nothing cheaper works:
    AND **≥ 0.10** margin over runner-up (meeting-transcriber), or Hyprnote's
    `MIN_UNIQUE_SCORE 0.62 / MIN_UNIQUE_MARGIN 0.08`. So a colleague auto-names
    next time. Mine exemplars from clean 1.5–10 s single-speaker spans.
+
+## Transcript accuracy (domain terms)
+
+Done:
+- **Contextual biasing** — the recognizer gets attendee names + the user's
+  vocabulary + a technical glossary as `AnalysisContext.contextualStrings`
+  (deduped, capped, names first). No OSS tool biases Apple's SpeechTranscriber
+  this way; it's the single biggest "Freshdesk → fresh disk" fix and happens
+  before any error.
+- **Context-gated homophone correction** (`MeetingTermCorrection`) — once a call
+  shows enough technical markers, high-precision fixes apply (cash→cache, fresh
+  disk→Freshdesk, MCD→MCP), live + a final sweep. Finance calls are untouched.
+  Layered under the user's own saved corrections.
+
+Follow-ups (from the OSS read — whisper/whisperX/vibe/FluidAudio):
+- **LLM transcript-patch** (hyprnote `postprocessor.rs`, MIT): an RFC-6902
+  replace-only pass with word-count/id invariants, driven by Foundation Models
+  guided generation, with a topic hint in the prompt for the harder cases the
+  deterministic map misses. Port the pure patch applier + its 6 tests.
+- **Inverse text normalization** (FluidAudio `ITN/TextNormalizer.swift`,
+  Apache-2.0): "two hundred thirty two" → "232", currency/dates; uses
+  NaturalLanguage to avoid false positives. Pure Swift, reusable as-is.
+- **Per-word confidence** (`transcriptionConfidence`): keep it so correction
+  prefers editing low-confidence words and the summarizer drops garbled spans.
+
+## Live speaker naming without a model (the "still "Them"" fix)
+
+Port hyprnote's `crates/transcript/src/meeting_speakers.rs` algorithm (NOT its
+source — it's a clean-room reimpl of Char, GPL-3.0; the thresholds are facts):
+- **1:1 roster path, zero diarization**: if the meeting-app roster (AX) shows
+  exactly one other person for ≥15 s, name the whole remote stream with them.
+  We do this for a single calendar attendee; extend it to the AX roster,
+  excluding self.
+- **Vote-not-word naming**: name a whole voice by majority vote over its speech
+  (NAME_SHARE 0.6, ≥2 s final / ≥6 s provisional voted speech, ≥25 % coverage),
+  so a backchannel can't flip a sentence. Needs voices (diarizer) or
+  gap-delimited turns, plus a live active-speaker signal.
+- **Live active-speaker from the meeting window** (Meet cue via AX, debounced,
+  `MEET_CUE_DELAY_MS` 500) to name remote speakers during group calls without
+  the acoustic model — the real answer to group "Them".
 
 ## Notes quality
 
