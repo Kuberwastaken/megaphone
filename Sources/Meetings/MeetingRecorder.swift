@@ -374,6 +374,7 @@ final class MeetingRecorder: ObservableObject {
         current = record
         phase = .recording
         store.save(record)
+        readScreenRosterIfNeeded(app: app)
 
         // Crash safety and rolling notes: persist and try a fold every 30s.
         heartbeat = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
@@ -384,6 +385,30 @@ final class MeetingRecorder: ObservableObject {
             }
         }
         os_log(.info, log: meetingRecorderLog, "meeting started (%{public}@, automatic: %d)", app?.displayName ?? "manual", automatic ? 1 : 0)
+    }
+
+    /// Best-effort: when the calendar gave no attendees, name the people on the
+    /// call from the app's on-screen roster via Accessibility. Runs off the main
+    /// actor (the AX walk can block a couple of seconds) after a short delay so
+    /// the call UI has drawn its roster, and only takes effect while the meeting
+    /// is still recording and still has no attendees. A no-op without
+    /// Accessibility permission, so it never blocks or prompts mid-call.
+    private func readScreenRosterIfNeeded(app: MeetingApp?) {
+        guard let app, current?.attendees.isEmpty == true else { return }
+        let bundleIDs = app.bundleIDs
+        Task.detached(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            guard let roster = MeetingAXRoster.read(bundleIDs: bundleIDs), roster.count >= 2 else { return }
+            await self?.applyScreenRoster(roster)
+        }
+    }
+
+    private func applyScreenRoster(_ names: [String]) {
+        guard phase == .recording, var record = current, record.attendees.isEmpty else { return }
+        record.attendees = names
+        current = record
+        store.save(record)
+        os_log(.info, log: meetingRecorderLog, "named %d participants from the call window", names.count)
     }
 
     /// Ends the meeting and writes the final notes.

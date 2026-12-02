@@ -31,6 +31,22 @@ enum MeetingLogicTests {
         testMeetingCorrection()
         testDiarizationHarness()
         testCoverageBuckets()
+        testParticipantNameFilter()
+    }
+
+    private static func testParticipantNameFilter() {
+        let raw = [
+            "Priya Shah", "Mute", "Alex Chen (you)", "Share screen", "Priya Shah",
+            "12:34", "5 participants", "→ Back", "bob@acme.com", "Dana", "Pin Harshil", "Raise hand",
+        ]
+        let names = ParticipantNameFilter.clean(raw)
+        expectEqual(names, ["Priya Shah", "Alex Chen", "Dana"])
+        // Individual rules.
+        expectEqual(ParticipantNameFilter.normalize("  Swami R.  "), "Swami R.")
+        expect(ParticipantNameFilter.normalize("Unmute") == nil, "Control words are dropped")
+        expect(ParticipantNameFilter.normalize("Meeting details:") == nil, "Trailing-colon labels are dropped")
+        expect(ParticipantNameFilter.normalize("Room 4") == nil, "Strings with digits are dropped")
+        expect(ParticipantNameFilter.normalize("x") == nil, "One-character strings are dropped")
     }
 
     private static func testCoverageBuckets() {
