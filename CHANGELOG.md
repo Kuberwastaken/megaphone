@@ -10,6 +10,17 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 - `MINOR` changes add user-visible features and improvements.
 - `PATCH` changes fix bugs, polish existing behavior, or make small internal improvements.
 
+## [1.4.1] - 2026-12-02
+
+### Added
+
+- **Context packs for dictation.** Switchable domain word sets — Software, AI & ML, Product, Design, Finance, Medical, Legal, Sales, Academia — that turn on automatically by the app you're dictating into (the software and AI packs in your editor or terminal, Design in Figma). So jargon like "cache", "Kubernetes", "Hugging Face" or "DeepSeek" comes out right everywhere you dictate, not just in meetings, and it's corrected against the right vocabulary rather than a hand-written list. Manage them in Settings → Dictionary → Context Packs. Entirely on-device.
+
+### Fixed
+
+- **Slack huddles** no longer take the workspace name as the title ("Slack huddle" stands until the notes are written), and no longer attach the dozen-plus people from the open channel's member list as attendees.
+- **Cleaner meeting transcripts and notes.** Backchannel grunts ("mm", "mhm") are dropped so the real conversation reads clearly; the recogniser is biased toward common AI/ML names (Hugging Face, DeepSeek, Sarvam, Qwen, Llama…) so they stop getting mangled; and generic filler follow-ups, garbled run-on action items, and decisions that just repeat an action item are filtered out — along with summaries that used to list their own section names.
+
 ## [1.4.0] - 2026-12-02
 
 ### Added

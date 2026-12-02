@@ -35,10 +35,10 @@ curl -L -o /tmp/Megaphone.dmg https://github.com/Kuberwastaken/megaphone/release
 ```
 
 > [!NOTE]
-> *Recent updates (v1.4.0, see the [changelog](CHANGELOG.md)):*
-> - **Speaker detection (beta, optional download)** — group calls show who's speaking instead of one "Them". On-device, ~14 MB, off until you turn it on in Settings → Meetings.
-> - **Sharper transcripts** — domain terms and names are corrected against what the meeting is actually about ("fresh disk" → "Freshdesk"); fillers and stutters cleaned out.
-> - **Better notes** — summaries cover the whole meeting, with fewer invented or filler action items.
+> *Recent updates (v1.4.1, see the [changelog](CHANGELOG.md)):*
+> - **Context packs for dictation** — domain word sets (software, AI, design, finance…) that switch on by the app you're in, so jargon like "cache", "Kubernetes" or "Hugging Face" comes out right everywhere.
+> - **Speaker detection (beta, optional download)** — group calls show who's speaking instead of one "Them". On-device, ~14 MB.
+> - **Cleaner transcripts & notes** — mangled terms corrected, backchannel/filler removed, Slack huddle fixes.
 
 ## Why I built this
 
