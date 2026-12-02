@@ -137,7 +137,7 @@ actor MeetingSummarizer {
         let model = self.model
         return Self.stream(timeout: 60) { continuation in
             let session = LanguageModelSession(model: model, tools: [], instructions: Self.finalInstructions)
-            let options = GenerationOptions(temperature: 0.2, maximumResponseTokens: 1_300)
+            let options = GenerationOptions(sampling: .greedy, maximumResponseTokens: 1_300)
             for try await snapshot in session.streamResponse(to: prompt, schema: Self.notesSchema, includeSchemaInPrompt: true, options: options) {
                 continuation.yield(Self.notes(from: snapshot.rawContent, state: state, context: context))
             }
@@ -242,7 +242,7 @@ actor MeetingSummarizer {
         let model = self.model
         return Self.stream(timeout: 45) { continuation in
             let session = LanguageModelSession(model: model, tools: [], instructions: instructions)
-            let options = GenerationOptions(temperature: 0.3, maximumResponseTokens: maxTokens)
+            let options = GenerationOptions(sampling: .greedy, maximumResponseTokens: maxTokens)
             for try await snapshot in session.streamResponse(to: prompt, options: options) {
                 continuation.yield(snapshot.content)
             }
@@ -287,7 +287,7 @@ actor MeetingSummarizer {
     }
 
     private func respond(_ session: LanguageModelSession, prompt: String, schema: GenerationSchema, maxTokens: Int) async throws -> GeneratedContent {
-        let options = GenerationOptions(temperature: 0.2, maximumResponseTokens: maxTokens)
+        let options = GenerationOptions(sampling: .greedy, maximumResponseTokens: maxTokens)
         return try await withThrowingTaskGroup(of: GeneratedContent?.self) { group in
             group.addTask {
                 try await session.respond(to: prompt, schema: schema, includeSchemaInPrompt: true, options: options).content
