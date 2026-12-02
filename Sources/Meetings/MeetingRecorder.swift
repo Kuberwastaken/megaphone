@@ -332,7 +332,9 @@ final class MeetingRecorder: ObservableObject {
         // Attendees' names bias recognition toward them ("Priya", not "Pre"); a
         // technical glossary biases it toward "cache"/"Freshdesk"/"MCP" too.
         let names = record.attendees.flatMap { $0.split(separator: " ").map(String.init) }.filter { !$0.contains("@") }
-        let vocabulary = ([config.vocabulary, MeetingVocabulary.technical] + names).filter { !$0.isEmpty }.joined(separator: "\n")
+        // Names and the user's own terms rank first so they survive the term
+        // cap; the general technical glossary is lowest priority.
+        let vocabulary = (names + [config.vocabulary, MeetingVocabulary.technical]).filter { !$0.isEmpty }.joined(separator: "\n")
         let me = MeetingTranscriptionTrack(speaker: .me, localePreference: config.language, vocabulary: vocabulary, meetingStart: startedAt)
         let them = MeetingTranscriptionTrack(speaker: .them, localePreference: config.language, vocabulary: vocabulary, meetingStart: startedAt)
         for track in [me, them] {

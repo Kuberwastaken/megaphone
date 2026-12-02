@@ -114,14 +114,32 @@ enum SpeechAnalyzerService {
     /// wraps them in an `AnalysisContext` so the on-device model is biased
     /// toward the user's names and jargon.
     static func vocabularyContext(from rawVocabulary: String) -> AnalysisContext? {
-        let terms = rawVocabulary
+        let raw = rawVocabulary
             .split { $0 == "," || $0.isNewline }
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        let terms = normalizedContextTerms(raw)
         guard !terms.isEmpty else { return nil }
         let context = AnalysisContext()
         context.contextualStrings[.general] = terms
         return context
+    }
+
+    /// Cleans a biasing term list the way contextual biasing wants it: drop
+    /// empties and overlong strings, de-duplicate case-insensitively keeping the
+    /// first (higher-priority) occurrence, and cap the count so a long glossary
+    /// doesn't dilute the bias. (Mirrors hyprnote's `normalize_keywords`.)
+    static func normalizedContextTerms(_ terms: [String], limit: Int = 60) -> [String] {
+        var seen = Set<String>()
+        var kept: [String] = []
+        for term in terms {
+            guard !term.isEmpty, term.count <= 256 else { continue }
+            let key = term.lowercased()
+            if seen.insert(key).inserted {
+                kept.append(term)
+                if kept.count == limit { break }
+            }
+        }
+        return kept
     }
 
     static func makeTranscriber(locale: Locale) -> SpeechTranscriber {
