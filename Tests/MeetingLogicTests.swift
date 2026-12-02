@@ -29,6 +29,82 @@ enum MeetingLogicTests {
         testCallDebouncer()
         testAutoStartDecision()
         testMeetingCorrection()
+        testDiarizationHarness()
+    }
+
+    private static func testDiarizationHarness() {
+        // Speaker-key round-trip keeps the two track spaces from colliding.
+        expectEqual(DiarSpeakerKey(track: .system, id: "S0").encoded, "R_S0")
+        expectEqual(DiarSpeakerKey(track: .mic, id: "S0").encoded, "M_S0")
+        expectEqual(DiarSpeakerKey(encoded: "R_S1").track, .system)
+        expectEqual(DiarSpeakerKey(encoded: "M_S2").id, "S2")
+        expectEqual(DiarSpeakerKey(encoded: "plain").track, .single)
+
+        // Merge prefixes both tracks; R_ and M_ never clash, sorted by time.
+        let system = DiarResult(
+            segments: [DiarSegment(start: 0, end: 3, speaker: "S0"), DiarSegment(start: 3, end: 6, speaker: "S1")],
+            speakingTimes: ["S0": 3, "S1": 3], embeddings: nil)
+        let mic = DiarResult(
+            segments: [DiarSegment(start: 1, end: 2, speaker: "S0")],
+            speakingTimes: ["S0": 1], embeddings: nil)
+        let merged = MeetingDiarizer.mergeDualTrack(system: system, mic: mic)
+        expectEqual(merged.segments.map(\.speaker), ["R_S0", "M_S0", "R_S1"])
+        expectEqual(Set(merged.speakingTimes.keys), ["R_S0", "R_S1", "M_S0"])
+
+        // Shift moves only the timeline.
+        let shifted = MeetingDiarizer.shiftSegments(mic, by: 10)
+        expectEqual(shifted.segments.first?.start, 11)
+        expectEqual(shifted.speakingTimes["S0"], 1)
+
+        // Overlap assignment, with the bounded nearest-gap fallback.
+        let them = [
+            MeetingSegment(speaker: .them, start: 0.2, end: 2.8, text: "a"),  // overlaps S0
+            MeetingSegment(speaker: .them, start: 3.1, end: 5.9, text: "b"),  // overlaps S1
+            MeetingSegment(speaker: .them, start: 6.5, end: 7.0, text: "c"),  // no overlap, gap 0.5 -> S1
+            MeetingSegment(speaker: .them, start: 30.0, end: 31.0, text: "d"), // gap > 2s -> unlabelled
+        ]
+        let assigned = MeetingDiarizer.assign(them, diarization: MeetingDiarizer.prefixed(system, track: .system))
+        expectEqual(assigned.map(\.speakerLabel), ["R_S0", "R_S1", "R_S1", nil])
+
+        // Dual-track labelling routes them->system, me->mic (never crosses).
+        let all = them + [MeetingSegment(speaker: .me, start: 1.0, end: 1.9, text: "me")]
+        let labelled = MeetingDiarizer.label(all, system: system, mic: mic)
+        let meSeg = labelled.first { $0.speaker == .me }
+        expectEqual(meSeg?.speakerLabel, "M_S0")
+
+        // Consecutive same-speaker turns merge within the gap, break across it.
+        let blocks = MeetingDiarizer.mergeConsecutive([
+            MeetingSegment(speaker: .them, start: 0, end: 2, text: "one", speakerLabel: "R_S0"),
+            MeetingSegment(speaker: .them, start: 3, end: 4, text: "two", speakerLabel: "R_S0"),
+            MeetingSegment(speaker: .them, start: 4, end: 5, text: "three", speakerLabel: "R_S1"),
+        ])
+        expectEqual(blocks.count, 2)
+        expectEqual(blocks.first?.text, "one two")
+
+        // Multi-speaker gate: one dominant voice is not multi; two real voices are.
+        expect(!MeetingDiarizer.isMultiSpeaker(["S0": 60, "S1": 2]), "A 2s blip must not make the room multi-speaker")
+        expect(MeetingDiarizer.isMultiSpeaker(["S0": 30, "S1": 12]), "Two voices over 5s each are multi-speaker")
+
+        // Name acceptance needs both a close match and a margin over the runner-up.
+        expectEqual(MeetingDiarizer.acceptedName(candidates: [("Priya", 0.30), ("Sam", 0.50)], fallback: "R_S0"), "Priya")
+        expectEqual(MeetingDiarizer.acceptedName(candidates: [("Priya", 0.30), ("Sam", 0.33)], fallback: "R_S0"), "R_S0")
+        expectEqual(MeetingDiarizer.acceptedName(candidates: [("Priya", 0.60)], fallback: "R_S0"), "R_S0")
+
+        // Roster pre-match assigns by speaking time only when counts line up.
+        let premapped = MeetingDiarizer.preMatchRoster(
+            mapping: ["R_S0": "R_S0", "R_S1": "R_S1"],
+            speakingTimes: ["R_S0": 10, "R_S1": 40],
+            roster: ["Alex", "Dana"])
+        expectEqual(premapped["R_S1"], "Alex")  // busiest speaker gets the first roster name
+        expectEqual(premapped["R_S0"], "Dana")
+        let unchanged = MeetingDiarizer.preMatchRoster(
+            mapping: ["R_S0": "R_S0"], speakingTimes: [:], roster: ["Alex", "Dana"])
+        expectEqual(unchanged["R_S0"], "R_S0")  // count mismatch -> no guess
+
+        // Friendly default labels.
+        expectEqual(MeetingDiarizer.displayName(for: "M_S0", dominantMicKey: "M_S0"), "You")
+        expectEqual(MeetingDiarizer.displayName(for: "M_S1", dominantMicKey: "M_S0"), "In-room 2")
+        expectEqual(MeetingDiarizer.displayName(for: "R_S2", dominantMicKey: "M_S0"), "Speaker 3")
     }
 
     private static func testCallDebouncer() {

@@ -43,6 +43,12 @@ struct MeetingSegment: Codable, Equatable, Identifiable, Sendable {
     var start: TimeInterval
     var end: TimeInterval
     var text: String
+    /// A refined speaker label from diarization, when available: a specific
+    /// person ("Priya") or a within-track slot ("In-room 2", "Speaker 3").
+    /// `speaker` stays the capture track (me/them) for colouring and echo
+    /// handling; this is the finer identity shown to the reader. Optional so
+    /// meetings saved before diarization keep decoding.
+    var speakerLabel: String?
 }
 
 struct MeetingActionItem: Codable, Equatable, Sendable {

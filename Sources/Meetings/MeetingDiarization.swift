@@ -1,0 +1,294 @@
+import Foundation
+
+// Pure, testable speaker-diarization logic: turning per-track speaker
+// timelines into labelled transcript segments. No audio, no model, no I/O —
+// those plug in on top (an acoustic diarizer on the mic track, an on-screen
+// roster read for remote names). The design follows meeting-transcriber's
+// dual-track approach (MIT), which maps 1:1 onto Megaphone's capture split:
+//
+//   system audio ("them", all remote people mixed) -> track .system, prefix R_
+//   microphone  ("me" + anyone in the user's room) -> track .mic,    prefix M_
+//
+// Diarizing each track on its own and prefixing the labels keeps the two
+// speaker spaces from colliding, so a 12-person hybrid call becomes
+// R_S0…R_Sn (remote) + M_S0…M_Sn (in-room) on one merged timeline. Every
+// function here is a pure value transform so it can be unit-tested in
+// isolation, which is where the hard cases (overlap, gaps, solo calls) live.
+
+/// Which captured track a diarized speaker belongs to.
+enum DiarTrack: String, Codable, Sendable {
+    case mic      // microphone: the user + anyone physically in the room
+    case system   // system audio: the mixed remote participants
+    case single   // a single undifferentiated track (no dual-track merge)
+}
+
+/// A track-scoped speaker identity. The raw `id` from a diarizer is always a
+/// bare slot like "S0"; `encoded` carries the track prefix so `R_S0` (remote)
+/// and `M_S0` (in-room) never clash once merged, and the round-trip is exact.
+struct DiarSpeakerKey: Hashable, Comparable, Sendable {
+    var track: DiarTrack
+    var id: String
+
+    var encoded: String {
+        switch track {
+        case .system: return "R_" + id
+        case .mic: return "M_" + id
+        case .single: return id
+        }
+    }
+
+    init(track: DiarTrack, id: String) {
+        self.track = track
+        self.id = id
+    }
+
+    init(encoded: String) {
+        if encoded.hasPrefix("R_") {
+            self = DiarSpeakerKey(track: .system, id: String(encoded.dropFirst(2)))
+        } else if encoded.hasPrefix("M_") {
+            self = DiarSpeakerKey(track: .mic, id: String(encoded.dropFirst(2)))
+        } else {
+            self = DiarSpeakerKey(track: .single, id: encoded)
+        }
+    }
+
+    static func < (lhs: DiarSpeakerKey, rhs: DiarSpeakerKey) -> Bool { lhs.encoded < rhs.encoded }
+}
+
+/// One stretch of time attributed to one speaker by a diarizer.
+struct DiarSegment: Equatable, Sendable {
+    var start: TimeInterval
+    var end: TimeInterval
+    var speaker: String
+}
+
+/// A diarizer's output for one track: who spoke when, each speaker's total
+/// talk time, and optional voice embeddings for cross-session recognition.
+struct DiarResult: Equatable, Sendable {
+    var segments: [DiarSegment] = []
+    var speakingTimes: [String: TimeInterval] = [:]
+    var embeddings: [String: [Float]]?
+
+    static let empty = DiarResult()
+    var isEmpty: Bool { segments.isEmpty }
+}
+
+enum MeetingDiarizer {
+    /// Longest silence that still counts as the same speaker's turn when
+    /// collapsing consecutive utterances into one readable block.
+    static let mergeGapThreshold: TimeInterval = 2.0
+
+    /// A transcript segment with no overlapping speaker turn is attached to the
+    /// nearest one only within this gap; past it the segment stays unlabelled
+    /// rather than borrowing a speaker from across the meeting. muesli's proven
+    /// value (its `nearestSpeakerMaxGapSeconds`); meeting-transcriber does
+    /// unbounded nearest-gap matching, which is riskier on a long many-person
+    /// call.
+    static let maxFallbackGap: TimeInterval = 2.0
+
+    /// A speaker needs this much total talk time to be considered real, used to
+    /// decide whether a track actually had more than one person on it.
+    static let minSignificantSpeech: TimeInterval = 5.0
+
+    // MARK: Track merge
+
+    /// Re-keys one track's result with its `R_`/`M_` prefix.
+    static func prefixed(_ result: DiarResult, track: DiarTrack) -> DiarResult {
+        func key(_ raw: String) -> String { DiarSpeakerKey(track: track, id: raw).encoded }
+        var embeddings: [String: [Float]]?
+        if let source = result.embeddings {
+            embeddings = Dictionary(uniqueKeysWithValues: source.map { (key($0.key), $0.value) })
+        }
+        return DiarResult(
+            segments: result.segments.map { DiarSegment(start: $0.start, end: $0.end, speaker: key($0.speaker)) },
+            speakingTimes: Dictionary(uniqueKeysWithValues: result.speakingTimes.map { (key($0.key), $0.value) }),
+            embeddings: embeddings
+        )
+    }
+
+    /// Shifts a track's timeline by an offset (to align a mic diarization with
+    /// the canonical clock when the two tracks don't share one). Talk times and
+    /// embeddings are timeline-independent and pass through.
+    static func shiftSegments(_ result: DiarResult, by offset: TimeInterval) -> DiarResult {
+        guard offset != 0 else { return result }
+        var shifted = result
+        shifted.segments = result.segments.map {
+            DiarSegment(start: $0.start + offset, end: $0.end + offset, speaker: $0.speaker)
+        }
+        return shifted
+    }
+
+    /// Prefixes both tracks and merges them into one sorted, non-colliding
+    /// speaker timeline.
+    static func mergeDualTrack(system: DiarResult, mic: DiarResult) -> DiarResult {
+        let a = prefixed(system, track: .system)
+        let b = prefixed(mic, track: .mic)
+        var segments = a.segments + b.segments
+        segments.sort { $0.start < $1.start }
+        var speakingTimes = a.speakingTimes
+        speakingTimes.merge(b.speakingTimes) { lhs, _ in lhs }
+        var embeddings: [String: [Float]]?
+        if a.embeddings != nil || b.embeddings != nil {
+            embeddings = (a.embeddings ?? [:]).merging(b.embeddings ?? [:]) { lhs, _ in lhs }
+        }
+        return DiarResult(segments: segments, speakingTimes: speakingTimes, embeddings: embeddings)
+    }
+
+    // MARK: Transcript assignment
+
+    /// Attaches a speaker label to every transcript segment by maximum temporal
+    /// overlap with the diarization, falling back to the nearest turn within
+    /// `maxFallbackGap`. `names` maps an encoded speaker key to a display name;
+    /// absent, the raw key is used.
+    static func assign(
+        _ transcript: [MeetingSegment],
+        diarization: DiarResult,
+        names: [String: String] = [:],
+        maxFallbackGap: TimeInterval = maxFallbackGap
+    ) -> [MeetingSegment] {
+        transcript.map { seg in
+            var labelled = seg
+            var bestOverlap: TimeInterval = 0
+            var chosen: String?
+            for d in diarization.segments {
+                let overlap = max(0, min(seg.end, d.end) - max(seg.start, d.start))
+                if overlap > bestOverlap {
+                    bestOverlap = overlap
+                    chosen = d.speaker
+                }
+            }
+            if bestOverlap == 0 {
+                var nearest = maxFallbackGap
+                for d in diarization.segments {
+                    let gap: TimeInterval
+                    if seg.end <= d.start { gap = d.start - seg.end }
+                    else if seg.start >= d.end { gap = seg.start - d.end }
+                    else { gap = 0 }
+                    if gap <= nearest { nearest = gap; chosen = d.speaker }
+                }
+            }
+            labelled.speakerLabel = chosen.map { names[$0] ?? $0 }
+            return labelled
+        }
+    }
+
+    /// Diarizes a full transcript: splits segments by capture track, assigns
+    /// each against its own track's diarization, and returns them time-sorted.
+    /// Remote ("them") segments match the system diarization, mic ("me")
+    /// segments the mic diarization — never across tracks.
+    static func label(
+        _ transcript: [MeetingSegment],
+        system: DiarResult,
+        mic: DiarResult,
+        names: [String: String] = [:]
+    ) -> [MeetingSegment] {
+        let them = transcript.filter { $0.speaker == .them }
+        let me = transcript.filter { $0.speaker == .me }
+        let labelledThem = assign(them, diarization: prefixed(system, track: .system), names: names)
+        let labelledMe = assign(me, diarization: prefixed(mic, track: .mic), names: names)
+        return (labelledThem + labelledMe).sorted { $0.start < $1.start }
+    }
+
+    /// Collapses consecutive same-speaker utterances into one block, joining
+    /// their text, when the silence between them is within `mergeGapThreshold`.
+    /// Segments are compared by `speakerLabel` (falling back to the track), so
+    /// run this after `label`.
+    static func mergeConsecutive(_ segments: [MeetingSegment]) -> [MeetingSegment] {
+        guard var current = segments.first else { return [] }
+        func identity(_ s: MeetingSegment) -> String { s.speakerLabel ?? s.speaker.rawValue }
+        var merged: [MeetingSegment] = []
+        for seg in segments.dropFirst() {
+            let gap = seg.start - current.end
+            if identity(seg) == identity(current), gap <= mergeGapThreshold {
+                current.end = seg.end
+                current.text = current.text + " " + seg.text
+            } else {
+                merged.append(current)
+                current = seg
+            }
+        }
+        merged.append(current)
+        return merged
+    }
+
+    // MARK: Multi-speaker gate
+
+    /// The speaker keys on a track with at least `minSeconds` of talk time —
+    /// i.e. the people who really spoke, not a stray fragment.
+    static func significantSpeakers(
+        _ speakingTimes: [String: TimeInterval],
+        minSeconds: TimeInterval = minSignificantSpeech
+    ) -> Set<String> {
+        Set(speakingTimes.filter { $0.value >= minSeconds }.keys)
+    }
+
+    /// Whether a track genuinely had more than one person. A solo call must not
+    /// manufacture speakers from noise, so unless at least two speakers clear
+    /// the talk-time bar the track is treated as one voice. (muesli's gate.)
+    static func isMultiSpeaker(
+        _ speakingTimes: [String: TimeInterval],
+        minSeconds: TimeInterval = minSignificantSpeech
+    ) -> Bool {
+        significantSpeakers(speakingTimes, minSeconds: minSeconds).count > 1
+    }
+
+    // MARK: Naming
+
+    /// Accepts a recognised name only when the closest voice match clears the
+    /// distance threshold AND beats the runner-up by the confidence margin;
+    /// otherwise keeps the raw label so a weak match never mislabels a person.
+    /// (meeting-transcriber's SpeakerMatcher gate.) `candidates` are
+    /// (name, cosineDistance) sorted nearest-first.
+    static func acceptedName(
+        candidates: [(name: String, distance: Float)],
+        threshold: Float = 0.40,
+        confidenceMargin: Float = 0.10,
+        fallback: String
+    ) -> String {
+        guard let best = candidates.first, best.distance < threshold else { return fallback }
+        let runnerUp = candidates.count > 1 ? candidates[1].distance : .greatestFiniteMagnitude
+        return (runnerUp - best.distance >= confidenceMargin) ? best.name : fallback
+    }
+
+    /// Assigns roster names to still-unnamed speaker labels, but only when the
+    /// counts match exactly, pairing the busiest speaker with the first name.
+    /// A pure heuristic bridge from an on-screen/AX roster to diarizer slots;
+    /// when counts disagree it changes nothing rather than guess. Returns the
+    /// updated label→name mapping.
+    static func preMatchRoster(
+        mapping: [String: String],
+        speakingTimes: [String: TimeInterval],
+        roster: [String]
+    ) -> [String: String] {
+        let unnamed = mapping.filter { $0.key == $0.value }.keys   // label maps to itself = unnamed
+        let used = Set(mapping.values)
+        let available = roster.filter { !used.contains($0) }
+        guard !unnamed.isEmpty, unnamed.count == available.count else { return mapping }
+        let ordered = unnamed.sorted { (speakingTimes[$0] ?? 0) > (speakingTimes[$1] ?? 0) }
+        var updated = mapping
+        for (label, name) in zip(ordered, available) { updated[label] = name }
+        return updated
+    }
+
+    /// A friendly default label for a raw diarizer key, used until a real name
+    /// is known: the dominant mic voice is "You", other mic voices are
+    /// "In-room N", remote voices are "Speaker N".
+    static func displayName(for encodedKey: String, dominantMicKey: String?) -> String {
+        let key = DiarSpeakerKey(encoded: encodedKey)
+        switch key.track {
+        case .mic:
+            if let dominant = dominantMicKey, encodedKey == dominant { return "You" }
+            return "In-room " + slotNumber(key.id)
+        case .system:
+            return "Speaker " + slotNumber(key.id)
+        case .single:
+            return encodedKey
+        }
+    }
+
+    /// "S0" -> "1", "S3" -> "4"; any non-slot id passes through.
+    private static func slotNumber(_ id: String) -> String {
+        guard id.hasPrefix("S"), let n = Int(id.dropFirst()) else { return id }
+        return String(n + 1)
+    }
+}
