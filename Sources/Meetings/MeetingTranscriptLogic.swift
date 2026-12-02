@@ -191,9 +191,13 @@ enum MeetingMarkdown {
         // Front matter keeps the file useful to Obsidian, scripts, and agents.
         out.append("---")
         out.append("id: \(record.id.uuidString)")
+        out.append("kind: meeting")
         out.append("title: \(yamlString(record.title))")
         out.append("date: \(dateFormatter.string(from: record.startedAt))")
         out.append("duration_minutes: \(record.durationMinutes)")
+        out.append("template: \(record.template.rawValue)")
+        let tags = hashtags(in: record.notes?.allText ?? [])
+        if !tags.isEmpty { out.append("tags: [" + tags.map(yamlString).joined(separator: ", ") + "]") }
         if let app = record.sourceApp { out.append("app: \(yamlString(app))") }
         if let event = record.calendarEventTitle { out.append("calendar_event: \(yamlString(event))") }
         if !record.attendees.isEmpty {
@@ -211,6 +215,7 @@ enum MeetingMarkdown {
             }
         }
         out.append("source: Megaphone")
+        out.append("provenance: \(provenance(for: record.status))")
         out.append("---")
         out.append("")
         out.append("# \(record.title)")
@@ -266,6 +271,29 @@ enum MeetingMarkdown {
             }
         }
         return out.joined(separator: "\n").trimmingCharacters(in: .newlines) + "\n"
+    }
+
+    /// `#hashtags` found in note text, deduped case-insensitively (vexa's tag
+    /// convention), so the folder is filterable by topic.
+    static func hashtags(in texts: [String]) -> [String] {
+        var seen = Set<String>()
+        var tags: [String] = []
+        for text in texts {
+            for token in text.split(whereSeparator: { $0 == " " || $0.isNewline }) where token.hasPrefix("#") {
+                let tag = token.dropFirst().prefix { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
+                guard tag.count >= 2 else { continue }
+                if seen.insert(tag.lowercased()).inserted { tags.append(String(tag)) }
+            }
+        }
+        return tags
+    }
+
+    /// Which on-device model produced the notes, recorded so a reader or agent
+    /// knows the source (screenpipe's provenance idea).
+    static func provenance(for status: MeetingNotesStatus) -> String {
+        status == .transcriptOnly
+            ? "transcript only (on-device model unavailable)"
+            : "on-device (Apple Foundation Models)"
     }
 
     static func actionItemLine(_ item: MeetingActionItem) -> String {

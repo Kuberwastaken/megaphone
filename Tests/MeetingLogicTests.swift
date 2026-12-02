@@ -36,6 +36,22 @@ enum MeetingLogicTests {
         testTermCorrection()
         testPhoneticCorrection()
         testTranscriptCleanup()
+        testFrontmatterExtras()
+    }
+
+    private static func testFrontmatterExtras() {
+        expectEqual(MeetingMarkdown.hashtags(in: ["Shipped the #launch and #q3-planning", "more on #launch"]),
+                    ["launch", "q3-planning"])
+        expectEqual(MeetingMarkdown.hashtags(in: ["no tags here"]), [])
+        expectEqual(MeetingMarkdown.provenance(for: .ready), "on-device (Apple Foundation Models)")
+        expectEqual(MeetingMarkdown.provenance(for: .transcriptOnly), "transcript only (on-device model unavailable)")
+        // Full render carries the new keys.
+        var record = MeetingRecord(title: "Launch sync", startedAt: Date())
+        record.notes = MeetingNotes(title: "Launch sync", summary: "Shipped #launch", sections: [], decisions: [], actionItems: [], followUps: [])
+        let md = MeetingMarkdown.render(record, includeTranscript: false)
+        expect(md.contains("kind: meeting"), "kind in frontmatter")
+        expect(md.contains("template: standard"), "template in frontmatter")
+        expect(md.contains("provenance:"), "provenance in frontmatter")
     }
 
     private static func testTranscriptCleanup() {
