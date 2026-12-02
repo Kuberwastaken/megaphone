@@ -42,17 +42,21 @@ const firstBullet = String(release.body || "")
   .map(line => line.trim())
   .find(line => /^[-*]\s+/.test(line))
   ?.replace(/^[-*]\s+/, "")
+  // Strip Markdown so the website demo shows clean prose, not literal
+  // asterisks/backticks/link syntax.
+  .replace(/\*\*([^*]+)\*\*/g, "$1")
+  .replace(/\*([^*]+)\*/g, "$1")
+  .replace(/`([^`]+)`/g, "$1")
   .replace(/\[([^\]]+)]\([^\)]+\)/g, "$1")
   .replace(/\s*\(#\d+\)\s*$/, "")
   .trim();
 const fallbackHighlight = `Megaphone ${version} is now available.`;
 const rawHighlight = firstBullet || fallbackHighlight;
-const highlight = rawHighlight.length > 210
-  ? `${rawHighlight.slice(0, 207).replace(/\s+\S*$/, "")}…`
-  : rawHighlight;
-const summary = rawHighlight.length > 125
-  ? `${rawHighlight.slice(0, 122).replace(/\s+\S*$/, "")}…`
-  : rawHighlight;
+// Cut at sentence boundaries, never mid-word — so the demo reads as finished
+// copy instead of trailing off with an ellipsis.
+const sentences = rawHighlight.split(/(?<=[.!?])\s+/).filter(Boolean);
+const highlight = (sentences.slice(0, 2).join(" ") || rawHighlight).trim();
+const summary = (sentences[0] || rawHighlight).trim();
 const releaseDate = new Intl.DateTimeFormat("en-US", {
   month: "long",
   day: "numeric",

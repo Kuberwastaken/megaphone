@@ -75,6 +75,7 @@
   }
 
   applyGlass(nav,navConfig);applyGlass(lens,lensConfig);nav.querySelectorAll('.nav-github,.nav-download').forEach(control=>applyGlass(control,lensConfig));
+  document.querySelectorAll('.hero-button').forEach(control=>applyGlass(control,lensConfig));
 
   const threshold=6,overshoot=22;let active=Math.max(0,items.findIndex(item=>item.classList.contains('active'))),target=active,pointer=null,startX=0,startY=0,dragging=false,itemWidth=0,finishTimer;
   const metrics=index=>({left:items[index].offsetLeft,width:items[index].offsetWidth,center:items[index].offsetLeft+items[index].offsetWidth/2});
