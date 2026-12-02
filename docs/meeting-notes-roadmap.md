@@ -1,9 +1,16 @@
 # Meeting notes — roadmap (beta)
 
 Meeting notes ship **off by default** (Settings → Meetings). They work well for
-a clean 1:1 but need work for long, multi-person, hybrid-room calls. This is the
-plan, informed by the open-source tools we borrow from (meeting-transcriber,
-FluidAudio, Muesli, anarlog/Hyprnote, Meetily).
+a clean 1:1 but need work for long, multi-person, hybrid-room calls. This plan
+is grounded in a deep read of five local-first meeting apps (clones kept in the
+gitignored `refs/`): **Hyprnote** (fastrepl/hyprnote, the SOTA bar — same
+Apple SpeechAnalyzer + Foundation Models + dual-track spine as us),
+**meeting-transcriber** (MIT), **FluidAudio** (Apache-2.0), **muesli** (MIT),
+and **Meetily** (MIT).
+
+The guiding finding: Megaphone already shares Hyprnote's architecture, so the
+wins are mostly harness/prompt work plus one optional model download — not a
+rewrite.
 
 ## Known limits today
 
@@ -15,72 +22,110 @@ FluidAudio, Muesli, anarlog/Hyprnote, Meetily).
   HFP mics (16 kHz mono). This is the ceiling of Apple's on-device
   `SpeechTranscriber`, not a config bug — there's no larger local model.
 - **Notes** lean on Apple Foundation Models (~3B). We do the heavy lifting in the
-  harness: rolling digest, deterministic cleanup, filler/hallucination filters,
-  owner grounding. The small model still over-weights the start of long meetings
-  and invents generic items when the audio is unclear.
+  harness.
 
-## Diarization plan (who is speaking)
+## Done
 
-macOS 26 has **no** on-device speaker-diarization API, so this needs either a
-bundled model or a UI signal. Phased, cheapest first:
+- Off by default; generic-filler/garbled-item filters; even-coverage summary
+  prompt (shipped 1.3.2).
+- **Greedy sampling** for notes (Hyprnote parity) — deterministic, less invention.
+- **Pure dual-track diarization harness** (`MeetingDiarization.swift`, tested):
+  `R_`/`M_` track prefixing, overlap assignment, consecutive-merge, the
+  multi-speaker gate, name-acceptance gate, roster pre-match. This is the
+  backbone the sources below feed into.
 
-1. **Remote names from the screen (no model, no extension).** We already hold
-   Screen Recording (for window titles), so capture the meeting window
-   (ScreenCaptureKit) and OCR it on-device with Vision (`VNRecognizeTextRequest`).
-   - *First cut:* read the visible name labels → a **roster** of who's on screen,
-     fed to the small model so it attaches real names to "Them" instead of
-     guessing, and to the name picker.
-   - *Then:* detect the highlighted/active tile (Meet's speaking ring, Zoom's
-     yellow border) by sampling tile-border colours, giving a named
-     active-speaker stream to correlate with the "them" transcript by time
-     overlap. This is the fragile part (grid vs spotlight view, truncated names),
-     so treat it as best-effort on top of the roster.
-   - A Chrome extension (anarlog's `meeting-speakers.js`: reads the DOM
-     `data-participant-*` + speaking-ring directly) is the *more reliable*
-     Meet-only fallback if OCR proves too flaky, but it's a separate component
-     and Chrome-only, so it's not the default. Meet's DOM/ring are **not** in the
-     macOS Accessibility tree, which is why reading pixels (or injecting a script)
-     is required rather than `AXUIElement`.
-   - Zoom/Teams also expose the roster once via Accessibility
-     (meeting-transcriber `ParticipantReader`); live Zoom attribution isn't in AX.
-2. **In-room speakers (acoustic, mic track only) — an optional download.** No UI
-   signal exists, so this must be acoustic: an end-to-end CoreML diarizer —
-   LS-EEND (≤10 speakers) or Sortformer (≤4), ~100–200 MB, CPU+ANE — run on the
-   mic track to split `M_0, M_1, …`. **Ship it as an opt-in model download**
-   ("Download speaker detection" in Meeting settings), reusing the same
-   on-demand asset pattern as the speech models, so the base app stays lean and
-   only people who need in-room splitting pay the size. Gate it like Muesli
-   (`SpeakerAttribution.localDiarization`): if only one voice has ≥5 s, keep the
-   whole track as "You" — never manufacture speakers in a solo call. Name slots
-   via a short enrollment or self-intros.
-3. **Cross-session memory.** WeSpeaker 256-d centroids per enrolled person in a
-   local `speakers.json` (meeting-transcriber `SpeakerMatcher`, ~0.40 threshold)
-   so returning colleagues auto-name.
+## Diarization — layered, cheapest first (Hyprnote's strategy)
 
-FluidAudio is Apache-2.0 and its models download/bundle freely, but it's
-SPM-only, so a plain-`swiftc` build must bundle the `.mlmodelc` files and drive
-them with the system CoreML framework directly (reimplementing its glue).
+Name speakers with the cheapest reliable signal, and only reach for a model when
+nothing cheaper works:
 
-### Pure, testable building blocks (do these first, model-agnostic)
+1. **Capture source (free, live).** mic → "You", system → "Them". Already done;
+   near-perfect for 1:1s. This is why our dual-track split already does half the
+   diarization.
+2. **Calendar 1:1 shortcut (free).** Exactly one other calendar participant →
+   name "Them" with that person. Already done (`remoteSpeakerName`).
+3. **Meeting-app roster + active speaker via Accessibility (no model, no
+   screenshot).** All three serious apps read the meeting window's **AX tree**,
+   not screenshot-OCR: Hyprnote's `AXSnapshotReader` (read-only static
+   text/labels/URLs, bounded walk ≤1500 nodes / depth 40 / 0.4s deadline, scoped
+   to the call window), meeting-transcriber's `ParticipantReader` (per-element
+   `AXUIElementSetMessagingTimeout`, 2s budget, panel-id → list/table → window
+   title fallback), muesli's `kAXDocumentAttribute` browser-URL read. For
+   **Google Meet** the AX web area also exposes the active-speaker cue
+   (Hyprnote compensates ~500 ms of lag). Correlate names to the "them"
+   transcript by time overlap, and **name a whole voice by vote, never
+   word-by-word** (Hyprnote `NAME_SHARE = 0.6`, so a backchannel can't flip a
+   sentence). Screenshot + Vision OCR (muesli's `ScreenContextCapture` recipe)
+   is the **fallback** when AX is empty; safe for us because we capture system
+   audio via a CoreAudio tap, not an `SCStream` (muesli hit a hard conflict
+   there and had to migrate to a tap — we already have the tap).
+4. **Acoustic diarization — an optional model download** (the long pole). Needed
+   only for in-room speakers on the mic track, where no UI signal exists. Port
+   Hyprnote's/FluidAudio's **pyannote** pipeline to Swift + CoreML:
+   - **Models (license-safe): pyannote segmentation-3.0 (MIT) + WeSpeaker
+     (Apache-2.0).** Avoid Sortformer (NVIDIA Open Model License) despite it
+     being a simpler single graph. Bundle/download the `.mlmodelc` dirs from HF
+     `FluidInference/speaker-diarization-coreml` at the pinned revision
+     `df2625ac79a7ac6b65ad868fee6d80f320da4232`. Ship as an **opt-in download**
+     ("Download speaker detection" in Meeting settings), reusing the on-demand
+     asset pattern, so the base app stays lean.
+   - **Tensor contract** (drive via plain CoreML, no SPM):
+     segmentation in `audio [1,1,160000]` f32 (10 s @ 16 kHz) → `segments
+     [1,589,7]` powerset logits → argmax + decode `[[],[0],[1],[2],[0,1],[0,2],
+     [1,2]]` → `[589,3]` binary; WeSpeaker in `waveform [3,160000]` + `mask
+     [3,589]` (slot 0 only, loop-padded) → `embedding [3,256]`, take `[0..256]`.
+     Pyannote takes **raw audio**, so we avoid the bit-exact NeMo mel — the
+     single hardest porting risk.
+   - **Clustering** (pure Accelerate, transcribe FluidAudio `SpeakerManager`):
+     L2-normalize, cosine distance, agglomerative/centroid assignment. Knobs
+     (Hyprnote `pyannote-local`): clustering threshold **0.7045**,
+     `min_cluster_seconds = 12`, embeddings from **clean non-overlapped frames
+     only**, majority-vote reconstruction, words → max-overlap speaker.
+   - **Gate** (muesli, already in our harness): a mic voice must own ≥5 s before
+     the track splits; else keep the whole track as "You".
+   - **Compute units** (muesli `DiarizerRuntimePolicy`): default
+     `MLComputeUnits.all`; drop to `.cpuAndNeuralEngine` on Apple M1 + macOS
+     15.1.x (MPSGraph/Metal load crash); persist a pre-load marker to detect a
+     mid-load SIGABRT. Verify on macOS 26.
+5. **Cross-session voiceprints (later).** WeSpeaker 256-d centroids per enrolled
+   person in a local `speakers.json`; name-acceptance gate = cosine **< 0.40**
+   AND **≥ 0.10** margin over runner-up (meeting-transcriber), or Hyprnote's
+   `MIN_UNIQUE_SCORE 0.62 / MIN_UNIQUE_MARGIN 0.08`. So a colleague auto-names
+   next time. Mine exemplars from clean 1.5–10 s single-speaker spans.
 
-From meeting-transcriber `DiarizationProcess.swift` / Muesli `SpeakerAttribution.swift`:
+## Notes quality
 
-- Overlap-based transcript↔speaker assignment (sum overlap per speaker; nearest
-  within 2 s as fallback).
-- Dual-track merge: `R_`/`M_` prefixing, mic-timeline shift, consecutive-speaker
-  merge (2 s gap).
-- The "is the room really multi-speaker" gate (≥5 s per voice, else collapse to
-  one).
-- Cosine-distance centroid assignment (thresholds ~0.65 assign / 0.45 update,
-  EMA centroid, ≤50 FIFO) for when embeddings exist.
-- UI active-speaker event → `[start, end, name]` interval reducer.
+- **Map-reduce the final summary** over even-sized transcript windows (Meetily's
+  `rough_token_count = ceil(chars*0.35)`, chunk at `context−300`, ~100 overlap,
+  snap to sentence then word), map each window to structured notes, then reduce.
+  Fixes the start-bias better than the rolling digest alone, and beats Hyprnote,
+  which sends the whole transcript in one shot and breaks past ~15 min on a 4k
+  model. Scale output section budget by transcript length (Hyprnote
+  `summary_length_policy`: ~6k chars → 2–4 sections, 30k → 5–8).
+- **Fixed-section templates** as the anti-recency lever (Hyprnote): force
+  Decisions / Action Items / Next Steps sections so the model must cover the
+  whole meeting. We already have `MeetingTemplate.sections`; use them in the
+  final pass even for `.standard`.
+- **Confidence-aware extraction**: add `.transcriptionConfidence` to the
+  transcriber and have the summarizer include fewer items from low-confidence
+  (garbled) spans instead of inventing.
+- **Transcript-patch** (Hyprnote): a conservative `replace`-only RFC-6902 JSON
+  Patch pass to fix ASR errors without rewriting — safe for a small model.
+- **Reasoning-strip** post-processing (Meetily `clean_llm_markdown_detailed`):
+  strip `<think>` envelopes / code fences, reject output that still leaks them.
 
-These let us build and unit-test the whole labeling/merge harness now and swap in
-the embedding or UI source later.
+## Other fixes still open
 
-## Notes quality backlog
+- **Meet call-end detection**: end the meeting when the browser's meeting
+  window/tab is gone or its URL/title no longer indicates an active call (reuse
+  muesli's `kAXDocumentAttribute` URL read / `isMeetingURL`), even if the mic
+  stays held.
+- **Auto-dismiss** the finished overlay after a timeout unless the user interacts.
 
-- Map-reduce the final summary over evenly-sized transcript chunks (Yogurt's
-  approach) for even coverage, instead of only the early-weighted rolling digest.
-- Confidence-aware extraction: fewer items when `transcriptionConfidence` is low.
-- Better action-item/decision grounding against the transcript.
+## Licensing notes
+
+FluidAudio code is Apache-2.0; pyannote segmentation-3.0 MIT (gated download),
+WeSpeaker Apache-2.0, Silero VAD MIT. meeting-transcriber / muesli / Meetily are
+MIT. Sortformer is NVIDIA Open Model License — not used. Behavioral references
+only (don't copy GPL): hyprnote's speaker-naming derived from Char (GPL-3.0),
+reimplemented clean — we do the same.
