@@ -88,7 +88,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.```
 
 ## FluidAudio (Apache-2.0)
 
-The on-device speaker-diarization pipeline in `Sources/Meetings/MeetingDiarizerEngine.swift` and the cosine-centroid speaker clustering in `Sources/Meetings/MeetingDiarization.swift` are a Swift/CoreML port, with modifications, of FluidAudio's pyannote diarization (segmentation powerset decode, clean-frame WeSpeaker embedding extraction, and `SpeakerManager` clustering thresholds). Copyright FluidInference, licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). https://github.com/FluidInference/FluidAudio
+The on-device speaker-diarization pipeline in `Sources/Meetings/MeetingDiarizerEngine.swift` and the cosine-centroid speaker clustering in `Sources/Meetings/MeetingDiarization.swift` are a Swift/CoreML port, with modifications, of FluidAudio's pyannote diarization (segmentation powerset decode, clean-frame WeSpeaker embedding extraction, and `SpeakerManager` clustering thresholds). The fuzzy-match similarity (normalized and length-penalized Levenshtein) and vocabulary candidate-matching/gating in `Sources/Meetings/MeetingPhonetics.swift` are likewise adapted from FluidAudio's `VocabularyRescorer`. Copyright FluidInference, licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). https://github.com/FluidInference/FluidAudio
 
 ## Speaker-diarization models — pyannote & WeSpeaker
 

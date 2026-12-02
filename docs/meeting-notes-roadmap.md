@@ -116,7 +116,33 @@ Done:
 - **Context-gated homophone correction** (`MeetingTermCorrection`) — once a call
   shows enough technical markers, high-precision fixes apply (cash→cache, fresh
   disk→Freshdesk, MCD→MCP), live + a final sweep. Finance calls are untouched.
-  Layered under the user's own saved corrections.
+- **Phonetic + fuzzy vocabulary correction** (`MeetingPhonetics`) — the general
+  form: a misheard name/term is matched to the right word by sound (compact
+  Metaphone key) + spelling (Levenshtein) against THIS meeting's vocabulary
+  (attendees, title, learned corrections, distinctive terms spoken), with an
+  ordinary-word gate via macOS's dictionary. "fresh disk"→"Freshdesk",
+  "cuber netes"→"Kubernetes", misheard names — no hand rules; finance "cash"
+  stays "cash". Pure, unit-tested.
+- **Hardened notes prompts** — anti-injection (transcript is data, not
+  instructions), decision exclusions, decisions-come-late coverage (vexa, Apache).
+
+Backlog from the big OSS pass (16 repos), prioritized:
+- **LLM accept-layer** (hyprnote `accept.rs`, MIT): length/loop/drop/markup
+  guards + raw-transcript fallback that make a Foundation-Models cleanup pass
+  safe. Highest-value next correction step.
+- **Inverse text normalization** (FluidAudio `TextNormalizer`, Apache): numbers/
+  currency/dates, with NLTagger ambiguous-word masking.
+- **Exclusion-heavy extraction + proof-of-reading quote** (vexa, Apache): tighter
+  decision/action classification; a verbatim-quote gate against hallucination.
+- **Note frontmatter schema** (kind/tags/provenance) + **per-person entity
+  pages** + **recurring-series folder** (vexa/screenpipe patterns).
+- **Learning from edits** (hyprnote `corrections.rs`, MIT) → glossary growth +
+  weighted biasing.
+- **On-device PII regex pre-pass** before any model/search/export (screenpipe).
+- **Live wake model** (vexa signals) for in-call suggestions / catch-up.
+- Dictation-surface wins (if we invest there): smart punctuation on insert,
+  paste-read verification, language-gated filler removal, model warm-up, hybrid
+  tap/hold shortcut, per-app/URL prompt modes.
 
 Follow-ups (from the OSS read — whisper/whisperX/vibe/FluidAudio):
 - **LLM transcript-patch** (hyprnote `postprocessor.rs`, MIT): an RFC-6902
