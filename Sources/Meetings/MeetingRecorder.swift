@@ -310,7 +310,10 @@ final class MeetingRecorder: ObservableObject {
         // so a call that isn't the nearby event never inherits the wrong people.
         let event = useCalendar ? MeetingCalendar.currentEvent(app: app) : nil
         let match = event.map { CalendarMatch(title: $0.title, attendees: $0.attendees, seriesID: $0.seriesID) }
-        let windowTitle = app.flatMap { MeetingWindowTitle.current(for: $0) }
+        // Slack's window title is the workspace name ("Razorpay Software
+        // Limited"), never the huddle — skip it so the generic "Slack huddle"
+        // title stands until the AI retitles from the transcript.
+        let windowTitle = app.flatMap { $0.id == "slack" ? nil : MeetingWindowTitle.current(for: $0) }
         let identity = MeetingTitleResolver.resolve(
             event: match, windowTitle: windowTitle,
             fallback: Self.genericTitle(app: app, at: startedAt)
@@ -419,7 +422,10 @@ final class MeetingRecorder: ObservableObject {
     /// is still recording and still has no attendees. A no-op without
     /// Accessibility permission, so it never blocks or prompts mid-call.
     private func readScreenRosterIfNeeded(app: MeetingApp?) {
-        guard let app, current?.attendees.isEmpty == true else { return }
+        // Slack is excluded: its window exposes the channel's member list (often
+        // a dozen-plus people), not the handful actually in the huddle, so an AX
+        // read there attaches the wrong attendees. Better none than wrong.
+        guard let app, app.id != "slack", current?.attendees.isEmpty == true else { return }
         let bundleIDs = app.bundleIDs
         Task.detached(priority: .utility) { [weak self] in
             try? await Task.sleep(for: .seconds(6))
@@ -812,6 +818,10 @@ final class MeetingRecorder: ObservableObject {
     }
 
     private static func genericTitle(app: MeetingApp?, at date: Date) -> String {
+        // Slack's window is the workspace/channel, not a meeting — don't let it
+        // become the title. "Slack huddle" is a clean placeholder the AI retitles
+        // from what was actually said.
+        if app?.id == "slack" { return "Slack huddle" }
         let formatter = DateFormatter()
         formatter.dateFormat = "h:mm a"
         return "\(app?.displayName ?? "Meeting") call at \(formatter.string(from: date))"
