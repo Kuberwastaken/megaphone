@@ -101,6 +101,10 @@ Speaker detection is an optional, user-initiated download. When enabled, Megapho
 
 Design and pipeline reference (re-implemented, not copied) for the layered diarization strategy, the summarization prompt structure, and greedy on-device generation. https://github.com/fastrepl/hyprnote
 
+## VoiceInk (GPL-3.0 — behavioral reference only)
+
+The context-pack idea of selecting vocabulary by the frontmost app and browser URL (`Sources/ContextPack.swift`) was informed by VoiceInk's per-app "mode" resolution and trigger-template app/website bundling. No VoiceInk source was copied; the resolver, URL matcher, and pack catalog are a clean-room reimplementation. VoiceInk is licensed under the GNU General Public License v3.0. https://github.com/Beingpax/VoiceInk
+
 ## AndroidLiquidGlass (Apache-2.0)
 
 The rounded-rect SDF, its gradient, and the edge profile in `Sources/LiquidGlass.swift` are ported from https://github.com/Kyant0/AndroidLiquidGlass, Copyright 2025 Kyant, licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0).
