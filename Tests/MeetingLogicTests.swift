@@ -35,6 +35,16 @@ enum MeetingLogicTests {
         testSpeakerClusters()
         testTermCorrection()
         testPhoneticCorrection()
+        testTranscriptCleanup()
+    }
+
+    private static func testTranscriptCleanup() {
+        expectEqual(MeetingTranscriptCleanup.clean("Um, so the the cache is ready"), "So the cache is ready")
+        expectEqual(MeetingTranscriptCleanup.clean("I I think uh we should ship"), "I think we should ship")
+        expectEqual(MeetingTranscriptCleanup.clean("yeah [inaudible] let's go"), "Yeah let's go")
+        expectEqual(MeetingTranscriptCleanup.clean("Um."), "")
+        // A real word that merely contains a filler substring is untouched.
+        expectEqual(MeetingTranscriptCleanup.clean("the summary is humming"), "The summary is humming")
     }
 
     private static func testPhoneticCorrection() {

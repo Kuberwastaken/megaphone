@@ -496,6 +496,10 @@ final class MeetingRecorder: ObservableObject {
         technicalMarkers.formUnion(MeetingTermCorrection.markerHits(in: segment.text))
         if !contextIsTechnical, MeetingTermCorrection.isTechnical(hits: technicalMarkers) { contextIsTechnical = true }
         if contextIsTechnical { segment.text = MeetingTermCorrection.correct(segment.text) }
+        // Drop fillers, stutters, and ASR artifacts; a line that was only
+        // filler ("Um.") becomes empty and isn't worth keeping.
+        segment.text = MeetingTranscriptCleanup.clean(segment.text)
+        guard !segment.text.isEmpty else { return }
         current?.segments.append(segment)
         // While finishing, the final flush owns the rolling notes.
         if phase == .recording { scheduleFold() }

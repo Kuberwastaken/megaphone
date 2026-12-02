@@ -342,6 +342,45 @@ enum MeetingTermCorrection {
     }
 }
 
+/// Deterministic, safe cleanup of a spoken line before it becomes notes:
+/// drop universal filler words, collapse stutters/immediate repeats, and strip
+/// speech-recognition artifacts. No model, no language guess beyond fillers
+/// that are filler in every language ("uh", "um", "hmm"), so it never eats a
+/// real word. Pure and tested.
+enum MeetingTranscriptCleanup {
+    /// Fillers that are safe to remove regardless of language (Handy's
+    /// UNIVERSAL_FILLER_WORDS). Deliberately excludes "er"/"mm"/"a" and the
+    /// affirmation "uh-huh", which carry meaning or collide with real words.
+    static let fillers: Set<String> = ["uh", "uhh", "uhm", "um", "umm", "erm", "hmm", "hmmm", "mmm"]
+
+    static func clean(_ text: String) -> String {
+        // Strip bracketed ASR artifacts: [inaudible], (music), <noise>.
+        var stripped = text
+        for pattern in [#"\[[^\]]*\]"#, #"\([^)]*\)"#, #"<[^>]*>"#] {
+            stripped = stripped.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        }
+        var kept: [MeetingPhoneticCorrector.Token] = []
+        for token in MeetingPhoneticCorrector.tokenize(stripped) {
+            if token.isWord {
+                let lower = token.letters.lowercased()
+                if fillers.contains(lower) { continue }                                  // drop filler + its trailing sep
+                if let last = kept.last(where: \.isWord), last.letters.lowercased() == lower { continue }  // immediate repeat
+                kept.append(token)
+            } else if !kept.isEmpty {
+                kept.append(token)                                                       // keep interior separators, drop leading ones
+            }
+        }
+        var result = kept.map(\.text).joined()
+        result = result.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+        result = result.replacingOccurrences(of: #"\s+([,.!?;:])"#, with: "$1", options: .regularExpression)
+        result = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let first = result.first, first.isLowercase {                                 // an utterance starts with a capital
+            result = result.prefix(1).uppercased() + result.dropFirst()
+        }
+        return result
+    }
+}
+
 /// Domain vocabulary fed to the recognizer so it leans toward the right words
 /// before it mishears them. Combined with the user's own terms and the meeting
 /// attendees at the start of a call.
