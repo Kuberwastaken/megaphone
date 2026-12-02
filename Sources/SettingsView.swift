@@ -1315,6 +1315,7 @@ struct MicrophoneOptionRow: View {
 struct DictionarySettingsView: View {
     @EnvironmentObject private var appState: AppState
     @StateObject private var store = DictionaryStore.shared
+    @StateObject private var packStore = ContextPackStore.shared
     @State private var newTerm = ""
     @State private var searchText = ""
     @State private var addError: String?
@@ -1386,6 +1387,31 @@ struct DictionarySettingsView: View {
                         Text("Megaphone notices likely names and uncommon terms over time. New words start as suggestions and become active after they appear in three successful dictations; you can add, dismiss, disable, or remove them at any time.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                    }
+                }
+
+                SettingsCard("Context Packs", icon: "square.stack.3d.up.fill") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Domain word sets that switch on by the app you're dictating into — the software pack in your editor, design in Figma — so jargon like \u{201C}cache\u{201D}, \u{201C}Kubernetes\u{201D} or \u{201C}Freshdesk\u{201D} comes out right. Turn a pack off, or mark one \u{201C}Always\u{201D} to use it everywhere. Everything stays on this Mac.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ForEach(packStore.packs) { pack in
+                            HStack(spacing: 10) {
+                                Toggle(pack.name, isOn: Binding(
+                                    get: { pack.enabled },
+                                    set: { packStore.setEnabled($0, for: pack.id) }
+                                ))
+                                Spacer()
+                                Toggle("Always", isOn: Binding(
+                                    get: { pack.alwaysOn },
+                                    set: { packStore.setAlwaysOn($0, for: pack.id) }
+                                ))
+                                .toggleStyle(.checkbox)
+                                .controlSize(.small)
+                                .disabled(!pack.enabled)
+                                .help("Use this pack in every app, not only the ones it matches")
+                            }
+                        }
                     }
                 }
 
