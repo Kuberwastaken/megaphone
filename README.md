@@ -35,12 +35,10 @@ curl -L -o /tmp/Megaphone.dmg https://github.com/Kuberwastaken/megaphone/release
 ```
 
 > [!NOTE]
-> *Recent updates (v1.3.2, see the [changelog](CHANGELOG.md)):*
-> - **Meeting notes now start off** — it's still being refined for long, multi-person calls; turn it on from Settings → Meetings.
-> - **Mic + naming fixes** — your side keeps recording across a headset switch, and one-on-ones show the other person's name.
-> - **Meeting notes (beta)** — Megaphone notices your Zoom, Meet, Teams, and FaceTime calls and takes notes on its own, on your Mac: summary, decisions, action items, and the full transcript, filed as Markdown your agents can read.
-> - **Liquid Glass redesign** — a Control Center–style menu bar panel and a rounder, translucent Settings window for macOS 26.
-> - **Fix a misheard word once** — correct it in a meeting transcript and Megaphone remembers it for dictation and future meetings.
+> *Recent updates (v1.4.0, see the [changelog](CHANGELOG.md)):*
+> - **Speaker detection (beta, optional download)** — group calls show who's speaking instead of one "Them". On-device, ~14 MB, off until you turn it on in Settings → Meetings.
+> - **Sharper transcripts** — domain terms and names are corrected against what the meeting is actually about ("fresh disk" → "Freshdesk"); fillers and stutters cleaned out.
+> - **Better notes** — summaries cover the whole meeting, with fewer invented or filler action items.
 
 ## Why I built this
 

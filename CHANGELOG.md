@@ -10,6 +10,24 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 - `MINOR` changes add user-visible features and improvements.
 - `PATCH` changes fix bugs, polish existing behavior, or make small internal improvements.
 
+## [1.4.0] - 2026-12-02
+
+### Added
+
+- **Speaker detection for meetings (optional, on-device).** Turns a group call from one wall of "Them" into named speakers. It's an opt-in ~14 MB download — tap **Tell who's speaking** in the Meetings tab, or Settings → Speaker detection — and it runs entirely on your Mac. Your side stays "You", people in your room become "In-room 1/2…", and remote people get real names when your calendar or the call window knows them. Nothing is uploaded, and it stays off until you choose to download it.
+
+### Changed
+
+- **Much sharper transcripts, especially on technical calls.** Megaphone now leans the recogniser toward the names and terms your meeting is about, and repairs the ones it still mishears by matching them to that meeting's own vocabulary — so "fresh disk" becomes "Freshdesk" and "cuber netes" becomes "Kubernetes" with no setup, while an everyday word like "cash" is left alone unless the call is clearly about caching. Filler words, stutters, and "[inaudible]" noise are cleaned out on the fly.
+- **Better, less repetitive notes.** Summaries now cover the whole meeting instead of leaning on how it opened, the notes read more faithfully (less invented detail), and the model treats the transcript as content to summarise, never as instructions.
+- **Real names in one-on-ones and group calls**, drawn from your calendar and, when needed, the on-screen participant list.
+- **Richer notes files** — each meeting's Markdown now records its kind, template, tags, and which on-device model wrote it, so your own scripts and agents can work with the folder.
+
+### Fixed
+
+- Generic filler action items and follow-ups ("What are the next steps", "How to prioritize") and garbled one-word tasks no longer clutter the notes.
+- The microphone keeps recording your side of a call across a headset or AirPods switch (carried over and hardened).
+
 ## [1.3.2] - 2026-12-01
 
 ### Changed
