@@ -379,7 +379,12 @@ enum MeetingTranscriptCleanup {
     /// Fillers that are safe to remove regardless of language (Handy's
     /// UNIVERSAL_FILLER_WORDS). Deliberately excludes "er"/"mm"/"a" and the
     /// affirmation "uh-huh", which carry meaning or collide with real words.
-    static let fillers: Set<String> = ["uh", "uhh", "uhm", "um", "umm", "erm", "hmm", "hmmm", "mmm"]
+    static let fillers: Set<String> = [
+        "uh", "uhh", "uhm", "um", "umm", "erm", "hmm", "hmmm",
+        // Backchannel grunts: whole lines of these ("Mm-", "Mm.", "Mhm") are
+        // noise that buries the real conversation, so they're dropped too.
+        "mm", "mmm", "mhm", "mmhm", "mmhmm", "mhmm", "hm",
+    ]
 
     static func clean(_ text: String) -> String {
         // Strip bracketed ASR artifacts: [inaudible], (music), <noise>.
@@ -416,12 +421,21 @@ enum MeetingVocabulary {
     /// Common technical proper nouns and terms worth biasing toward for a
     /// technical user. Kept moderate: too many contextual strings dilute the
     /// bias.
-    static let technical = [
+    static let technical = ([
         "cache", "backend", "frontend", "endpoint", "API", "MCP", "OAuth", "webhook",
         "Kubernetes", "Docker", "Redis", "Postgres", "MySQL", "NoSQL", "GitHub", "GitLab",
         "JSON", "SQL", "nginx", "Kafka", "GraphQL", "latency", "async", "middleware",
         "Freshdesk", "Trino", "Slack", "schema", "throughput", "rate limit", "proxy",
-    ].joined(separator: "\n")
+    ] + ai).joined(separator: "\n")
+
+    /// AI / ML proper nouns the recogniser mangles badly ("DeepSeek" → "deep
+    /// sea", "Sarvam" → "Swami", "Hugging Face" → "rugging face"). Biasing
+    /// toward them heads off the error at the source.
+    static let ai = [
+        "Hugging Face", "DeepSeek", "Sarvam", "Qwen", "Llama", "Mistral", "Gemma", "LoRA",
+        "fine-tuning", "fine-tune", "embeddings", "tokenizer", "quantization", "inference",
+        "dataset", "benchmark", "eval", "RLHF", "distillation", "Claude", "GPT", "Gemini", "abliterated",
+    ]
 }
 
 extension MeetingRollingState {

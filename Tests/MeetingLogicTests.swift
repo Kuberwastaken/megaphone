@@ -121,6 +121,10 @@ enum MeetingLogicTests {
         expectEqual(MeetingTranscriptCleanup.clean("I I think uh we should ship"), "I think we should ship")
         expectEqual(MeetingTranscriptCleanup.clean("yeah [inaudible] let's go"), "Yeah let's go")
         expectEqual(MeetingTranscriptCleanup.clean("Um."), "")
+        // Backchannel grunts are dropped as whole lines.
+        expectEqual(MeetingTranscriptCleanup.clean("Mm-"), "")
+        expectEqual(MeetingTranscriptCleanup.clean("Mm. Mm."), "")
+        expectEqual(MeetingTranscriptCleanup.clean("Mhm, yeah"), "Yeah")
         // A real word that merely contains a filler substring is untouched.
         expectEqual(MeetingTranscriptCleanup.clean("the summary is humming"), "The summary is humming")
     }

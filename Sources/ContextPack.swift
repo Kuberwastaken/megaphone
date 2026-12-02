@@ -105,6 +105,15 @@ enum ContextPackCatalog {
             "com.todesktop.230313mzl4w4u92", "com.jetbrains.intellij", "com.jetbrains.pycharm",
             "com.sublimetext.4", "com.github.atom", "com.apple.dt.Xcode",
         ]),
+        ContextPack(id: "ai", name: "AI & ML", terms: [
+            "Hugging Face", "DeepSeek", "Sarvam", "Qwen", "Llama", "Mistral", "Gemma", "LoRA",
+            "fine-tuning", "fine-tune", "embeddings", "tokenizer", "quantization", "inference",
+            "dataset", "benchmark", "eval", "evals", "RLHF", "distillation", "Claude", "GPT",
+            "Gemini", "abliterated", "checkpoint", "prompt", "inference", "GPU", "CUDA", "PyTorch",
+        ], appBundleIDs: [
+            "com.microsoft.VSCode", "com.apple.Terminal", "com.googlecode.iterm2",
+            "com.todesktop.230313mzl4w4u92", "dev.warp.Warp-Stable",
+        ], urlPatterns: ["huggingface.co", "colab.research.google.com", "wandb.ai"]),
         ContextPack(id: "product", name: "Product & PM", terms: [
             "roadmap", "backlog", "sprint", "standup", "OKR", "KPI", "MVP", "churn", "cohort",
             "funnel", "retention", "North Star", "PRD", "epic", "Jira", "Confluence", "Figma",
