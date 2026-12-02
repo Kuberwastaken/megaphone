@@ -123,6 +123,8 @@ private struct MeetingsHomeView: View {
     @Binding var route: MeetingsView.Route
     @ObservedObject private var store = MeetingStore.shared
     @ObservedObject private var recorder = MeetingRecorder.shared
+    @ObservedObject private var diarizer = MeetingDiarizerModel.shared
+    @AppStorage("meetings_diarizer_promo_hidden") private var diarizerPromoHidden = false
     @StateObject private var assistant = MeetingAssistant()
     @State private var query = ""
     @State private var person: String?
@@ -157,6 +159,9 @@ private struct MeetingsHomeView: View {
                 if !recorder.isEnabled, store.meetings.isEmpty {
                     OffStateCard()
                 } else {
+                    if recorder.isEnabled, diarizer.status != .installed, !diarizerPromoHidden {
+                        DiarizerPromoCard(hidden: $diarizerPromoHidden)
+                    }
                     if let live = recorder.current {
                         group("Now") {
                             MeetingRow(meeting: live, isLive: true) { route = .meeting(live.id) }
@@ -583,6 +588,64 @@ private struct OffStateCard: View {
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassEffect(.regular, in: groupShape)
+    }
+}
+
+/// Prominent, dismissible offer to add the optional on-device speaker-detection
+/// models. Shown in the meetings feed until installed or hidden; hiding asks
+/// first and points to Settings, since it can always be added there.
+private struct DiarizerPromoCard: View {
+    @Binding var hidden: Bool
+    @ObservedObject private var model = MeetingDiarizerModel.shared
+    @State private var confirmHide = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "person.2.wave.2.fill")
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Tell who's speaking").font(.title3.weight(.semibold))
+                    Text("Add on-device speaker detection so group calls label each person instead of just “Them.” About 14 MB, and it runs entirely on your Mac — nothing is uploaded.")
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Button { confirmHide = true } label: {
+                    Image(systemName: "xmark").font(.callout.weight(.semibold))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.tertiary)
+                .help("Hide this")
+            }
+            switch model.status {
+            case .downloading(let progress):
+                ProgressView(value: progress) {
+                    Text("Downloading… \(Int(progress * 100))%").font(.caption).foregroundStyle(.secondary)
+                }
+            case .failed(let message):
+                HStack(spacing: 10) {
+                    Text(message).font(.caption).foregroundStyle(.red)
+                    Spacer()
+                    Button("Try again") { model.download() }.buttonStyle(.glass).controlSize(.small)
+                }
+            default:
+                Button { model.download() } label: {
+                    Label("Download speaker detection", systemImage: "arrow.down.circle")
+                }
+                .buttonStyle(.glass)
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassEffect(.regular, in: groupShape)
+        .confirmationDialog("Hide speaker detection?", isPresented: $confirmHide, titleVisibility: .visible) {
+            Button("Hide") { hidden = true }
+            Button("Keep showing", role: .cancel) {}
+        } message: {
+            Text("You can always add it later in Meeting settings → Speaker detection.")
+        }
     }
 }
 
@@ -1037,6 +1100,7 @@ private struct MeetingSettingsView: View {
     @Binding var route: MeetingsView.Route
     @ObservedObject private var recorder = MeetingRecorder.shared
     @ObservedObject private var store = MeetingStore.shared
+    @ObservedObject private var diarizer = MeetingDiarizerModel.shared
     @State private var calendarStatus = EKEventStore.authorizationStatus(for: .event)
     @State private var calendarAccounts: [String] = []
     @State private var copiedAgentCommand = false
@@ -1115,6 +1179,22 @@ private struct MeetingSettingsView: View {
                             }
                             .labelsHidden()
                             .fixedSize()
+                        }
+                    }
+
+                    section("Speaker detection") {
+                        row(diarizer.status == .installed ? "On — group calls are split by speaker" : "Tell who's speaking",
+                            detail: "On-device (~14 MB), off by default. Your side stays “You”; in-room and remote people become named or numbered speakers instead of one “Them.” Nothing is uploaded.") {
+                            switch diarizer.status {
+                            case .installed:
+                                Button("Remove") { diarizer.remove() }.buttonStyle(.glass)
+                            case .downloading(let progress):
+                                Text("\(Int(progress * 100))%").monospacedDigit().foregroundStyle(.secondary)
+                            case .failed:
+                                Button("Try again") { diarizer.download() }.buttonStyle(.glass)
+                            case .notDownloaded:
+                                Button("Download") { diarizer.download() }.buttonStyle(.glass)
+                            }
                         }
                     }
 
