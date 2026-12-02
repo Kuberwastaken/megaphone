@@ -27,12 +27,23 @@ rewrite.
 ## Done
 
 - Off by default; generic-filler/garbled-item filters; even-coverage summary
-  prompt (shipped 1.3.2).
+  (time-bucketed digest, EARLY/MIDDLE/LATE) — fixes the start-bias.
 - **Greedy sampling** for notes (Hyprnote parity) — deterministic, less invention.
 - **Pure dual-track diarization harness** (`MeetingDiarization.swift`, tested):
-  `R_`/`M_` track prefixing, overlap assignment, consecutive-merge, the
-  multi-speaker gate, name-acceptance gate, roster pre-match. This is the
-  backbone the sources below feed into.
+  `R_`/`M_` prefixing, overlap assignment, consecutive-merge, multi-speaker
+  gate, name-acceptance gate, roster pre-match, cosine-centroid clustering.
+- **Accessibility roster naming** (`MeetingAccessibilityRoster.swift`): names a
+  group call from the meeting window's AX tree when the calendar gave none
+  (best-effort, needs Accessibility; parsing unit-tested).
+- **Acoustic diarizer** (`MeetingDiarizerEngine.swift`): pyannote segmentation +
+  WeSpeaker via plain CoreML (validated: two_speakers → 2 speakers). Shipped as
+  an **optional ~14 MB download** (`MeetingDiarizerModel.swift`) with a prominent
+  dismissible card + a Settings control. Tracks are recorded to temp 16 kHz
+  files only when installed, diarized at finalization behind the multi-speaker
+  gate, and the audio is deleted; transcript renders the per-speaker labels.
+  *Tuning follow-up: the clustering threshold merges very close voices
+  (three_speakers → 2); needs a small eval set to tune, and the system track's
+  remote speakers could be named by correlating the AX roster via preMatchRoster.*
 
 ## Diarization — layered, cheapest first (Hyprnote's strategy)
 

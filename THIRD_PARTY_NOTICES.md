@@ -4,7 +4,7 @@ Megaphone is MIT-licensed. Parts of it are adapted from the projects below, whos
 
 ## meeting-transcriber (MIT)
 
-Call detection (power assertions, microphone attribution) and system-audio tap sequencing in `Sources/Meetings/MeetingActivityMonitor.swift` and `Sources/Meetings/SystemAudioTap.swift`. https://github.com/pasrom/meeting-transcriber
+Call detection (power assertions, microphone attribution) and system-audio tap sequencing in `Sources/Meetings/MeetingActivityMonitor.swift` and `Sources/Meetings/SystemAudioTap.swift`; the dual-track speaker-label merge/assignment logic and name-acceptance gate in `Sources/Meetings/MeetingDiarization.swift`; and the bounded Accessibility participant-roster read and name filtering in `Sources/Meetings/MeetingAccessibilityRoster.swift`. https://github.com/pasrom/meeting-transcriber
 
 ```
 MIT License
@@ -32,7 +32,7 @@ SOFTWARE.
 
 ## Muesli (MIT)
 
-Tap-only aggregate device design, call-app catalog, and calendar matching in `Sources/Meetings/SystemAudioTap.swift`, `Sources/Meetings/MeetingActivityMonitor.swift`, and `Sources/Meetings/MeetingCalendar.swift`. https://github.com/Muesli-HQ/muesli
+Tap-only aggregate device design, call-app catalog, and calendar matching in `Sources/Meetings/SystemAudioTap.swift`, `Sources/Meetings/MeetingActivityMonitor.swift`, and `Sources/Meetings/MeetingCalendar.swift`; and the single-speaker gate (a track splits only when more than one voice exceeds a talk-time floor) in `Sources/Meetings/MeetingDiarization.swift`. https://github.com/Muesli-HQ/muesli
 
 ```
 MIT License
@@ -85,6 +85,21 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.```
+
+## FluidAudio (Apache-2.0)
+
+The on-device speaker-diarization pipeline in `Sources/Meetings/MeetingDiarizerEngine.swift` and the cosine-centroid speaker clustering in `Sources/Meetings/MeetingDiarization.swift` are a Swift/CoreML port, with modifications, of FluidAudio's pyannote diarization (segmentation powerset decode, clean-frame WeSpeaker embedding extraction, and `SpeakerManager` clustering thresholds). Copyright FluidInference, licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). https://github.com/FluidInference/FluidAudio
+
+## Speaker-diarization models — pyannote & WeSpeaker
+
+Speaker detection is an optional, user-initiated download. When enabled, Megaphone downloads two CoreML models at a pinned revision from https://huggingface.co/FluidInference/speaker-diarization-coreml and runs them entirely on-device:
+
+- **pyannote segmentation-3.0** — voice-activity/overlap segmentation, derived from pyannote.audio, MIT-licensed. https://github.com/pyannote/pyannote-audio
+- **WeSpeaker** speaker-embedding model — Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). https://github.com/wenet-e2e/wespeaker
+
+## Hyprnote (MIT)
+
+Design and pipeline reference (re-implemented, not copied) for the layered diarization strategy, the summarization prompt structure, and greedy on-device generation. https://github.com/fastrepl/hyprnote
 
 ## AndroidLiquidGlass (Apache-2.0)
 
