@@ -575,7 +575,53 @@ enum MeetingNotesCleanup {
                 return true
             }
         }
-        return false
+
+        // Process questions that stay generic even with a specific object
+        // ("what are the next steps for the outbound pipeline", "how can we
+        // ensure the pipeline is secure") — the object doesn't make them useful.
+        let genericPrefixes = [
+            "what are the next steps", "what is the next step", "what are the potential benefits",
+            "what are the benefits", "how can we ensure", "how do we ensure", "how can we make sure",
+            "how can we improve", "how do we improve", "how can we better", "what is the plan for",
+            "what is the timeline", "how should we", "what should we do", "how can we address",
+            "what are the implications", "what are the long term implications", "how will we",
+        ]
+        return genericPrefixes.contains { norm.hasPrefix($0) }
+    }
+
+    /// Decisions, minus any that merely restate an action item (the small model
+    /// often lists the same thing under both). Keeps the action item (which
+    /// carries an owner) and drops the duplicate decision.
+    static func decisions(_ items: [String], excludingTasks tasks: [String]) -> [String] {
+        let taskWords = tasks.map(significantWords)
+        return decisions(items).filter { decision in
+            let words = significantWords(decision)
+            return !taskWords.contains { similarity($0, words) >= 0.6 }
+        }
+    }
+
+    /// Tidies a one-line summary the small model sometimes degrades into a
+    /// comma list of topics that even includes the note section names
+    /// ("…, decisions, action items, and open questions"). Drops those meta
+    /// fragments; leaves real prose untouched.
+    static func cleanedSummary(_ text: String) -> String {
+        let meta: Set<String> = [
+            "decisions", "decision", "action items", "action item", "open questions", "open question",
+            "follow ups", "follow-ups", "followups", "next steps", "updates", "and open questions",
+        ]
+        let kept = text.components(separatedBy: ", ").filter { part in
+            let norm = part.lowercased()
+                .replacingOccurrences(of: "and ", with: "")
+                .trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ".")))
+            return !meta.contains(norm)
+        }
+        var rejoined = kept.joined(separator: ", ")
+            .replacingOccurrences(of: ", .", with: ".")
+            .trimmingCharacters(in: .whitespaces)
+        guard !rejoined.isEmpty else { return text }
+        // Restore a terminal period if dropping the trailing meta fragment took it.
+        if let last = rejoined.last, !".!?".contains(last) { rejoined += "." }
+        return rejoined
     }
 
     /// Drops generic filler and over-short entries from a model-written list.
@@ -596,8 +642,10 @@ enum MeetingNotesCleanup {
         var kept: [(item: MeetingActionItem, words: Set<String>)] = []
         for item in items.map(normalizedActionItem) {
             let task = item.task.trimmingCharacters(in: .whitespacesAndNewlines)
-            // Drop empty, generic, and one-word ("Done.", "Bugs") tasks.
-            guard !task.isEmpty, !isGenericItem(task), significantWords(task).count >= 2 else { continue }
+            // Drop empty, generic, one-word ("Done.", "Bugs"), and run-on
+            // garbled (a whole sentence of mishearing) tasks.
+            guard !task.isEmpty, !isGenericItem(task),
+                  significantWords(task).count >= 2, task.split(separator: " ").count <= 18 else { continue }
             let owner = item.owner?.trimmingCharacters(in: .whitespacesAndNewlines)
             let words = significantWords(task).subtracting(owner.map(significantWords) ?? [])
             if let index = kept.firstIndex(where: { candidate in

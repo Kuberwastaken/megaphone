@@ -182,12 +182,16 @@ actor MeetingSummarizer {
         // Decisions, action items and open questions are copied from the
         // digest rather than regenerated, so the last pass can't invent or
         // duplicate them.
+        let actionItems = MeetingNotesCleanup.dedupedActionItems(state.actionItems)
+        let summary = ((try? content.value(String.self, forProperty: "summary")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return MeetingNotes(
             title: title.isEmpty ? context.title : title,
-            summary: ((try? content.value(String.self, forProperty: "summary")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            summary: MeetingNotesCleanup.cleanedSummary(summary),
             sections: sections,
-            decisions: MeetingNotesCleanup.decisions(state.decisions),
-            actionItems: MeetingNotesCleanup.dedupedActionItems(state.actionItems),
+            // Decisions that merely restate an action item are dropped so the
+            // two lists don't echo each other.
+            decisions: MeetingNotesCleanup.decisions(state.decisions, excludingTasks: actionItems.map(\.task)),
+            actionItems: actionItems,
             followUps: MeetingNotesCleanup.meaningful(state.openQuestions).filter { !MeetingNotesCleanup.isNonDecision($0) }
         )
     }

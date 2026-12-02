@@ -38,6 +38,32 @@ enum MeetingLogicTests {
         testTranscriptCleanup()
         testFrontmatterExtras()
         testContextPacks()
+        testNotesQualityGuards()
+    }
+
+    private static func testNotesQualityGuards() {
+        // Generic process questions with a specific object are still caught.
+        expect(MeetingNotesCleanup.isGenericItem("What are the next steps for the outbound pipeline?"), "next-steps-for-X is generic")
+        expect(MeetingNotesCleanup.isGenericItem("How can we ensure the pipeline is secure and efficient?"), "ensure-X is generic")
+        expect(!MeetingNotesCleanup.isGenericItem("Should we cache the Freshdesk responses?"), "a real question survives")
+
+        // Run-on garbled action items are dropped; clean ones kept.
+        let items = MeetingNotesCleanup.dedupedActionItems([
+            MeetingActionItem(task: "Find every single trace of any political data set at all the script from which is on hugging face", owner: "You"),
+            MeetingActionItem(task: "Update the Almond pipeline documentation", owner: "Manan"),
+        ])
+        expectEqual(items.map(\.task), ["Update the Almond pipeline documentation"])
+
+        // A decision that restates an action item is removed from decisions.
+        let decisions = MeetingNotesCleanup.decisions(
+            ["Resolve the security issues with Hive", "Ship the beta on Friday"],
+            excludingTasks: ["Resolve security issues with Hive"])
+        expectEqual(decisions, ["Ship the beta on Friday"])
+
+        // Summary strips the leaked section names from a comma enumeration.
+        expectEqual(
+            MeetingNotesCleanup.cleanedSummary("Manan discussed the pipeline, security, India Flash, decisions, action items, and open questions."),
+            "Manan discussed the pipeline, security, India Flash.")
     }
 
     private static func testContextPacks() {
