@@ -30,6 +30,28 @@ enum MeetingLogicTests {
         testAutoStartDecision()
         testMeetingCorrection()
         testDiarizationHarness()
+        testCoverageBuckets()
+    }
+
+    private static func testCoverageBuckets() {
+        var state = MeetingRollingState()
+        state.topics = [
+            MeetingTopic(title: "Kickoff", points: ["intro"], startSeconds: 60),
+            MeetingTopic(title: "Design review", points: ["api shape"], startSeconds: 1200),
+            MeetingTopic(title: "Launch plan", points: ["ship friday"], startSeconds: 2300),
+        ]
+        state.decisions = ["Ship Friday"]
+        let text = state.coverageText(duration: 40 * 60)  // 2400s -> 3 segments
+        expect(text.contains("EARLY"), "Coverage view labels the early segment")
+        expect(text.contains("MIDDLE"), "Coverage view labels the middle segment")
+        expect(text.contains("LATE"), "Coverage view labels the late segment")
+        // The late topic must survive into the view, not get dropped for early ones.
+        expect(text.contains("Launch plan"), "A late topic appears in the coverage view")
+        expect(text.contains("DECISIONS"), "Decisions still render after the segments")
+        // A single topic has no arc to bucket: fall back to the flat digest.
+        var solo = MeetingRollingState()
+        solo.topics = [MeetingTopic(title: "Only thing", points: ["x"], startSeconds: 30)]
+        expectEqual(solo.coverageText(duration: 40 * 60), solo.promptText)
     }
 
     private static func testDiarizationHarness() {

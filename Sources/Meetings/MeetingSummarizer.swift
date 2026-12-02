@@ -157,8 +157,8 @@ actor MeetingSummarizer {
         MY NOTES:
         \(notes.isEmpty ? "(none)" : notes)
 
-        MEETING DIGEST:
-        \(state.promptText)
+        MEETING DIGEST (grouped by when things came up across the meeting):
+        \(state.coverageText(duration: context.duration))
 
         \(context.template.sections.isEmpty
             ? "Choose the sections yourself."
@@ -363,7 +363,8 @@ actor MeetingSummarizer {
     digest. Be factual and concise and never invent anything. \
     Title: what the meeting was about, at most eight words, without the app name or date. \
     Summary: one to three sentences covering the whole meeting evenly — what it was actually about and what came of it, \
-    not just how it opened; ignore greetings and small talk. \
+    not just how it opened; ignore greetings and small talk. The digest is grouped into time segments (EARLY, MIDDLE, \
+    LATE…); draw on every segment so the later parts of the meeting are represented, not only the first one. \
     Sections: two to six themed sections of short bullet points about what was discussed, merging related digest topics; \
     decisions and action items are listed separately, so do not repeat them as bullets.
     """

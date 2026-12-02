@@ -303,6 +303,50 @@ extension MeetingRollingState {
         if !openQuestions.isEmpty { lines.append("OPEN QUESTIONS"); lines.append(contentsOf: openQuestions.map { "  - \($0)" }) }
         return lines.isEmpty ? "(nothing yet)" : lines.joined(separator: "\n")
     }
+
+    /// The digest for the final pass, with topics grouped into even time
+    /// segments across the meeting (EARLY / MIDDLE / LATE…). The rolling digest
+    /// accretes early topics first, so a flat list makes the model's summary
+    /// lean on how the meeting opened; bucketing by start time gives the whole
+    /// arc equal weight. Decisions, action items and open questions follow
+    /// unchanged. Falls back to `promptText` for short meetings or when topics
+    /// lack a usable time spread.
+    func coverageText(duration: TimeInterval) -> String {
+        let span = max(duration, topics.map(\.startSeconds).max() ?? 0)
+        let segmentCount = span <= 0 ? 1 : min(4, max(2, Int((span / (15 * 60)).rounded(.up))))
+        guard topics.count > 1, segmentCount > 1, span > 0 else { return promptText }
+
+        let segLength = span / Double(segmentCount)
+        var lines: [String] = []
+        for i in 0..<segmentCount {
+            let lo = segLength * Double(i)
+            let hi = (i == segmentCount - 1) ? span + 1 : segLength * Double(i + 1)
+            let inSegment = topics
+                .filter { $0.startSeconds >= lo && $0.startSeconds < hi }
+                .sorted { $0.startSeconds < $1.startSeconds }
+            guard !inSegment.isEmpty else { continue }
+            lines.append("== \(Self.segmentLabel(index: i, count: segmentCount)) "
+                + "(\(MeetingTranscript.timestamp(lo))–\(MeetingTranscript.timestamp(min(hi, span))))")
+            for topic in inSegment {
+                lines.append("TOPIC [\(MeetingTranscript.timestamp(topic.startSeconds))] \(topic.title)")
+                lines.append(contentsOf: topic.points.map { "  - \($0)" })
+            }
+        }
+        if !decisions.isEmpty { lines.append("DECISIONS"); lines.append(contentsOf: decisions.map { "  - \($0)" }) }
+        if !actionItems.isEmpty {
+            lines.append("ACTION ITEMS")
+            lines.append(contentsOf: actionItems.map { "  - \($0.task)" + ($0.owner.map { " (owner: \($0))" } ?? "") })
+        }
+        if !openQuestions.isEmpty { lines.append("OPEN QUESTIONS"); lines.append(contentsOf: openQuestions.map { "  - \($0)" }) }
+        return lines.isEmpty ? promptText : lines.joined(separator: "\n")
+    }
+
+    static func segmentLabel(index: Int, count: Int) -> String {
+        if count == 2 { return index == 0 ? "FIRST HALF" : "SECOND HALF" }
+        if index == 0 { return "EARLY" }
+        if index == count - 1 { return "LATE" }
+        return count == 3 ? "MIDDLE" : "MIDDLE \(index)"
+    }
 }
 
 /// Deterministic clean-up of model-written lists: the on-device model repeats
