@@ -390,15 +390,44 @@ final class AppState: ObservableObject, @unchecked Sendable {
     }
 
     var speechRecognitionVocabulary: String {
-        guard wakeCommandsEnabled else { return dictionaryVocabulary }
-        return ([dictionaryVocabulary] + WakePhraseMatcher.recognitionHints)
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n")
+        // Bias the recogniser toward the user's dictionary plus the context
+        // packs active for whatever app they're dictating into (software pack
+        // in VS Code, design in Figma…), so jargon is right before it's
+        // misheard — not only in meetings.
+        let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let packs = ContextPackStore.shared.resolved(forApp: bundleID)
+        var terms = PackResolver.mergedTerms(dictionary: DictionaryStore.shared.activeTerms, packs: packs, limit: 55)
+        if wakeCommandsEnabled { terms += WakePhraseMatcher.recognitionHints }
+        return terms.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     @Published var wordCorrections: String {
         didSet {
             UserDefaults.standard.set(wordCorrections, forKey: wordCorrectionsStorageKey)
+        }
+    }
+
+    /// Fixes misheard domain terms in dictated text against the context packs
+    /// active for the target app, plus the user's dictionary — the same
+    /// phonetic/fuzzy correction meetings use, so "fresh disk" becomes
+    /// "Freshdesk" wherever you dictate. Conservative: an everyday word is left
+    /// alone unless it near-identically matches a known term. On the main actor
+    /// for NSSpellChecker.
+    private func applyPackCorrection(to text: String, bundleID: String?) async -> String {
+        await MainActor.run {
+            let packs = ContextPackStore.shared.resolved(forApp: bundleID)
+            let vocab = PackResolver.mergedTerms(dictionary: DictionaryStore.shared.activeTerms, packs: packs, limit: 400)
+            guard !vocab.isEmpty else { return text }
+            let checker = NSSpellChecker.shared
+            var cache: [String: Bool] = [:]
+            let isOrdinary: (String) -> Bool = { word in
+                if let hit = cache[word] { return hit }
+                let known = checker.checkSpelling(of: word, startingAt: 0, language: nil,
+                                                  wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
+                cache[word] = known
+                return known
+            }
+            return MeetingPhoneticCorrector.correct(text, vocabulary: vocab, isOrdinary: isOrdinary)
         }
     }
 
@@ -2889,10 +2918,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
         // Pause punctuation is stripped from the raw transcript so every mode,
         // and the Smart model's input, starts without it.
         let punctuationStyle = self.punctuationStyle
-        let restrainedTranscript = TranscriptTidier.restrainPunctuation(
-            trimmedRawTranscript,
-            style: punctuationStyle,
-            protectedTerms: vocabulary
+        let restrainedTranscript = await applyPackCorrection(
+            to: TranscriptTidier.restrainPunctuation(
+                trimmedRawTranscript,
+                style: punctuationStyle,
+                protectedTerms: vocabulary
+            ),
+            bundleID: context.bundleIdentifier
         )
 
         if cleanupMode == .exact {
