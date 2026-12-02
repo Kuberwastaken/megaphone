@@ -208,6 +208,8 @@ final class MeetingRecorder: ObservableObject {
     private let monitor = MeetingActivityMonitor()
     private var microphone: MeetingMicrophoneCapture?
     private var systemAudio: SystemAudioTap?
+    private var micAudioWriter: MeetingTrackAudioWriter?
+    private var systemAudioWriter: MeetingTrackAudioWriter?
     private var tracks: [MeetingTranscriptionTrack] = []
     private var foldTask: Task<Void, Never>?
     private var heartbeat: Timer?
@@ -340,15 +342,28 @@ final class MeetingRecorder: ObservableObject {
         let meter = AudioLevelMeter { [weak self] level in
             Task { @MainActor in self?.live.audioLevel = level }
         }
+        // Record each track to a temporary 16 kHz file for post-call speaker
+        // detection, but only when the models are installed — otherwise no
+        // audio is ever written to disk.
+        if MeetingDiarizerModel.isInstalled {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("megaphone-diar", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            micAudioWriter = MeetingTrackAudioWriter(url: dir.appendingPathComponent("\(record.id)-mic.caf"))
+            systemAudioWriter = MeetingTrackAudioWriter(url: dir.appendingPathComponent("\(record.id)-system.caf"))
+        }
+        let micWriter = micAudioWriter
+        let systemWriter = systemAudioWriter
         let microphone = MeetingMicrophoneCapture()
         microphone.onBuffer = { buffer in
             me.append(buffer)
             meter.add(buffer)
+            micWriter?.append(buffer)
         }
         let systemAudio = SystemAudioTap()
         systemAudio.onBuffer = { buffer in  // already a private copy
             them.append(buffer)
             meter.add(buffer)
+            systemWriter?.append(buffer)
         }
         // Self-healing across device switches; never throws, so a mic hiccup
         // can't abort the meeting.
@@ -532,11 +547,16 @@ final class MeetingRecorder: ObservableObject {
         if startedAutomatically, spokenWords < 5, record.userNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             // An automatic capture that caught nothing (a mic check, a call
             // that never connected) isn't worth a note.
+            discardAudioWriters()
             store.delete(record)
             current = nil
             phase = .idle
             return
         }
+
+        // Acoustic speaker detection on the recorded tracks (if installed),
+        // before notes so the summarizer sees the labelled transcript.
+        await applyDiarization(to: &record)
 
         current = record
         isWritingNotes = true
@@ -552,6 +572,61 @@ final class MeetingRecorder: ObservableObject {
         catchUp = ""
         justFinished = record
         os_log(.info, log: meetingRecorderLog, "meeting saved: %{public}@ (%{public}@)", record.title, record.status.rawValue)
+    }
+
+    /// Closes and deletes the recorded track files without diarizing (the
+    /// meeting is being thrown away).
+    private func discardAudioWriters() {
+        for url in [micAudioWriter?.finish(), systemAudioWriter?.finish()].compactMap({ $0 }) {
+            try? FileManager.default.removeItem(at: url)
+        }
+        micAudioWriter = nil
+        systemAudioWriter = nil
+    }
+
+    /// Runs acoustic diarization on the recorded track files and labels the
+    /// transcript with per-speaker identities, then deletes the audio. A no-op
+    /// unless speaker detection is installed and both tracks were recorded.
+    /// The heavy model work runs off the main actor; only the gate decision and
+    /// label application touch the record.
+    private func applyDiarization(to record: inout MeetingRecord) async {
+        let micURL = micAudioWriter?.finish()
+        let systemURL = systemAudioWriter?.finish()
+        micAudioWriter = nil
+        systemAudioWriter = nil
+        defer { for url in [micURL, systemURL].compactMap({ $0 }) { try? FileManager.default.removeItem(at: url) } }
+        guard MeetingDiarizerModel.isInstalled, micURL != nil || systemURL != nil else { return }
+
+        let segments = record.segments
+        let labelled: [MeetingSegment]? = await Task.detached(priority: .userInitiated) {
+            guard let engine = MeetingDiarizerEngine() else { return nil }
+            func diarize(_ url: URL?) -> DiarResult {
+                guard let url, let samples = MeetingTrackAudioWriter.samples(at: url), !samples.isEmpty else { return .empty }
+                return engine.diarize(samples: samples, sampleRate: 16_000)
+            }
+            // Only split a track that genuinely had more than one voice — a solo
+            // mic or a 1:1 must never be carved into fake speakers.
+            let mic = diarize(micURL)
+            let system = diarize(systemURL)
+            let micGated = MeetingDiarizer.isMultiSpeaker(mic.speakingTimes) ? mic : .empty
+            let systemGated = MeetingDiarizer.isMultiSpeaker(system.speakingTimes) ? system : .empty
+            guard !micGated.isEmpty || !systemGated.isEmpty else { return nil }
+
+            let dominantMic = micGated.speakingTimes.max { $0.value < $1.value }.map { "M_" + $0.key }
+            var names: [String: String] = [:]
+            for key in Set(micGated.segments.map(\.speaker)) {
+                names["M_" + key] = MeetingDiarizer.displayName(for: "M_" + key, dominantMicKey: dominantMic)
+            }
+            for key in Set(systemGated.segments.map(\.speaker)) {
+                names["R_" + key] = MeetingDiarizer.displayName(for: "R_" + key, dominantMicKey: dominantMic)
+            }
+            return MeetingDiarizer.label(segments, system: systemGated, mic: micGated, names: names)
+        }.value
+
+        if let labelled {
+            record.segments = labelled
+            os_log(.info, log: meetingRecorderLog, "diarized %d segments", labelled.count)
+        }
     }
 
     /// "Catch me up": streams a few bullets about what's happening now.

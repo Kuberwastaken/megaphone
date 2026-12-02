@@ -14,7 +14,7 @@ enum MeetingTranscript {
         for segment in ordered {
             var segment = segment
             segment.text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if var last = result.last, last.speaker == segment.speaker, segment.start - last.end < joinGap {
+            if var last = result.last, last.speaker == segment.speaker, last.speakerLabel == segment.speakerLabel, segment.start - last.end < joinGap {
                 last.text += " " + segment.text
                 last.end = max(last.end, segment.end)
                 result[result.count - 1] = last
@@ -67,7 +67,7 @@ enum MeetingTranscript {
 
     /// "[04:07] Them: …", the transcript line format the model reads.
     static func line(_ segment: MeetingSegment) -> String {
-        "[\(timestamp(segment.start))] \(segment.speaker.label): \(segment.text)"
+        "[\(timestamp(segment.start))] \(segment.speakerLabel ?? segment.speaker.label): \(segment.text)"
     }
 
     /// One line per merged segment.
@@ -261,7 +261,7 @@ enum MeetingMarkdown {
             out.append("## Transcript")
             out.append("")
             for segment in MeetingTranscript.merged(record.segments) {
-                out.append("**[\(MeetingTranscript.timestamp(segment.start))] \(record.label(for: segment.speaker)):** \(segment.text)")
+                out.append("**[\(MeetingTranscript.timestamp(segment.start))] \(segment.speakerLabel ?? record.label(for: segment.speaker)):** \(segment.text)")
                 out.append("")
             }
         }

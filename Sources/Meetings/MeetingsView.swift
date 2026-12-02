@@ -1358,7 +1358,8 @@ private struct SelectableTranscript: NSViewRepresentable {
         for (index, line) in lines.enumerated() {
             if index > 0 { result.append(NSAttributedString(string: "\n")) }
             result.append(NSAttributedString(string: MeetingTranscript.timestamp(line.start) + "  ", attributes: stamp))
-            result.append(NSAttributedString(string: (line.speaker == .me ? "You" : remoteLabel) + "\n", attributes: header))
+            let speaker = line.speakerLabel ?? (line.speaker == .me ? "You" : remoteLabel)
+            result.append(NSAttributedString(string: speaker + "\n", attributes: header))
             result.append(NSAttributedString(string: line.text, attributes: body))
         }
         return result
