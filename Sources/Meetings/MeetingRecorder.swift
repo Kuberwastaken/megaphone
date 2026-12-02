@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import Foundation
 import os
@@ -578,6 +579,11 @@ final class MeetingRecorder: ObservableObject {
             }
         }
 
+        // Fuzzy/phonetic correction of misheard names and terms against THIS
+        // meeting's own vocabulary — no hand-written rules, and safe because a
+        // word is only rewritten to something that belongs to this meeting.
+        applyPhoneticCorrection(to: &record)
+
         // Acoustic speaker detection on the recorded tracks (if installed),
         // before notes so the summarizer sees the labelled transcript.
         await applyDiarization(to: &record)
@@ -596,6 +602,37 @@ final class MeetingRecorder: ObservableObject {
         catchUp = ""
         justFinished = record
         os_log(.info, log: meetingRecorderLog, "meeting saved: %{public}@ (%{public}@)", record.title, record.status.rawValue)
+    }
+
+    /// Corrects misheard names and terms across the transcript by matching them
+    /// to this meeting's own vocabulary (attendees, title, learned corrections,
+    /// and the distinctive terms actually spoken), using macOS's dictionary to
+    /// leave ordinary words alone. This is the general form of the homophone
+    /// fix — no per-word rules — and stays safe because the target must belong
+    /// to this meeting (a finance call has no "cache" to map "cash" onto).
+    private func applyPhoneticCorrection(to record: inout MeetingRecord) {
+        let checker = NSSpellChecker.shared
+        var ordinaryCache: [String: Bool] = [:]
+        let isOrdinary: (String) -> Bool = { word in
+            if let cached = ordinaryCache[word] { return cached }
+            let known = checker.checkSpelling(of: word, startingAt: 0, language: nil,
+                                              wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
+            ordinaryCache[word] = known
+            return known
+        }
+        let fullText = record.segments.map(\.text).joined(separator: " ")
+        var vocab = Set<String>()
+        vocab.formUnion(record.attendees.map(MeetingPerson.shortName))
+        vocab.formUnion(record.title.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count >= 3 })
+        vocab.formUnion(corrections.map(\.replacement))
+        vocab.formUnion(MeetingTerms.distinctive(in: fullText, isOrdinary: isOrdinary))
+        let vocabulary = vocab.filter { $0.count >= 2 }
+        guard !vocabulary.isEmpty else { return }
+        record.segments = record.segments.map {
+            var segment = $0
+            segment.text = MeetingPhoneticCorrector.correct(segment.text, vocabulary: Array(vocabulary), isOrdinary: isOrdinary)
+            return segment
+        }
     }
 
     /// Closes and deletes the recorded track files without diarizing (the

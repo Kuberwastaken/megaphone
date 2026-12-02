@@ -34,6 +34,39 @@ enum MeetingLogicTests {
         testParticipantNameFilter()
         testSpeakerClusters()
         testTermCorrection()
+        testPhoneticCorrection()
+    }
+
+    private static func testPhoneticCorrection() {
+        // A small dictionary stub: these are the only "ordinary" words.
+        let dict: Set<String> = ["cash", "fresh", "disk", "desk", "we", "use", "the", "and", "a", "in", "flow", "register", "balanced"]
+        let isOrdinary: (String) -> Bool = { dict.contains($0.lowercased()) }
+
+        // Similarity + phonetic basics.
+        expect(TextSimilarity.similarity("freshdisk", "freshdesk") > 0.85, "one-letter diff is highly similar")
+        expect(PhoneticKey.matches("jason", "json"), "jason sounds like json")
+        expect(PhoneticKey.matches("sequel", "SQL"), "sequel sounds like SQL")
+
+        // Distinctive-term extraction keeps products/acronyms/names, drops ordinary words.
+        let terms = MeetingTerms.distinctive(in: "We use Freshdesk and the MCP for Kubernetes", isOrdinary: isOrdinary)
+        expect(terms.contains("Freshdesk"), "inner-caps product kept")
+        expect(terms.contains("MCP"), "acronym kept")
+        expect(terms.contains("Kubernetes"), "capitalized non-dictionary word kept")
+        expect(!terms.contains("We"), "ordinary capitalized word dropped")
+
+        // The whole point: a misheard term maps to the vocabulary with no rule.
+        let vocab = ["Freshdesk", "Kubernetes", "Swami", "MCP"]
+        expectEqual(MeetingPhoneticCorrector.correct("we use the fresh disk portal", vocabulary: vocab, isOrdinary: isOrdinary),
+                    "we use the Freshdesk portal")
+        expectEqual(MeetingPhoneticCorrector.correct("deploy on cuber netes", vocabulary: vocab, isOrdinary: isOrdinary),
+                    "deploy on Kubernetes")
+        // Finance safety: "cache" is NOT in this meeting's vocabulary, so an
+        // ordinary "cash" is left alone.
+        expectEqual(MeetingPhoneticCorrector.correct("we need the cash in the bank", vocabulary: vocab, isOrdinary: isOrdinary),
+                    "we need the cash in the bank")
+        // Already-correct terms are untouched.
+        expectEqual(MeetingPhoneticCorrector.correct("the MCP and Freshdesk", vocabulary: vocab, isOrdinary: isOrdinary),
+                    "the MCP and Freshdesk")
     }
 
     private static func testTermCorrection() {
