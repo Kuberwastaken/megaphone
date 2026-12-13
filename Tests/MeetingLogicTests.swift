@@ -159,6 +159,23 @@ enum MeetingLogicTests {
         // Already-correct terms are untouched.
         expectEqual(MeetingPhoneticCorrector.correct("the MCP and Freshdesk", vocabulary: vocab, isOrdinary: isOrdinary),
                     "the MCP and Freshdesk")
+
+        // Regression (#23, 1.4.1): learned vocabulary must never overwrite a
+        // correctly spelled everyday word — not on a shared phonetic key
+        // ("my" -> "Ma", "use" -> "USA") and not on a single-edit spelling
+        // ("would" -> "Could"). A single ordinary word yields only to a
+        // near-identical spelling.
+        let learned = ["Ma", "USA", "Could", "Freshdesk"]
+        let everyday: Set<String> = ["my", "use", "would", "i", "to", "the", "store", "go", "files", "today"]
+        let isEveryday: (String) -> Bool = { everyday.contains($0.lowercased()) }
+        expectEqual(MeetingPhoneticCorrector.correct("use my files today", vocabulary: learned, isOrdinary: isEveryday),
+                    "use my files today")
+        expectEqual(MeetingPhoneticCorrector.correct("i would go to the store", vocabulary: learned, isOrdinary: isEveryday),
+                    "i would go to the store")
+        // The compound path still fires: two ordinary words that join almost
+        // exactly into a real vocabulary term are corrected.
+        expectEqual(MeetingPhoneticCorrector.correct("open the fresh disk ticket", vocabulary: learned, isOrdinary: isEveryday),
+                    "open the Freshdesk ticket")
     }
 
     private static func testTermCorrection() {

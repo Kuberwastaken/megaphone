@@ -10,6 +10,12 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 - `MINOR` changes add user-visible features and improvements.
 - `PATCH` changes fix bugs, polish existing behavior, or make small internal improvements.
 
+## [Unreleased]
+
+### Fixed
+
+- **Dictation no longer rewrites common words into learned vocabulary.** A regression in 1.4.1 let the phonetic corrector (now run on every dictation, not just meetings) swap correctly spelled everyday words for a learned or pack term that merely sounded alike or was one letter off — "my" → "Ma", "use" → "USA", "would" → "Could". A single, correctly spelled everyday word is now only ever replaced on a near-identical *spelling*, never on a sound-alike, so your own words stay put while real jargon fixes ("fresh disk" → "Freshdesk") still fire. ([#23](https://github.com/kuberwastaken/megaphone/issues/23))
+
 ## [1.4.1] - 2026-12-02
 
 ### Added

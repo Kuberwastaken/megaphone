@@ -133,8 +133,11 @@ enum MeetingTerms {
 enum MeetingPhoneticCorrector {
     /// Minimum combined score to replace a non-ordinary word.
     static let baseThreshold = 0.62
-    /// An ordinary dictionary word is only replaced on a near-identical spelling.
-    static let closeSpelling = 0.80
+    /// An ordinary dictionary word is only replaced on a near-identical
+    /// spelling — high enough that a single edit on a short/medium word
+    /// ("would"/"could") stays put and a mere sound-alike ("my"/"Ma",
+    /// "use"/"USA") never crosses.
+    static let closeSpelling = 0.90
     /// A multi-word span (compound) is riskier — it can swallow a stray leading
     /// word — so it must join almost exactly (FluidAudio's stopword-span bar).
     static let spanBar = 0.85
@@ -147,14 +150,16 @@ enum MeetingPhoneticCorrector {
     struct Match { let term: String; let score: Double; let span: Int }
 
     /// Best vocabulary match for `probe` (a single word or a joined compound).
-    static func bestMatch(for probe: String, span: Int, vocabulary: [String]) -> Match? {
+    /// `creditPhonetic` disables the sound-alike boost for callers that must
+    /// decide on spelling alone (a correctly spelled everyday word).
+    static func bestMatch(for probe: String, span: Int, vocabulary: [String], creditPhonetic: Bool = true) -> Match? {
         var best: Match?
         for term in vocabulary {
             let termKey = term.filter { $0.isLetter || $0.isNumber }
             guard !termKey.isEmpty else { continue }
             let orthographic = TextSimilarity.lengthPenalized(probe, termKey)
             var score = orthographic
-            if orthographic >= phoneticMinOrthographic, PhoneticKey.matches(probe, termKey) {
+            if creditPhonetic, orthographic >= phoneticMinOrthographic, PhoneticKey.matches(probe, termKey) {
                 score = Swift.max(score, phoneticFloor)
             }
             if score > (best?.score ?? 0) { best = Match(term: term, score: score, span: span) }
@@ -184,12 +189,18 @@ enum MeetingPhoneticCorrector {
                 guard wordTokens.count == span else { continue }
                 let probe = wordTokens.map { $0.letters }.joined()
                 guard probe.count >= 2 else { continue }
-                guard let match = bestMatch(for: probe, span: span, vocabulary: vocabulary) else { continue }
+                // A single, correctly spelled everyday word is only ever
+                // replaced on a near-identical spelling, never on a sound-alike,
+                // so learned vocabulary ("Ma", "USA", "Could") can't hijack
+                // "my", "use", "would" when dictating anywhere.
+                let singleOrdinary = span == 1 && isOrdinary(wordTokens[0].letters.lowercased())
+                guard let match = bestMatch(for: probe, span: span, vocabulary: vocabulary,
+                                            creditPhonetic: !singleOrdinary) else { continue }
                 // Already the right word? leave it.
                 if probe.lowercased() == match.term.filter({ $0.isLetter || $0.isNumber }).lowercased() { continue }
                 let bar: Double = span >= 2
                     ? spanBar
-                    : (isOrdinary(wordTokens[0].letters.lowercased()) ? closeSpelling : baseThreshold)
+                    : (singleOrdinary ? closeSpelling : baseThreshold)
                 guard match.score >= bar else { continue }
                 output += cased(match.term, like: wordTokens[0].text)
                 // Preserve the trailing separator of the span's last token.
