@@ -1155,6 +1155,10 @@ struct CalendarMatch: Equatable {
     var title: String
     var attendees: [String]
     var seriesID: String?
+    /// The event only brushes the moment the call started (joined before it
+    /// began, after it ended, or in its last minutes), so it may well be a
+    /// neighbouring meeting. See `MeetingTitleResolver.isWeakMatch`.
+    var isWeakMatch = false
 }
 
 /// A meeting's identity when it starts: title, where the title came from, and
@@ -1170,24 +1174,82 @@ struct ResolvedMeetingIdentity: Equatable {
 /// Decides what a meeting is called, from the calendar event believed to be
 /// this call (ongoing and plausible, or nil), the call app's on-screen window
 /// title (or nil), and a time-based fallback. Attendees are only taken from a
-/// calendar event — never guessed — so a call that isn't the nearby event
-/// never inherits the wrong people.
+/// calendar event — never guessed.
+///
+/// The rule, in order:
+/// 1. A window title that carries no information of its own (a bare app or
+///    browser name, a room code or meeting number, a tab playing audio with
+///    glyphs or emoji in its title) is ignored entirely.
+/// 2. A calendar event matched by time is kept, title and attendees, even
+///    when the window title shares no word with it: the call window often
+///    shows something else (another tab in front, the app's own name).
+/// 3. Only a specific window title that disagrees with the event AND a weak
+///    match (the event barely overlaps the call's start, so it may be the
+///    neighbouring meeting) lets the screen win; then the event's attendees
+///    are dropped so the call never inherits the wrong people.
+/// 4. With no event, a specific window title names the call; otherwise the
+///    time-based fallback does.
 enum MeetingTitleResolver {
     static func resolve(event: CalendarMatch?, windowTitle: String?, fallback: String) -> ResolvedMeetingIdentity {
         let window = windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let specificWindow = window.flatMap { isUninformativeWindowTitle($0) ? nil : $0 }
         if let event {
-            // An on-screen title that shares nothing with the event means the
-            // actual call isn't that event: trust the screen, drop attendees.
-            if let window, !window.isEmpty, !sharesWords(window, event.title) {
-                return ResolvedMeetingIdentity(title: window, titleSource: .generic, attendees: [], calendarEventTitle: nil, seriesID: nil)
+            if let specificWindow, event.isWeakMatch, !sharesWords(specificWindow, event.title) {
+                return ResolvedMeetingIdentity(title: specificWindow, titleSource: .generic, attendees: [], calendarEventTitle: nil, seriesID: nil)
             }
             return ResolvedMeetingIdentity(title: event.title, titleSource: .calendar, attendees: event.attendees,
                                            calendarEventTitle: event.title, seriesID: event.seriesID)
         }
-        if let window, !window.isEmpty {
-            return ResolvedMeetingIdentity(title: window, titleSource: .generic, attendees: [], calendarEventTitle: nil, seriesID: nil)
+        if let specificWindow {
+            return ResolvedMeetingIdentity(title: specificWindow, titleSource: .generic, attendees: [], calendarEventTitle: nil, seriesID: nil)
         }
         return ResolvedMeetingIdentity(title: fallback, titleSource: .generic, attendees: [], calendarEventTitle: nil, seriesID: nil)
+    }
+
+    /// A call that starts within this long of an event's end is more likely
+    /// the next meeting (joined early) than a late join to this one.
+    static let weakMatchTail: TimeInterval = 5 * 60
+
+    /// Whether a time-matched event only brushes the call's start: the call
+    /// began before the event did (early join), after it ended (overrun
+    /// grace), or within its last `weakMatchTail`. Squarely inside the event
+    /// is a strong match.
+    static func isWeakMatch(eventStart: Date, eventEnd: Date, callStart: Date) -> Bool {
+        callStart < eventStart || callStart >= eventEnd.addingTimeInterval(-weakMatchTail)
+    }
+
+    /// Words that, on their own, only name a call app, a browser or generic
+    /// chrome. A title made of nothing else says nothing about the meeting.
+    private static let chromeWords: Set<String> = [
+        "zoom", "workplace", "meeting", "meetings", "google", "meet", "microsoft", "teams", "webex", "cisco",
+        "slack", "huddle", "facetime", "discord", "skype", "whereby", "call", "video", "chrome", "safari",
+        "firefox", "edge", "brave", "arc", "opera", "vivaldi", "browser", "new", "tab", "untitled", "window",
+        "home", "personal", "work", "join", "start", "room", "id",
+    ]
+
+    /// True for window titles that carry no information about which meeting
+    /// this is: empty, only app/browser/chrome words, Meet room codes
+    /// ("abc-defg-hij") or meeting numbers, or titles with playback glyphs or
+    /// emoji (a browser tab playing audio, a status prefix).
+    static func isUninformativeWindowTitle(_ title: String) -> Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        let glyphs: Set<Character> = ["●", "◉", "♪", "♫"]
+        if trimmed.contains(where: glyphs.contains) { return true }
+        // Emoji and media-control symbols; plain digits, '#' and '*' also
+        // carry the emoji property, so only scalars past ASCII count.
+        if trimmed.unicodeScalars.contains(where: { $0.value > 0x7F && ($0.properties.isEmojiPresentation || $0.properties.isEmoji) }) {
+            return true
+        }
+        let tokens = trimmed.lowercased().split(whereSeparator: { $0.isWhitespace || "-|:·,()[]".contains($0) }).map(String.init)
+        // Re-join to spot Meet room codes, which the split above takes apart.
+        if trimmed.lowercased().range(of: #"\b[a-z]{3}-[a-z]{4}-[a-z]{3}\b"#, options: .regularExpression) != nil {
+            let rest = trimmed.lowercased().replacingOccurrences(of: #"\b[a-z]{3}-[a-z]{4}-[a-z]{3}\b"#, with: " ", options: .regularExpression)
+            return isUninformativeWindowTitle(rest)
+        }
+        return tokens.allSatisfy { token in
+            chromeWords.contains(token) || token.allSatisfy(\.isNumber) || token.allSatisfy(\.isPunctuation)
+        }
     }
 
     private static func sharesWords(_ a: String, _ b: String) -> Bool {

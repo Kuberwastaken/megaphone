@@ -17,6 +17,10 @@ struct MeetingCalendarEvent {
     /// Set only for recurring events; groups a series' notes together.
     let seriesID: String?
     let hasMeetingLink: Bool
+    /// Scheduled start and end, so the caller can judge how well the event
+    /// fits the moment the call started.
+    let start: Date
+    let end: Date
 }
 
 enum MeetingCalendar {
@@ -87,7 +91,9 @@ enum MeetingCalendar {
                 title: title.isEmpty ? "Untitled meeting" : title,
                 attendees: Array(names.prefix(12)),
                 seriesID: isRecurring ? (event.calendarItemExternalIdentifier ?? event.calendarItemIdentifier) : nil,
-                hasMeetingLink: hasLink
+                hasMeetingLink: hasLink,
+                start: start,
+                end: end
             ))
         }
         return best?.event

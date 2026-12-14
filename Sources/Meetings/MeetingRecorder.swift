@@ -309,7 +309,10 @@ final class MeetingRecorder: ObservableObject {
         // window title. Attendees come only from a matched event, never guessed,
         // so a call that isn't the nearby event never inherits the wrong people.
         let event = useCalendar ? MeetingCalendar.currentEvent(app: app) : nil
-        let match = event.map { CalendarMatch(title: $0.title, attendees: $0.attendees, seriesID: $0.seriesID) }
+        let match = event.map {
+            CalendarMatch(title: $0.title, attendees: $0.attendees, seriesID: $0.seriesID,
+                          isWeakMatch: MeetingTitleResolver.isWeakMatch(eventStart: $0.start, eventEnd: $0.end, callStart: startedAt))
+        }
         // Slack's window title is the workspace name ("Razorpay Software
         // Limited"), never the huddle — skip it so the generic "Slack huddle"
         // title stands until the AI retitles from the transcript.
