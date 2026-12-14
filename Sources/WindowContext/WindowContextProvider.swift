@@ -6,9 +6,11 @@ import ApplicationServices
 /// (ScreenTextService's tree walk and the meetings roster still make their
 /// own reads, with their own budgets.)
 ///
-/// - All Accessibility messages go out on one serial queue, never the main
-///   thread. Callers that must decide synchronously (the dictation hotkey)
-///   wait a bounded time and get a partial snapshot if the queue is slow.
+/// - Accessibility messages to other apps go out on one serial queue, never
+///   the main thread. Callers that must decide synchronously (the dictation
+///   hotkey) wait a bounded time and get a partial snapshot if the queue is
+///   slow. Reads of Megaphone's own windows run on the main thread: those
+///   calls are handled in-process, on the calling thread, by AppKit.
 /// - The process-wide messaging timeout is lowered once from the system's
 ///   ~6 s to 0.25 s, and each read gets a tighter budget clipped to the
 ///   capture's deadline (~150 ms). A hung app costs one short timeout, after
@@ -107,6 +109,9 @@ final class WindowContextProvider: @unchecked Sendable {
     /// was incomplete.
     func capture(_ fields: Fields) async -> WindowContextSnapshot {
         let target = Target.frontmost()
+        if target?.pid == getpid() {
+            return await MainActor.run { self.read(target, fields: fields, policy: .background, onQueue: false) }
+        }
         let first = await read(target, fields: fields, policy: .background)
         guard !first.complete else { return first }
         return await read(target, fields: fields, policy: .background)
@@ -128,10 +133,9 @@ final class WindowContextProvider: @unchecked Sendable {
     func captureWaiting(_ fields: Fields, policy: CapturePolicy = .synchronous) -> WindowContextSnapshot {
         let target = Target.frontmost()
         if target?.pid == getpid() {
-            // Our own windows answer on our own main thread, so waiting for
-            // the queue from the main thread would only run into the
-            // timeout. In-process reads cannot hang on another app.
-            return read(target, fields: fields, policy: policy, onQueue: false)
+            // Accessibility calls into our own process run on the calling
+            // thread and touch AppKit, so they belong on the main thread.
+            return Self.onMain { self.read(target, fields: fields, policy: policy, onQueue: false) }
         }
         let pending = enqueue { self.read(target, fields: fields, policy: policy, onQueue: true) }
         if let snapshot = pending.wait(timeout: policy.deadline + Self.queueSlack) {
@@ -158,7 +162,7 @@ final class WindowContextProvider: @unchecked Sendable {
         guard let target = Target.frontmost() else { return false }
         let gate = CommitGate()
         if target.pid == getpid() {
-            return performSelection(matching: text, in: target, gate: gate, onQueue: false)
+            return Self.onMain { self.performSelection(matching: text, in: target, gate: gate, onQueue: false) }
         }
         let pending = enqueue { self.performSelection(matching: text, in: target, gate: gate, onQueue: true) }
         let policy = SelectionChangePolicy.standard
@@ -183,6 +187,9 @@ final class WindowContextProvider: @unchecked Sendable {
     // MARK: Queue work
 
     private func warm(pid: pid_t) {
+        // Our own windows answer in-process on the calling thread; there is
+        // no connection to prepay, and AppKit must not run on this queue.
+        guard pid != getpid() else { return }
         queue.async {
             guard AXIsProcessTrusted() else { return }
             let app = self.applicationElement(for: pid)
@@ -190,8 +197,8 @@ final class WindowContextProvider: @unchecked Sendable {
         }
     }
 
-    /// The cache is confined to the queue; off it (our own app) a fresh
-    /// element is created.
+    /// The cache is confined to the queue; off it (our own app, on the main
+    /// thread) a fresh element is created.
     private func applicationElement(for pid: pid_t, onQueue: Bool = true) -> AXUIElement {
         guard onQueue else { return AXUIElementCreateApplication(pid) }
         if let cached = applicationElements[pid] { return cached }
@@ -246,6 +253,13 @@ final class WindowContextProvider: @unchecked Sendable {
     }
 
     // MARK: Helpers
+
+    /// Runs `work` on the main thread, waiting for it. Only for reads of our
+    /// own windows, which never wait on the provider's queue.
+    private static func onMain<Value>(_ work: () -> Value) -> Value {
+        if Thread.isMainThread { return work() }
+        return DispatchQueue.main.sync(execute: work)
+    }
 
     private static func identitySnapshot(for target: Target?) -> WindowContextSnapshot {
         WindowContextSnapshot(
