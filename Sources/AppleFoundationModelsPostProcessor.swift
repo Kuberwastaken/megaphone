@@ -320,6 +320,10 @@ actor AppleFoundationModelsPostProcessor {
         session.prewarm()
     }
 
+    func hasPreparedSession(_ sessionID: UUID) -> Bool {
+        preparedSessions[sessionID] != nil
+    }
+
     func cancel(sessionID: UUID) {
         preparedSessions.removeValue(forKey: sessionID)
         nextPartSession = nil

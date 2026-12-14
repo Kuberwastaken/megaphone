@@ -115,6 +115,12 @@ extension AppleFoundationModelsPostProcessor {
         sessionID: UUID?,
         whileSpeaking: Bool = false
     ) async -> SmartCleanupAttempt {
+        // A cancelled caller — a release abandoned because the next
+        // dictation started — must not reach cleanup, which hands out and
+        // clears the sessions prepared for the dictation now in progress.
+        guard !Task.isCancelled else {
+            return .failed(reason: "cancelled", modelIsStruggling: true)
+        }
         let timeout: TimeInterval
         let decision = whileSpeaking
             ? cleanupDecisionWhileSpeaking(characters: input.count)
