@@ -56,6 +56,26 @@ struct DiarSpeakerKey: Hashable, Comparable, Sendable {
     static func < (lhs: DiarSpeakerKey, rhs: DiarSpeakerKey) -> Bool { lhs.encoded < rhs.encoded }
 }
 
+/// What the app knows about the far side of a call from outside the audio:
+/// the calendar's (or on-screen roster's) attendees and whether the call is
+/// known to be one-on-one. The diarizer's clusters are weighed against this.
+struct MeetingSpeakerContext: Equatable, Sendable {
+    /// Short display names of the other people on the call, never the user.
+    var remoteNames: [String] = []
+    /// The call is known to be one-on-one from something other than the
+    /// attendee list (its title says "1:1"), even when the name is unknown.
+    var knownOneOnOne = false
+
+    /// Exactly one person is on the far side. A known attendee list wins over
+    /// a "1:1" title that contradicts it.
+    var hasSingleRemote: Bool {
+        remoteNames.count == 1 || (remoteNames.isEmpty && knownOneOnOne)
+    }
+
+    /// That one remote person's name, when it is known.
+    var singleRemoteName: String? { remoteNames.count == 1 ? remoteNames[0] : nil }
+}
+
 /// One stretch of time attributed to one speaker by a diarizer.
 struct DiarSegment: Equatable, Sendable {
     var start: TimeInterval
@@ -188,6 +208,64 @@ enum MeetingDiarizer {
         let labelledThem = assign(them, diarization: prefixed(system, track: .system), names: names)
         let labelledMe = assign(me, diarization: prefixed(mic, track: .mic), names: names)
         return (labelledThem + labelledMe).sorted { $0.start < $1.start }
+    }
+
+    /// Labels a finished meeting's transcript from both tracks' diarization
+    /// and what is known about the attendees. Each track is labelled on its
+    /// own (remote lines against the system diarization, the user's against
+    /// the mic) and the result is time-sorted. A nil label means the track's
+    /// default: "You" for the mic, "Them" (or the 1:1 name) for the far side.
+    static func labelSpeakers(
+        _ transcript: [MeetingSegment],
+        system: DiarResult,
+        mic: DiarResult,
+        context: MeetingSpeakerContext
+    ) -> [MeetingSegment] {
+        let remote = labelRemote(transcript.filter { $0.speaker == .them }, system: system, context: context)
+        let local = labelMic(transcript.filter { $0.speaker == .me }, mic: mic)
+        return (remote + local).sorted { $0.start < $1.start }
+    }
+
+    /// Far-side lines: one cluster per remote voice, named from the roster
+    /// when the counts line up, "Speaker N" otherwise.
+    static func labelRemote(_ lines: [MeetingSegment], system: DiarResult, context: MeetingSpeakerContext) -> [MeetingSegment] {
+        // One known remote person means one remote voice: every far-side line
+        // is theirs. The diarizer routinely carves a single voice into several
+        // clusters (tone, mic distance, network codec changes), so clustering
+        // is ignored here rather than trusted over the attendee list.
+        if context.hasSingleRemote { return withLabel(context.singleRemoteName, lines) }
+        // Only split a track that genuinely had more than one voice.
+        guard isMultiSpeaker(system.speakingTimes) else { return withLabel(nil, lines) }
+        let remoteKeys = Set(system.segments.map { DiarSpeakerKey(track: .system, id: $0.speaker).encoded })
+        let remoteTimes = Dictionary(uniqueKeysWithValues: system.speakingTimes.map {
+            (DiarSpeakerKey(track: .system, id: $0.key).encoded, $0.value)
+        })
+        let matched = preMatchRoster(
+            mapping: Dictionary(uniqueKeysWithValues: remoteKeys.map { ($0, $0) }),
+            speakingTimes: remoteTimes, roster: context.remoteNames
+        )
+        var names: [String: String] = [:]
+        for key in remoteKeys {
+            let name = matched[key] ?? key
+            names[key] = name == key ? displayName(for: key, dominantMicKey: nil) : name
+        }
+        return assign(lines, diarization: prefixed(system, track: .system), names: names)
+    }
+
+    /// Mic lines: the dominant voice is "You", other voices "In-room N".
+    static func labelMic(_ lines: [MeetingSegment], mic: DiarResult) -> [MeetingSegment] {
+        guard isMultiSpeaker(mic.speakingTimes) else { return withLabel(nil, lines) }
+        let dominant = mic.speakingTimes.max { $0.value < $1.value }.map { DiarSpeakerKey(track: .mic, id: $0.key).encoded }
+        var names: [String: String] = [:]
+        for raw in Set(mic.segments.map(\.speaker)) {
+            let key = DiarSpeakerKey(track: .mic, id: raw).encoded
+            names[key] = displayName(for: key, dominantMicKey: dominant)
+        }
+        return assign(lines, diarization: prefixed(mic, track: .mic), names: names)
+    }
+
+    private static func withLabel(_ label: String?, _ lines: [MeetingSegment]) -> [MeetingSegment] {
+        lines.map { var line = $0; line.speakerLabel = label; return line }
     }
 
     /// Collapses consecutive same-speaker utterances into one block, joining

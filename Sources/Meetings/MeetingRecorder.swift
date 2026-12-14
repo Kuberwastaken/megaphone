@@ -669,44 +669,25 @@ final class MeetingRecorder: ObservableObject {
         guard MeetingDiarizerModel.isInstalled, micURL != nil || systemURL != nil else { return }
 
         let segments = record.segments
-        // The people on the call, as short names, to put real names on the
-        // remote speakers instead of "Speaker 1".
-        let roster = record.attendees.map(MeetingPerson.shortName).filter { !$0.isEmpty }
+        // What is known about the far side without listening: the attendees
+        // as short names (to name voices instead of "Speaker 1"), and whether
+        // the title marks the call as a 1:1. The title is used rather than the
+        // record's template, which may be a user-wide default.
+        let context = MeetingSpeakerContext(
+            remoteNames: record.attendees.map(MeetingPerson.shortName).filter { !$0.isEmpty },
+            knownOneOnOne: MeetingTemplate.suggested(forTitle: record.title) == .oneOnOne
+        )
         let labelled: [MeetingSegment]? = await Task.detached(priority: .userInitiated) {
             guard let engine = MeetingDiarizerEngine() else { return nil }
             func diarize(_ url: URL?) -> DiarResult {
                 guard let url, let samples = MeetingTrackAudioWriter.samples(at: url), !samples.isEmpty else { return .empty }
                 return engine.diarize(samples: samples, sampleRate: 16_000)
             }
-            // Only split a track that genuinely had more than one voice — a solo
-            // mic or a 1:1 must never be carved into fake speakers.
             let mic = diarize(micURL)
             let system = diarize(systemURL)
-            let micGated = MeetingDiarizer.isMultiSpeaker(mic.speakingTimes) ? mic : .empty
-            let systemGated = MeetingDiarizer.isMultiSpeaker(system.speakingTimes) ? system : .empty
-            guard !micGated.isEmpty || !systemGated.isEmpty else { return nil }
-
-            let dominantMic = micGated.speakingTimes.max { $0.value < $1.value }.map { "M_" + $0.key }
-            var names: [String: String] = [:]
-            // Mic track: the dominant voice is "You", other in-room voices are
-            // "In-room N" (no roster can name people in the room).
-            for key in Set(micGated.segments.map(\.speaker)) {
-                names["M_" + key] = MeetingDiarizer.displayName(for: "M_" + key, dominantMicKey: dominantMic)
-            }
-            // Remote track: try to put real names on the detected speakers by
-            // matching the roster against who talked most; fall back to
-            // "Speaker N" for any left unmatched.
-            let remoteKeys = Set(systemGated.segments.map { "R_" + $0.speaker })
-            let remoteTimes = Dictionary(uniqueKeysWithValues: systemGated.speakingTimes.map { ("R_" + $0.key, $0.value) })
-            let matched = MeetingDiarizer.preMatchRoster(
-                mapping: Dictionary(uniqueKeysWithValues: remoteKeys.map { ($0, $0) }),
-                speakingTimes: remoteTimes, roster: roster
-            )
-            for key in remoteKeys {
-                let name = matched[key] ?? key
-                names[key] = name == key ? MeetingDiarizer.displayName(for: key, dominantMicKey: dominantMic) : name
-            }
-            return MeetingDiarizer.label(segments, system: systemGated, mic: micGated, names: names)
+            // All label rules (single-speaker gates, the 1:1 rule, naming)
+            // live in the pure, unit-tested MeetingDiarizer.labelSpeakers.
+            return MeetingDiarizer.labelSpeakers(segments, system: system, mic: mic, context: context)
         }.value
 
         if let labelled {
