@@ -42,7 +42,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 UpdateManager.shared.startPeriodicChecks()
             }
 
-            if !AXIsProcessTrusted() {
+            // Launching with `-debug_open_settings_tab <tab>` opens Settings on
+            // that tab so a screen can be reviewed without clicking through.
+            let debugTab = UserDefaults.standard.string(forKey: "debug_open_settings_tab").flatMap(SettingsTab.init)
+            if let debugTab {
+                appState.selectedSettingsTab = debugTab
+                showSettingsWindow()
+            } else if !AXIsProcessTrusted() {
                 appState.showAccessibilityAlert()
             }
             showAppleIntelligenceReadinessIfNeeded()
@@ -242,6 +248,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // The content draws its own glass over the blurred desktop.
         window.isOpaque = false
         window.backgroundColor = .clear
+        // Onboarding is designed as dark glass with white controls; on a
+        // light desktop those controls would all but disappear.
+        window.appearance = NSAppearance(named: .darkAqua)
         window.contentView = NSHostingView(rootView: setupView)
         window.minSize = NSSize(width: 520, height: 680)
         window.center()

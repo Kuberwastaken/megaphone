@@ -259,7 +259,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private let userTransformsStorageKey = "user_transforms"
     private let wakeCommandsEnabledStorageKey = "wake_commands_enabled"
     private let plainMegaphoneWakeWordEnabledStorageKey = "plain_megaphone_wake_word_enabled"
-    private let wakeScreenContextEnabledStorageKey = "wake_screen_context_enabled"
     private let commandModeEnabledStorageKey = "command_mode_enabled"
     private let commandModeStyleStorageKey = "command_mode_style"
     private let commandModeManualModifierStorageKey = "command_mode_manual_modifier"
@@ -707,12 +706,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
-    @Published var wakeScreenContextEnabled: Bool {
-        didSet {
-            UserDefaults.standard.set(wakeScreenContextEnabled, forKey: wakeScreenContextEnabledStorageKey)
-        }
-    }
-
     @Published var isRecording = false {
         didSet {
             guard oldValue != isRecording else { return }
@@ -912,9 +905,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let wakeCommandsEnabled = UserDefaults.standard.object(forKey: wakeCommandsEnabledStorageKey) == nil
             ? true
             : UserDefaults.standard.bool(forKey: wakeCommandsEnabledStorageKey)
-        let wakeScreenContextEnabled = UserDefaults.standard.object(forKey: wakeScreenContextEnabledStorageKey) == nil
-            ? true
-            : UserDefaults.standard.bool(forKey: wakeScreenContextEnabledStorageKey)
 
         let initialAccessibility = AXIsProcessTrusted()
         let initialScreenCapturePermission = CGPreflightScreenCaptureAccess()
@@ -974,7 +964,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
         self.voiceMacros = initialMacros
         self.userTransforms = initialUserTransforms
         self.wakeCommandsEnabled = wakeCommandsEnabled
-        self.wakeScreenContextEnabled = wakeScreenContextEnabled
         self.plainMegaphoneWakeWordEnabled = plainMegaphoneWakeWordEnabled
         self.pipelineHistory = savedHistory
         self.hasAccessibility = initialAccessibility
@@ -2943,7 +2932,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
             // Read the visible window text on-device so requests that point
             // at on-screen content ("reply to this email") have their source.
             let screenText: String?
-            if wakeScreenContextEnabled {
+            if OnScreenContext.isEnabled() {
                 screenText = await ScreenTextService.shared.visibleText()
             } else {
                 screenText = nil

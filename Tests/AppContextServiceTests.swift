@@ -44,6 +44,7 @@ struct AppContextServiceTests {
         WindowContextTests.run()
         AccessibilityCaptureTests.run()
         EditSelectionDecisionTests.run()
+        MeetingTabTests.run()
         print("MegaphoneTests passed")
     }
 
