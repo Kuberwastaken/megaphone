@@ -141,7 +141,9 @@ TEST_APP_SOURCES = \
 	Sources/Meetings/MeetingNoteWindows.swift \
 	Sources/Meetings/MeetingNoteGrounding.swift \
 	Sources/Meetings/MeetingNotesPipeline.swift \
-	Sources/WindowContext/BrowserTitle.swift
+	Sources/WindowContext/BrowserTitle.swift \
+	Sources/WindowContext/WindowContextSnapshot.swift \
+	Sources/WindowContext/TerminalProcesses.swift
 TEST_SOURCES = $(shell find Tests -name '*.swift' -type f | LC_ALL=C sort)
 
 test: $(TEST_RUNNER)

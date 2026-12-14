@@ -6,6 +6,10 @@ enum WindowContextTests {
         testBrowserTitleStripsProfileSuffixAfterBrowser()
         testBrowserTitleLeavesOrdinaryTitlesAlone()
         testMeetingWindowTitleDoesNotLeakBrowserName()
+        testForegroundJobsAreGroupRootsUnderTheTerminal()
+        testForegroundJobsIgnoreOtherTerminalsAndBackgroundGroups()
+        testProcessArgumentsParsing()
+        testKnownAppClassification()
     }
 
     // MARK: BrowserTitle
@@ -80,6 +84,100 @@ enum WindowContextTests {
             "A bare room code behind a profile suffix must stay rejected"
         )
         expect(MeetingWindowTitle.clean("Google Chrome", appName: "Google Meet") == nil, "A bare browser name is not a title")
+    }
+
+    // MARK: Terminal processes
+
+    private static func process(
+        _ pid: Int32, parent: Int32, group: Int32, foreground: Int32 = 0, tty: Int32 = -1
+    ) -> ProcessEntry {
+        ProcessEntry(pid: pid, parentPID: parent, processGroup: group, terminalProcessGroup: foreground, terminalDevice: tty)
+    }
+
+    private static func testForegroundJobsAreGroupRootsUnderTheTerminal() {
+        // terminal(100) -> server(110) -> login(200) -> shell(201) -> agent(202)
+        // The agent's helpers share its process group; only the agent is the job.
+        // A second tab: login(300) -> shell(301), idle at its prompt.
+        let table: [ProcessEntry] = [
+            process(1, parent: 0, group: 1),
+            process(100, parent: 1, group: 100),
+            process(110, parent: 100, group: 100),
+            process(200, parent: 110, group: 200, foreground: 202, tty: 7),
+            process(201, parent: 200, group: 201, foreground: 202, tty: 7),
+            process(202, parent: 201, group: 202, foreground: 202, tty: 7),
+            process(203, parent: 202, group: 202, foreground: 202, tty: 7),
+            process(204, parent: 203, group: 202, foreground: 202, tty: 7),
+            process(300, parent: 110, group: 300, foreground: 301, tty: 8),
+            process(301, parent: 300, group: 301, foreground: 301, tty: 8),
+        ]
+        expectEqual(TerminalProcessTable.foregroundJobPIDs(in: table, underTerminal: 100), [202, 301])
+    }
+
+    private static func testForegroundJobsIgnoreOtherTerminalsAndBackgroundGroups() {
+        let table: [ProcessEntry] = [
+            process(100, parent: 1, group: 100),
+            // A shell with a background job (group 402) and a foreground pipeline (group 403).
+            process(400, parent: 100, group: 400, foreground: 403, tty: 9),
+            process(401, parent: 400, group: 401, foreground: 403, tty: 9),
+            process(402, parent: 401, group: 402, foreground: 403, tty: 9),
+            process(403, parent: 401, group: 403, foreground: 403, tty: 9),
+            process(404, parent: 401, group: 403, foreground: 403, tty: 9),
+            // Another terminal app's tab, and a detached pty host with its own tty.
+            process(500, parent: 1, group: 500),
+            process(501, parent: 500, group: 501, foreground: 501, tty: 10),
+            process(600, parent: 1, group: 600, foreground: 600, tty: 11),
+            // No controlling terminal at all.
+            process(700, parent: 100, group: 700),
+        ]
+        // Both halves of the pipeline are foreground jobs; the background job is not.
+        expectEqual(TerminalProcessTable.foregroundJobPIDs(in: table, underTerminal: 100), [403, 404])
+        expectEqual(TerminalProcessTable.foregroundJobPIDs(in: table, underTerminal: 999), [])
+    }
+
+    private static func testProcessArgumentsParsing() {
+        func buffer(argc: Int32, _ parts: [String], padding: Int = 3) -> [UInt8] {
+            var bytes = withUnsafeBytes(of: argc.littleEndian) { Array($0) }
+            for (index, part) in parts.enumerated() {
+                bytes += Array(part.utf8) + [0]
+                if index == 0 { bytes += Array(repeating: 0, count: padding) }
+            }
+            return bytes
+        }
+        let parsed = ProcessArguments.parse(buffer(
+            argc: 2,
+            ["/opt/tools/versions/1.2.3", "agent", "--resume", "HOME=/Users/someone", "PATH=/usr/bin"]
+        ))
+        expectEqual(parsed?.executablePath, "/opt/tools/versions/1.2.3")
+        expectEqual(parsed?.arguments ?? [], ["agent", "--resume"])
+
+        let noPadding = ProcessArguments.parse(buffer(argc: 1, ["/bin/zsh", "-zsh", "TERM=xterm"], padding: 0))
+        expectEqual(noPadding?.arguments ?? [], ["-zsh"])
+
+        expect(ProcessArguments.parse([]) == nil, "Empty buffer must not parse")
+        expect(ProcessArguments.parse([1, 0]) == nil, "Truncated argc must not parse")
+        // argc claims more arguments than the buffer holds: keep what is there.
+        let truncated = ProcessArguments.parse(buffer(argc: 5, ["/bin/sleep", "sleep", "10"]))
+        expectEqual(truncated?.arguments ?? [], ["sleep", "10"])
+
+        expectEqual(TerminalJob(pid: 1, executablePath: "/x/versions/2.0.1", arguments: ["claude"], workingDirectory: nil).name, "claude")
+        expectEqual(TerminalJob(pid: 1, executablePath: "/bin/zsh", arguments: ["-zsh"], workingDirectory: nil).name, "zsh")
+        expectEqual(TerminalJob(pid: 1, executablePath: "/usr/bin/vim", arguments: [], workingDirectory: nil).name, "vim")
+        expectEqual(TerminalJob(pid: 1, executablePath: nil, arguments: ["/usr/local/bin/htop"], workingDirectory: nil).name, "htop")
+    }
+
+    private static func testKnownAppClassification() {
+        for bundleID in ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
+                         "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm"] {
+            expect(KnownApps.isTerminal(bundleID), "\(bundleID) should be a terminal")
+        }
+        expect(!KnownApps.isTerminal("com.microsoft.VSCode"), "Editors' integrated terminals are out of scope")
+        expect(!KnownApps.isTerminal(nil), "Unknown app is not a terminal")
+        for bundleID in ["com.google.Chrome", "com.apple.Safari", "org.mozilla.firefox", "com.microsoft.edgemac",
+                         "com.brave.Browser", "company.thebrowser.Browser"] {
+            expect(KnownApps.isBrowser(bundleID), "\(bundleID) should be a browser")
+        }
+        expect(!KnownApps.isBrowser("com.anthropic.claudefordesktop"), "Desktop chat apps are not browsers")
+        expect(!KnownApps.isBrowser("com.apple.Terminal"), "Terminal is not a browser")
     }
 
     // MARK: Helpers
