@@ -2199,7 +2199,8 @@ struct RunLogEntryView: View {
         guard !item.postProcessedTranscript.isEmpty else { return }
 
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(item.postProcessedTranscript, forType: .string)
+        // What was said, without a flag added for one prompt box.
+        NSPasteboard.general.setString(PromptOriginFlag.removingMarkers(from: item.postProcessedTranscript), forType: .string)
         copiedCleanedTranscript = true
 
         copiedCleanedTranscriptResetWorkItem?.cancel()

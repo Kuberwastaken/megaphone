@@ -15,8 +15,9 @@ enum PromptOriginFlagTests {
         testTerminalTextCanOnlySayAlreadyFlagged()
         testANewPromptAfterAPauseIsFlaggedAgain()
         testSubmittingStartsANewPrompt()
-        testAnAnimatedTerminalTitleIsTheSamePrompt()
-        testDifferentWindowsAreIndependent()
+        testATerminalTitleDoesNotStartANewPrompt()
+        testDifferentAppsAreIndependent()
+        testWhatIsPastedWhenTheMomentComes()
         testNothingIsAddedToEmptyText()
         testFlaggedTextIsRecognised()
         testMarkersAreRemovedFromText()
@@ -49,7 +50,8 @@ enum PromptOriginFlagTests {
         return snapshot
     }
 
-    private static func browser(url: String, role: String? = "AXTextArea", text: String? = "", pid: Int32 = 200) -> WindowContextSnapshot {
+    private static func browser(url: String, role: String? = "AXTextArea", text: String? = "", pid: Int32 = 200,
+                                label: String? = "auto") -> WindowContextSnapshot {
         var snapshot = WindowContextSnapshot()
         snapshot.bundleIdentifier = "com.google.Chrome"
         snapshot.processIdentifier = pid
@@ -57,6 +59,9 @@ enum PromptOriginFlagTests {
         snapshot.documentURL = url
         snapshot.focusedRole = role
         snapshot.focusedText = text
+        snapshot.focusedLabel = label == "auto"
+            ? (url.contains("claude.ai") ? "Write your prompt to Claude" : "Ask ChatGPT")
+            : label
         return snapshot
     }
 
@@ -142,6 +147,19 @@ enum PromptOriginFlagTests {
         expectEqual(target(desktopApp(), desktopApp(role: "AXTextArea"))?.vendor, .openAI)
         expectEqual(target(desktopApp(), desktopApp(role: "AXTextField")), nil)
         expectEqual(target(desktopApp(), desktopApp(role: nil)), nil)
+        // On a chat page the box must also be the one the site labels as
+        // its prompt: a document or code editor beside the chat is a
+        // multi-line text box too.
+        expectEqual(target(browser(url: page), browser(url: page, label: "Document editor")), nil)
+        expectEqual(target(browser(url: page), browser(url: page, label: nil)), nil)
+        expectEqual(target(browser(url: page), browser(url: page, label: "Répondre à Claude"))?.vendor, .claude)
+        let chat = "https://chatgpt.com/c/abc"
+        expectEqual(target(browser(url: chat), browser(url: chat, label: "Canvas"))?.vendor, nil)
+        expectEqual(target(browser(url: chat), browser(url: chat, label: "Ask ChatGPT"))?.vendor, .openAI)
+        // A box whose text could not be read cannot say whether the prompt
+        // is already flagged: leave it alone.
+        expectEqual(target(browser(url: page), browser(url: page, text: nil)), nil)
+        expectEqual(target(desktopApp(), desktopApp(text: nil)), nil)
     }
 
     private static func testTerminalNeedsNoFocusedField() {
@@ -233,21 +251,46 @@ enum PromptOriginFlagTests {
         expectEqual(next, "Two. " + claudeMarker)
     }
 
-    private static func testAnAnimatedTerminalTitleIsTheSamePrompt() {
-        // Agents animate a glyph at the front of the title while working.
+    private static func testATerminalTitleDoesNotStartANewPrompt() {
+        // Agents animate a glyph in the title while working, wherever the
+        // terminal puts it, and titles carry sizes and paths that change.
+        // None of that is a new prompt, so the title is not part of the key.
         var flags = PromptOriginFlag()
         _ = flags.text(for: "One.", target: terminalTarget(title: "✳ Fix the tests"), now: start)
-        let spinning = flags.text(for: "Two.", target: terminalTarget(title: "⠐ Fix the tests"), now: start.addingTimeInterval(8))
+        let spinning = flags.text(for: "Two.", target: terminalTarget(title: "sam — ⠐ Fix the tests — 120×40"),
+                                  now: start.addingTimeInterval(8))
         expectEqual(spinning, "Two.")
-        let again = flags.text(for: "Three.", target: terminalTarget(title: "⠂ Fix the tests"), now: start.addingTimeInterval(16))
-        expectEqual(again, "Three.")
+        let resized = flags.text(for: "Three.", target: terminalTarget(title: "sam — ⠂ Fix the tests — 100×40"),
+                                 now: start.addingTimeInterval(16))
+        expectEqual(resized, "Three.")
     }
 
-    private static func testDifferentWindowsAreIndependent() {
+    private static func testDifferentAppsAreIndependent() {
         var flags = PromptOriginFlag()
         _ = flags.text(for: "One.", target: terminalTarget(), now: start)
-        let other = flags.text(for: "Two.", target: terminalTarget(title: "✳ Write the docs"), now: start.addingTimeInterval(3))
-        expectEqual(other, "Two. " + claudeMarker)
+        let page = "https://claude.ai/new"
+        let web = target(browser(url: page), browser(url: page))!
+        expectEqual(flags.text(for: "Two.", target: web, now: start.addingTimeInterval(3)), "Two. " + claudeMarker)
+    }
+
+    private static func testWhatIsPastedWhenTheMomentComes() {
+        let flagged = "Ship it. " + claudeMarker
+        func pasted(flaggedFor: Int32?, frontmost: Int32?, replacementSelected: Bool? = nil) -> String {
+            PromptOriginFlag.textToPaste(flagged: flagged, spoken: "Ship it.", flaggedFor: flaggedFor,
+                                         frontmost: frontmost, replacementSelected: replacementSelected)
+        }
+        // The prompt box's app is still in front.
+        expectEqual(pasted(flaggedFor: 100, frontmost: 100), flagged)
+        // Another app came to the front before the paste, or none is known.
+        expectEqual(pasted(flaggedFor: 100, frontmost: 200), "Ship it.")
+        expectEqual(pasted(flaggedFor: 100, frontmost: nil), "Ship it.")
+        // Text replacing an earlier flagged paste keeps the flag only when
+        // that paste was found and selected; otherwise it lands as new
+        // text, somewhere unchecked.
+        expectEqual(pasted(flaggedFor: nil, frontmost: 200, replacementSelected: true), flagged)
+        expectEqual(pasted(flaggedFor: nil, frontmost: 200, replacementSelected: false), "Ship it.")
+        // Flagged for nobody and replacing nothing: nothing vouches for it.
+        expectEqual(pasted(flaggedFor: nil, frontmost: 100), "Ship it.")
     }
 
     private static func testNothingIsAddedToEmptyText() {

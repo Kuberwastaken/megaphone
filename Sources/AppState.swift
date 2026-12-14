@@ -2016,6 +2016,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let pendingClipboardRestore = writeTranscriptToPasteboard(rawTranscript)
         pasteAtCursorWhenShortcutReleased(performPaste: false) { [weak self] in
             guard let self else { return }
+            // The reverted text keeps a spoken-prompt flag the paste had;
+            // a clipboard left holding it should hold only what was said.
+            let spoken = PromptOriginFlag.removingMarkers(from: rawTranscript)
+            if pendingClipboardRestore == nil, spoken != rawTranscript {
+                self.leaveOnClipboard(spoken, insteadOf: rawTranscript)
+            }
             guard self.contextService.selectTextImmediatelyBeforeCaret(matching: cleanedTarget) else {
                 // Nothing was selected, so pasting would duplicate text
                 // instead of replacing it. Leave the document alone.
@@ -2064,7 +2070,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         } catch {
             errorMessage = "Unable to save revert in run history: \(error.localizedDescription)"
         }
-        lastTranscript = rawTranscript
+        lastTranscript = PromptOriginFlag.removingMarkers(from: rawTranscript)
         statusText = "Reverted to literal transcript"
         scheduleReadyStatusReset(after: 3, matching: ["Reverted to literal transcript"])
     }
@@ -3461,7 +3467,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         let trimmedFinalTranscript: String
                         let flaggedFor: pid_t?
                         if let replaced = result.replacementTarget {
-                            trimmedFinalTranscript = PromptOriginFlag.keepingMarker(of: replaced, on: spokenTranscript)
+                            trimmedFinalTranscript = PromptOriginFlag.isEnabled()
+                                ? PromptOriginFlag.keepingMarker(of: replaced, on: spokenTranscript)
+                                : spokenTranscript
                             flaggedFor = nil
                         } else {
                             (trimmedFinalTranscript, flaggedFor) = self.markingSpokenPrompt(
@@ -3545,25 +3553,30 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             let writtenClipboardRestore = self.writeTranscriptToPasteboard(trimmedFinalTranscript)
                             self.pasteAtCursorWhenShortcutReleased(performPaste: false) {
                                 var pendingClipboardRestore = writtenClipboardRestore
-                                var pastedTranscript = trimmedFinalTranscript
-                                if let flaggedFor,
-                                   NSWorkspace.shared.frontmostApplication?.processIdentifier != flaggedFor {
-                                    // Another app came to the front while the
-                                    // shortcut was still held: the words go
-                                    // there, the flag does not.
+                                let replacementSelected = result.replacementTarget.map {
+                                    self.contextService.selectTextImmediatelyBeforeCaret(matching: $0)
+                                }
+                                // The flag was decided a moment ago; the
+                                // paste happens now. If another app came to
+                                // the front, or the text this replaces was
+                                // not found, the words go out without it.
+                                let pastedTranscript = trimmedFinalTranscript == spokenTranscript
+                                    ? spokenTranscript
+                                    : PromptOriginFlag.textToPaste(
+                                        flagged: trimmedFinalTranscript,
+                                        spoken: spokenTranscript,
+                                        flaggedFor: flaggedFor,
+                                        frontmost: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                                        replacementSelected: replacementSelected
+                                    )
+                                if pastedTranscript != trimmedFinalTranscript {
                                     pendingClipboardRestore = self.replacePasteboardTranscript(
-                                        with: spokenTranscript,
+                                        with: pastedTranscript,
                                         pending: pendingClipboardRestore
                                     )
-                                    pastedTranscript = spokenTranscript
                                 }
                                 if pendingClipboardRestore == nil, pastedTranscript != spokenTranscript {
                                     self.leaveOnClipboard(spokenTranscript, insteadOf: pastedTranscript)
-                                }
-                                if let replacementTarget = result.replacementTarget {
-                                    _ = self.contextService.selectTextImmediatelyBeforeCaret(
-                                        matching: replacementTarget
-                                    )
                                 }
                                 self.pasteAtCursor()
                                 if shouldPressEnterAfterPaste {

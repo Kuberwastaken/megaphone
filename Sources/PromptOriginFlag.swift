@@ -41,20 +41,21 @@ struct PromptOriginFlag {
 
     // MARK: Where a paste is going
 
-    /// One prompt box: a terminal window running an agent, a chat page, a
-    /// desktop app.
+    /// The app a prompt is typed into. Not narrower than that: window
+    /// titles change while an agent works, so they cannot tell one prompt
+    /// from the next. Two agent sessions in one terminal app therefore
+    /// share a clock, and the second can go without a flag.
     struct Destination: Hashable {
         let processID: Int32
-        let window: String
     }
 
     /// A paste that is certain to land in a vendor's prompt box.
     struct Target: Equatable {
         let vendor: Vendor
         let destination: Destination
-        /// Everything in the prompt box, when it could be read (a web page
-        /// or desktop app). It says for itself whether the prompt is
-        /// already flagged.
+        /// Everything in the prompt box (a web page or desktop app). It
+        /// says for itself whether the prompt is already flagged. Nil in a
+        /// terminal, whose screen holds earlier prompts too.
         let fieldText: String?
         /// The last few lines before the cursor in a terminal. They can
         /// show that the flag is there; not seeing it proves nothing.
@@ -67,8 +68,10 @@ struct PromptOriginFlag {
     /// same vendor's prompt surface in the same app: someone who switched
     /// app or tab while speaking gets their words, without the flag. In a
     /// browser or a desktop app the focused element must also be a
-    /// multi-line text box, which rules out the address bar, a find bar,
-    /// and search and rename fields.
+    /// multi-line text box whose text could be read, which rules out the
+    /// address bar, a find bar, and search and rename fields; on a web page
+    /// it must carry the site's own label for its prompt box as well, which
+    /// rules out a document or code editor beside the chat.
     static func target(
         start: WindowContextSnapshot?,
         atPaste: WindowContextSnapshot?,
@@ -92,19 +95,50 @@ struct PromptOriginFlag {
             // is never taken as the whole prompt.
             return Target(
                 vendor: vendor,
-                destination: Destination(processID: processID, window: stableTitle(atPaste.windowTitle)),
+                destination: Destination(processID: processID),
                 fieldText: nil,
                 recentText: atPaste.textBeforeCaret
             )
         case .web, .app:
-            guard atPaste.focusedRole == CaretText.textAreaRole else { return nil }
+            guard atPaste.focusedRole == CaretText.textAreaRole, let fieldText = atPaste.focusedText,
+                  kind == .app || isPromptBoxLabel(atPaste.focusedLabel, vendor: vendor) else { return nil }
             return Target(
                 vendor: vendor,
-                destination: Destination(processID: processID, window: ""),
-                fieldText: atPaste.focusedText,
-                recentText: atPaste.textBeforeCaret
+                destination: Destination(processID: processID),
+                fieldText: fieldText,
+                recentText: nil
             )
         }
+    }
+
+    /// Whether a web page's focused box is the one the site labels as its
+    /// prompt ("Write your prompt to Claude", "Ask ChatGPT"). The product's
+    /// name is the part that survives rewording and translation.
+    static func isPromptBoxLabel(_ label: String?, vendor: Vendor) -> Bool {
+        guard let label = label?.lowercased() else { return false }
+        switch vendor {
+        case .claude: return label.contains("claude")
+        case .openAI: return label.contains("chatgpt")
+        }
+    }
+
+    /// What to paste once the moment comes, which can be later than the
+    /// decision: the paste waits for the shortcut to be released. `flagged`
+    /// goes out only if the app it was flagged for is still in front, or,
+    /// for text replacing an earlier flagged paste, only if that paste was
+    /// found and selected. Otherwise the words go out without the flag.
+    static func textToPaste(
+        flagged: String,
+        spoken: String,
+        flaggedFor: Int32?,
+        frontmost: Int32?,
+        replacementSelected: Bool?
+    ) -> String {
+        if let replacementSelected {
+            return replacementSelected ? flagged : spoken
+        }
+        guard let flaggedFor, flaggedFor == frontmost else { return spoken }
+        return flagged
     }
 
     /// Whether the line being typed in an agent's terminal is one it runs
@@ -120,13 +154,6 @@ struct PromptOriginFlag {
             rest = rest.dropFirst().drop(while: \.isWhitespace)
         }
         return rest.first == "!" || rest.first == "#"
-    }
-
-    /// A window title without the symbols in front of it. Agents animate a
-    /// glyph at the start of a terminal's title while they work; the rest
-    /// names the session.
-    static func stableTitle(_ title: String?) -> String {
-        String((title ?? "").drop { !($0.isLetter || $0.isNumber) })
     }
 
     // MARK: The flags
