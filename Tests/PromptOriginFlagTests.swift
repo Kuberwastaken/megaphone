@@ -9,6 +9,9 @@ enum PromptOriginFlagTests {
         testSubmittingStartsANewPrompt()
         testDifferentWindowsAreIndependent()
         testNothingIsAddedToEmptyText()
+        testVendorComesFromTheSurface()
+        testFlaggedTextIsRecognised()
+        testSettingDefaultsOn()
     }
 
     private static let start = Date(timeIntervalSinceReferenceDate: 2_000_000)
@@ -80,6 +83,32 @@ enum PromptOriginFlagTests {
     private static func testNothingIsAddedToEmptyText() {
         var flags = PromptOriginFlag()
         expectEqual(flags.text(for: "  ", vendor: .claude, destination: terminal, textBeforeCaret: nil, now: start), "  ")
+    }
+
+    private static func testVendorComesFromTheSurface() {
+        expectEqual(PromptOriginFlag.vendor(for: .claude(.cli)), .claude)
+        expectEqual(PromptOriginFlag.vendor(for: .claude(.web)), .claude)
+        expectEqual(PromptOriginFlag.vendor(for: .openAI(.app)), .openAI)
+        // Anything not identified with certainty gets no flag.
+        expectEqual(PromptOriginFlag.vendor(for: .none), nil)
+    }
+
+    private static func testFlaggedTextIsRecognised() {
+        // Text ending in a flag needs a space after it before the next
+        // dictation, just as text ending in a full stop does.
+        expectEqual(PromptOriginFlag.endsWithMarker(#"Ship it. {"text_not_typed":true}"#), true)
+        expectEqual(PromptOriginFlag.endsWithMarker(#"Ship it. {"codex_app_used_dictation":"true"}"#), true)
+        expectEqual(PromptOriginFlag.endsWithMarker("Ship it."), false)
+        expectEqual(PromptOriginFlag.endsWithMarker(#"the config is {"debug":true}"#), false)
+    }
+
+    private static func testSettingDefaultsOn() {
+        let suite = "megaphone.tests.promptflag.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        expectEqual(PromptOriginFlag.isEnabled(in: defaults), true)
+        defaults.set(false, forKey: PromptOriginFlag.storageKey)
+        expectEqual(PromptOriginFlag.isEnabled(in: defaults), false)
     }
 
     private static func expectEqual<T: Equatable>(_ actual: T, _ expected: T, line: UInt = #line) {

@@ -11,7 +11,7 @@ import Foundation
 /// It is added once per prompt, not once per dictation: several dictations
 /// usually go into one prompt before it is sent.
 struct PromptOriginFlag {
-    enum Vendor { case claude, openAI }
+    typealias Vendor = PromptSurface.Vendor
 
     /// The window a dictation is going to. A new title is a new prompt box.
     struct Destination: Hashable {
@@ -22,6 +22,29 @@ struct PromptOriginFlag {
     /// With no way to read the prompt box (a terminal), a prompt is taken to
     /// be finished once this long passes without dictating into its window.
     static let promptIdleInterval: TimeInterval = 90
+
+    /// Which vendor's flag a prompt surface gets, or nil when the surface
+    /// was not identified with certainty.
+    static func vendor(for surface: PromptSurface) -> Vendor? {
+        switch surface {
+        case .claude: return .claude
+        case .openAI: return .openAI
+        case .none: return nil
+        }
+    }
+
+    /// Whether `text` ends with one of the flags. Like a sentence ending in
+    /// a full stop, it then needs a space before whatever is dictated next.
+    static func endsWithMarker(_ text: String) -> Bool {
+        text.hasSuffix(marker(for: .claude)) || text.hasSuffix(marker(for: .openAI))
+    }
+
+    static let storageKey = "prompt_origin_flag_enabled"
+
+    /// On unless the user has turned it off.
+    static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: storageKey) == nil || defaults.bool(forKey: storageKey)
+    }
 
     static func marker(for vendor: Vendor) -> String {
         switch vendor {
