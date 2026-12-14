@@ -15,7 +15,6 @@ enum MeetingLogicTests {
         testActionItemsDedupe()
         testStringsDedupe()
         testOwnerGroundingAndListHeadings()
-        testEchoRemoval()
         testTemplateSuggestion()
         testLegacyRecordDecodes()
         testRetrievalRanking()
@@ -479,32 +478,6 @@ enum MeetingLogicTests {
         expectEqual(MeetingTemplate.suggested(forTitle: "Weekly launch sync"), .standard)
         expect(MeetingTitleSource.generic.isReplaceable && MeetingTitleSource.ai.isReplaceable, "Generic and AI titles are replaceable")
         expect(!MeetingTitleSource.calendar.isReplaceable && !MeetingTitleSource.user.isReplaceable, "Calendar and user titles are kept")
-    }
-
-    private static func testEchoRemoval() {
-        let segments = [
-            seg(.them, 10, 14, "We should move the launch to next Thursday afternoon."),
-            seg(.me, 10.4, 14.2, "move the launch to next Thursday afternoon"),
-            seg(.me, 15, 16, "Sounds good."),
-            seg(.me, 40, 44, "I think the launch should move to Thursday too."),
-        ]
-        let kept = MeetingTranscript.removingEchoes(segments)
-        expectEqual(kept.map(\.text), [
-            "We should move the launch to next Thursday afternoon.",
-            "Sounds good.",
-            "I think the launch should move to Thursday too.",
-        ])
-
-        // Garbled echoes from a real run through laptop speakers.
-        let garbled = [
-            seg(.them, 8.4, 12, "I think we should ship it on Thursday as a beta."),
-            seg(.me, 8.4, 11, "I think we should. Ag. data."),
-            seg(.them, 14.4, 22, "Thursday beta, Kuber will write the release notes, and Priya will test the auto detection on Zoom and Google Meet before Wednesday."),
-            seg(.me, 16.5, 21, "I'm freeing to test the auto detection on something, people need before Wednesday."),
-            seg(.me, 17, 17.6, "Teacher."),
-            seg(.me, 23, 24, "Yes."),
-        ]
-        expectEqual(MeetingTranscript.removingEchoes(garbled).filter { $0.speaker == .me }.map(\.text), ["Yes."])
     }
 
     private static func testOwnerGroundingAndListHeadings() {

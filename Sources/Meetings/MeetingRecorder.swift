@@ -540,8 +540,9 @@ final class MeetingRecorder: ObservableObject {
         guard await summarizer.isAvailable else { return }
         while let record = current, !Task.isCancelled {
             let elapsed = (record.endedAt ?? Date()).timeIntervalSince(record.startedAt)
-            // Echo removal only compares lines within its 3 s window, so the
-            // already-folded past can be skipped without changing the result.
+            // Echo removal only pairs a mic line with call audio that was
+            // playing within a second of it, so the already-folded past can be
+            // skipped without changing the result.
             let recent = record.segments.filter { $0.end >= record.rollingState.coveredUntil - 3 }
             let pending = MeetingTranscript.removingEchoes(recent)
                 .filter { $0.start >= record.rollingState.coveredUntil && (force || $0.end < elapsed - 10) }

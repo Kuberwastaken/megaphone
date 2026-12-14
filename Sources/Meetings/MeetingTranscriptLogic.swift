@@ -31,29 +31,59 @@ enum MeetingTranscript {
         return lhs.speaker == .me && rhs.speaker == .them
     }
 
-    /// Drops "You" lines that are really the microphone hearing the call
-    /// through the speakers. Echoes arrive garbled, so a line counts as one
-    /// when half its words repeat a "Them" line from around the same moment,
-    /// or when it is a one- or two-word fragment heard while the other side
-    /// was talking. Short replies after the other side stops ("yes", "sounds
-    /// good") are kept.
-    static func removingEchoes(_ segments: [MeetingSegment], window: TimeInterval = 3) -> [MeetingSegment] {
-        let them = segments.filter { $0.speaker == .them }.map { ($0, MeetingNotesCleanup.significantWords($0.text)) }
+    /// The transcript as the reader sees it, in the app and in the Markdown
+    /// export: echoes removed, then consecutive lines merged.
+    static func readable(_ segments: [MeetingSegment]) -> [MeetingSegment] {
+        merged(removingEchoes(segments))
+    }
+
+    /// A mic line shorter than this is never treated as an echo: short
+    /// replies and agreement repeat the other side's words all the time.
+    static let minimumEchoWords = 8
+    /// Share of the mic line's words that must match the call audio in order.
+    static let echoMatchRatio = 0.9
+
+    /// Drops "You" lines that are the microphone hearing the call through the
+    /// speakers. Only a near-verbatim copy of a long line counts: at least
+    /// `minimumEchoWords` words, `echoMatchRatio` of them matching a "Them"
+    /// line in order, and starting on the mic while that line was playing
+    /// (or just after). Anything less is kept. Talking over someone,
+    /// agreeing ("yes exactly, we can do that") and short replies share
+    /// words with the other side by nature, and losing a line the user said
+    /// is worse than keeping a rare echo.
+    static func removingEchoes(_ segments: [MeetingSegment]) -> [MeetingSegment] {
+        let them = segments.filter { $0.speaker == .them }.map { ($0, echoWords($0.text)) }
+        guard !them.isEmpty else { return segments }
         return segments.filter { segment in
             guard segment.speaker == .me else { return true }
-            let words = MeetingNotesCleanup.significantWords(segment.text)
-            if words.count < 3 {
-                let fragment = segment.text.split(whereSeparator: \.isWhitespace).count <= 2
-                return !(fragment && them.contains { other, _ in
-                    other.start - 0.5 <= segment.start && segment.end <= other.end + 0.5
-                })
-            }
+            let words = echoWords(segment.text)
+            guard words.count >= minimumEchoWords else { return true }
+            let needed = Int((Double(words.count) * echoMatchRatio).rounded(.up))
             return !them.contains { other, otherWords in
-                other.start - window <= segment.end
-                    && segment.start <= other.end + window
-                    && MeetingNotesCleanup.similarity(words, otherWords) >= 0.5
+                other.start - 0.5 <= segment.start
+                    && segment.start <= other.end + 1
+                    && otherWords.count >= needed
+                    && commonInOrder(words, otherWords) >= needed
             }
         }
+    }
+
+    private static func echoWords(_ text: String) -> [String] {
+        text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+    }
+
+    /// Length of the longest common subsequence of two word lists.
+    private static func commonInOrder(_ a: [String], _ b: [String]) -> Int {
+        guard !a.isEmpty, !b.isEmpty else { return 0 }
+        var previous = [Int](repeating: 0, count: b.count + 1)
+        var current = previous
+        for word in a {
+            for j in 1...b.count {
+                current[j] = word == b[j - 1] ? previous[j - 1] + 1 : max(previous[j], current[j - 1])
+            }
+            swap(&previous, &current)
+        }
+        return previous[b.count]
     }
 
     /// "04:07", or "1:02:09" past the hour.
@@ -265,7 +295,7 @@ enum MeetingMarkdown {
         if includeTranscript, !record.segments.isEmpty {
             out.append("## Transcript")
             out.append("")
-            for segment in MeetingTranscript.merged(record.segments) {
+            for segment in MeetingTranscript.readable(record.segments) {
                 out.append("**[\(MeetingTranscript.timestamp(segment.start))] \(segment.speakerLabel ?? record.label(for: segment.speaker)):** \(segment.text)")
                 out.append("")
             }
@@ -863,7 +893,7 @@ enum MeetingRetrieval {
         }
         if !record.userNotes.isEmpty { lines.append("MY NOTES: " + record.userNotes.replacingOccurrences(of: "\n", with: "; ")) }
 
-        let merged = MeetingTranscript.merged(record.segments)
+        let merged = MeetingTranscript.readable(record.segments)
         let relevant = terms.isEmpty ? [] : merged.filter { !MeetingNotesCleanup.significantWords($0.text).isDisjoint(with: terms) }
         if !relevant.isEmpty {
             lines.append("RELEVANT TRANSCRIPT:")

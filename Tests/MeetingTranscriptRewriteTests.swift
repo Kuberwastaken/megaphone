@@ -12,6 +12,9 @@ enum MeetingTranscriptRewriteTests {
         testMisheardNamesAndTermsAreStillFixed()
         testTechnicalContextNeverRewritesOrdinaryWordsOrNames()
         testOnlyGenuineStuttersAreCollapsed()
+        testRepliesAndAgreementAreNeverTreatedAsEcho()
+        testOnlyANearVerbatimLongLineIsAnEcho()
+        testEveryViewOfTheTranscriptUsesTheSameEchoRule()
         if !failures.isEmpty {
             fatalError("MeetingTranscriptRewriteTests: \(failures.count) failed\n" + failures.joined(separator: "\n"))
         }
@@ -158,6 +161,82 @@ enum MeetingTranscriptRewriteTests {
         ] {
             expectEqual(MeetingTranscriptCleanup.clean(line), line)
         }
+    }
+
+    // MARK: - Echo
+
+    private static func seg(_ speaker: MeetingSpeaker, _ start: TimeInterval, _ end: TimeInterval, _ text: String) -> MeetingSegment {
+        MeetingSegment(speaker: speaker, start: start, end: end, text: text)
+    }
+
+    private static func mine(_ segments: [MeetingSegment]) -> [String] {
+        MeetingTranscript.removingEchoes(segments).filter { $0.speaker == .me }.map(\.text)
+    }
+
+    private static func testRepliesAndAgreementAreNeverTreatedAsEcho() {
+        // Talking over the end of someone's sentence, sharing everyday words.
+        expectEqual(mine([
+            seg(.them, 0, 2.5, "Yeah, I think we can do that."),
+            seg(.me, 1.5, 6, "So what I was thinking is that we can ship the first version this week."),
+        ]), ["So what I was thinking is that we can ship the first version this week."])
+        // Agreeing by repeating part of what was just said.
+        expectEqual(mine([
+            seg(.them, 10, 14, "We can do that next sprint if the review is done."),
+            seg(.me, 13, 15, "Yes exactly, we can do that."),
+        ]), ["Yes exactly, we can do that."])
+        // A short reply while the other side is still mid-sentence.
+        expectEqual(mine([
+            seg(.them, 20, 26, "And then the plan is to roll it out to everyone on Monday."),
+            seg(.me, 22, 22.6, "Okay."),
+            seg(.me, 23, 24, "Right, Monday."),
+        ]), ["Okay.", "Right, Monday."])
+        // A short line said back word for word is still the user's.
+        expectEqual(mine([
+            seg(.them, 30, 32, "Ship it on Friday."),
+            seg(.me, 30.2, 32.1, "Ship it on Friday."),
+        ]), ["Ship it on Friday."])
+    }
+
+    private static func testOnlyANearVerbatimLongLineIsAnEcho() {
+        let long = "We should move the launch to next Thursday afternoon because the vendor is late."
+        // The mic picks the call up through the speakers: the same long line,
+        // a moment after the system track.
+        expectEqual(mine([seg(.them, 10, 15, long), seg(.me, 10.3, 15.2, long.lowercased())]), [])
+        // One word misheard in twelve is still the same line.
+        expectEqual(mine([
+            seg(.them, 10, 15, long),
+            seg(.me, 10.3, 15.2, "we should move the lunch to next Thursday afternoon because the vendor is late"),
+        ]), [])
+        // The tail of a longer system line, heard part way through it.
+        expectEqual(mine([
+            seg(.them, 40, 52, "Okay so here is the update. " + long + " Any questions?"),
+            seg(.me, 44, 50, long),
+        ]), [])
+        // Repeating it back much later is the user speaking.
+        expectEqual(mine([seg(.them, 10, 15, long), seg(.me, 25, 30, long)]), [long])
+        // Saying it first, before the other side repeats it, is the user too.
+        expectEqual(mine([seg(.me, 60, 65, long), seg(.them, 63, 68, long)]), [long])
+        // Half the words in common is a conversation, not an echo.
+        expectEqual(mine([
+            seg(.them, 70, 75, long),
+            seg(.me, 71, 76, "If the vendor is late we should move the review instead of the launch."),
+        ]), ["If the vendor is late we should move the review instead of the launch."])
+    }
+
+    private static func testEveryViewOfTheTranscriptUsesTheSameEchoRule() {
+        let long = "We should move the launch to next Thursday afternoon because the vendor is late."
+        var record = MeetingRecord(title: "Launch sync", startedAt: Date(timeIntervalSince1970: 0))
+        record.segments = [
+            seg(.them, 10, 15, long),
+            seg(.me, 10.3, 15.2, long),
+            seg(.them, 20, 22.5, "Yeah, I think we can do that."),
+            seg(.me, 21.5, 26, "So what I was thinking is that we can ship the first version this week."),
+        ]
+        let shown = MeetingTranscript.readable(record.segments).map(\.text)
+        expectEqual(shown, [long, "Yeah, I think we can do that.", "So what I was thinking is that we can ship the first version this week."])
+        let markdown = MeetingMarkdown.render(record)
+        expect(markdown.components(separatedBy: "Thursday afternoon").count == 2, "the echo is not exported")
+        expect(markdown.contains("**[00:21] You:** So what I was thinking"), "the user's reply is exported")
     }
 
     // MARK: - Helpers
