@@ -7,6 +7,20 @@ enum MeetingTurnBuilderTests {
     static func run() {
         testWordTimingsFromRecogniserRuns()
         testWordTimingsSurviveSaving()
+        testEditedTextKeepsItsWordTimes()
+        testSameSpeakerSegmentsJoinIntoOneTurn()
+        testAPauseEndsATurn()
+        testFragmentsDoNotStandAloneAcrossAShortPause()
+        testABackchannelDoesNotSplitTheOtherSentence()
+        testABackchannelWaitsForTheParagraphAndLeadsIntoTheReply()
+        testAnAnswerToAQuestionStaysInPlace()
+        testNoiseIsDroppedFromTheReadableTranscript()
+        testALongMonologueBecomesTimedParagraphs()
+        testRunOnSpeechIsStillBroken()
+        testWordTimingsPlaceAnInterjectionBetweenSentences()
+        testWordTimingsFindPausesInsideOneResult()
+        testOrderingBetweenTracksIsDeterministic()
+        testSpeakersOnOneTrackAreKeptApart()
         if !failures.isEmpty {
             fatalError("MeetingTurnBuilderTests: \(failures.count) failed\n" + failures.joined(separator: "\n"))
         }
@@ -83,7 +97,241 @@ enum MeetingTurnBuilderTests {
         expect(MeetingWordTimings(words: ["a"], starts: [], ends: []).isUsable == false, "mismatched arrays are not")
     }
 
+    private static func testEditedTextKeepsItsWordTimes() {
+        // Cleanup dropped a filler and a stutter after the words were timed.
+        var cleaned = MeetingSegment(speaker: .them, start: 10, end: 13.2, text: "So the cache is ready now.")
+        cleaned.wordTimings = MeetingWordTimings(
+            words: ["So", "um", "the", "the", "cache", "is", "ready", "now."],
+            starts: [0, 0.5, 1.0, 1.3, 1.6, 2.0, 2.4, 2.8],
+            ends: [0.4, 0.9, 1.2, 1.5, 1.9, 2.3, 2.7, 3.2]
+        )
+        let spans = MeetingTurnBuilder.wordSpans(cleaned)
+        expectEqual(spans.count, 6)
+        expectEqual(spans.first?.start, 10)
+        expect((11.0...11.3).contains(spans[1].start), "'the' keeps one of its own times")
+        expectEqual(spans.suffix(4).map { ($0.start * 100).rounded() / 100 }, [11.6, 12.0, 12.4, 12.8])
+
+        // A corrected word has no timed twin: it fills the gap between its
+        // neighbours instead of shifting everything after it.
+        var corrected = MeetingSegment(speaker: .them, start: 0, end: 2, text: "Ask Dana about it.")
+        corrected.wordTimings = MeetingWordTimings(
+            words: ["Ask", "Danna", "about", "it."],
+            starts: [0, 0.4, 1.0, 1.5], ends: [0.3, 0.9, 1.4, 2.0]
+        )
+        let fixed = MeetingTurnBuilder.wordSpans(corrected)
+        expectEqual(fixed.map(\.start), [0, 0.3, 1.0, 1.5])
+        expectEqual(fixed[1].end, 1.0)
+
+        // Without word timing, words share the segment by length.
+        let legacy = MeetingTurnBuilder.wordSpans(seg(.me, 0, 9, "aa bb cc"))
+        expectEqual(legacy.map(\.start), [0, 3, 6])
+        expectEqual(legacy.last?.end, 9)
+    }
+
+    private static func testSameSpeakerSegmentsJoinIntoOneTurn() {
+        let turns = build([
+            seg(.me, 0, 2, "We should move the launch"),
+            seg(.me, 2, 4, "to Thursday."),
+        ])
+        expectEqual(turns.map(\.text), ["We should move the launch to Thursday."])
+        expectEqual(turns.first?.start, 0)
+        expectEqual(turns.first?.end, 4)
+    }
+
+    private static func testAPauseEndsATurn() {
+        let first = "The first build failed on the signing step."
+        let second = "The second one passed after we rotated the key."
+        let paused = build([seg(.them, 0, 4, first), seg(.them, 6.5, 10, second)])
+        expectEqual(paused.map(\.text), [first, second])
+        expectEqual(paused.map(\.start), [0, 6.5])
+        // A breath between sentences is not a pause.
+        let breath = build([seg(.them, 0, 4, first), seg(.them, 4.8, 8, second)])
+        expectEqual(breath.map(\.text), [first + " " + second])
+    }
+
+    private static func testFragmentsDoNotStandAloneAcrossAShortPause() {
+        // A short lead-in, then a pause, then the point.
+        expectEqual(build([seg(.me, 0, 0.6, "Okay."), seg(.me, 2.5, 6, "So the next item is the budget review.")]).map(\.text),
+                    ["Okay. So the next item is the budget review."])
+        // A short afterthought after a pause.
+        expectEqual(build([seg(.them, 0, 4, "We can ship the beta on Friday then."), seg(.them, 6, 6.5, "Probably.")]).map(\.text),
+                    ["We can ship the beta on Friday then. Probably."])
+        // A pause in the middle of a sentence is a hesitation.
+        expectEqual(build([seg(.them, 0, 3, "The thing we need most is"), seg(.them, 5.5, 7, "a second reviewer for the release.")]).map(\.text),
+                    ["The thing we need most is a second reviewer for the release."])
+        // A long silence still separates them.
+        expectEqual(build([seg(.me, 0, 0.6, "Okay."), seg(.me, 12, 16, "So the next item is the budget review.")]).count, 2)
+    }
+
+    private static func testABackchannelDoesNotSplitTheOtherSentence() {
+        let turns = build([
+            seg(.them, 0, 3, "We should move the launch"),
+            seg(.me, 2.5, 3.0, "Yeah."),
+            seg(.them, 3, 6, "to Thursday because the vendor is late."),
+        ])
+        expectEqual(turns.map(\.text), ["We should move the launch to Thursday because the vendor is late.", "Yeah."])
+        expectEqual(turns.map(\.speaker), [.them, .me])
+    }
+
+    private static func testABackchannelWaitsForTheParagraphAndLeadsIntoTheReply() {
+        let turns = build([
+            seg(.them, 0, 5, "Here is how the release will work for everyone."),
+            seg(.me, 2, 2.4, "Right."),
+            seg(.them, 5, 9, "And that is why we picked Thursday."),
+            seg(.me, 9.5, 12, "Makes sense. I will update the doc tonight."),
+        ])
+        expectEqual(turns.map(\.text), [
+            "Here is how the release will work for everyone. And that is why we picked Thursday.",
+            "Right. Makes sense. I will update the doc tonight.",
+        ])
+        // The reply is stamped when the user started talking, not when they
+        // murmured agreement.
+        expectEqual(turns.last?.start, 9.5)
+    }
+
+    private static func testAnAnswerToAQuestionStaysInPlace() {
+        let turns = build([
+            seg(.them, 0, 2, "Can you ship it on Friday?"),
+            seg(.me, 2.2, 2.6, "Yes."),
+            seg(.them, 2.8, 5, "Great, then I will tell the team."),
+        ])
+        expectEqual(turns.map(\.text), ["Can you ship it on Friday?", "Yes.", "Great, then I will tell the team."])
+    }
+
+    private static func testNoiseIsDroppedFromTheReadableTranscript() {
+        let segments = [
+            seg(.them, 0, 4, "The vendor confirmed the new date."),
+            seg(.me, 4.2, 4.6, "Mm-hmm."),
+            seg(.me, 7, 7.4, "Hmm."),
+            seg(.them, 12, 15, "So we are good to go."),
+            seg(.me, 16, 16.4, "Huh?"),
+        ]
+        expectEqual(build(segments).map(\.text), ["The vendor confirmed the new date.", "So we are good to go.", "Huh?"])
+    }
+
+    /// `count` sentences of eight words each, `perSegment` to a segment, ten
+    /// seconds a segment, back to back.
+    private static func monologue(sentences count: Int, perSegment: Int) -> [MeetingSegment] {
+        let sentences = (1...count).map { "Point number \($0) is about the release plan today." }
+        return stride(from: 0, to: count, by: perSegment).map { first in
+            let start = Double(first / perSegment) * 10
+            return seg(.them, start, start + 10, sentences[first..<min(count, first + perSegment)].joined(separator: " "))
+        }
+    }
+
+    private static func testALongMonologueBecomesTimedParagraphs() {
+        let segments = monologue(sentences: 30, perSegment: 5)
+        let turns = build(segments)
+        expect(turns.count >= 3, "240 words become several paragraphs, got \(turns.count)")
+        expect(turns.allSatisfy { words($0.text) <= 90 }, "no paragraph is longer than the cap")
+        expect(turns.allSatisfy { $0.text.hasSuffix(".") }, "paragraphs break at sentence ends")
+        expectEqual(turns.map(\.text).joined(separator: " "), segments.map(\.text).joined(separator: " "))
+        expectEqual(turns.first?.start, 0)
+        expect(zip(turns, turns.dropFirst()).allSatisfy { $0.start < $1.start }, "each paragraph has its own, later timestamp")
+        expectEqual(Set(turns.map(\.id)).count, turns.count)
+
+        // Backchannels during the monologue don't chop it up: they wait for
+        // the end of the turn, repeats collapsed...
+        let interrupted = build(segments + [seg(.me, 5, 5.4, "Yeah."), seg(.me, 35, 35.4, "Right."), seg(.me, 52, 52.4, "Yeah.")])
+        expectEqual(interrupted.dropLast().map(\.text), turns.map(\.text))
+        expectEqual(interrupted.last?.text, "Yeah. Right.")
+        expectEqual(interrupted.last?.speaker, .me)
+        expect(zip(interrupted, interrupted.dropFirst()).allSatisfy { $0.start <= $1.start }, "timestamps never go backwards")
+        // ...and lead into the listener's reply when it follows.
+        let answered = build(segments + [seg(.me, 5, 5.4, "Yeah."), seg(.me, 61, 64, "Thanks, that covers everything I needed.")])
+        expectEqual(answered.last?.text, "Yeah. Thanks, that covers everything I needed.")
+        expectEqual(answered.count, turns.count + 1)
+    }
+
+    private static func testRunOnSpeechIsStillBroken() {
+        let text = (1...200).map { "word\($0)" }.joined(separator: " ")
+        let turns = build([seg(.them, 0, 70, text)])
+        expect(turns.count >= 3, "200 unpunctuated words still break, got \(turns.count)")
+        expect(turns.allSatisfy { words($0.text) <= 90 }, "no paragraph is longer than the cap")
+        expectEqual(turns.map(\.text).joined(separator: " "), text)
+    }
+
+    /// Times each word of `text` evenly across `start...end`.
+    private static func timed(_ speaker: MeetingSpeaker, _ pieces: [(TimeInterval, TimeInterval, String)]) -> MeetingSegment {
+        var words: [String] = [], starts: [Double] = [], ends: [Double] = []
+        let origin = pieces.first?.0 ?? 0
+        for (start, end, text) in pieces {
+            let parts = text.split(separator: " ").map(String.init)
+            let step = (end - start) / Double(parts.count)
+            for (index, word) in parts.enumerated() {
+                words.append(word)
+                starts.append(start - origin + step * Double(index))
+                ends.append(start - origin + step * Double(index + 1))
+            }
+        }
+        var segment = seg(speaker, origin, pieces.last?.1 ?? origin, words.joined(separator: " "))
+        segment.wordTimings = MeetingWordTimings(words: words, starts: starts, ends: ends)
+        return segment
+    }
+
+    private static func testWordTimingsPlaceAnInterjectionBetweenSentences() {
+        let long = timed(.them, [
+            (0, 2, "We moved the launch."),
+            (2.2, 4.6, "The vendor was late again."),
+            (4.8, 7, "Support is ready."),
+        ])
+        let question = seg(.me, 4.65, 6.5, "Wait, which vendor do you mean?")
+        expectEqual(build([long, question]).map(\.text), [
+            "We moved the launch. The vendor was late again.",
+            "Wait, which vendor do you mean?",
+            "Support is ready.",
+        ])
+        // Without word timing the long result stays whole, as before.
+        var legacy = long
+        legacy.wordTimings = nil
+        expectEqual(build([legacy, question]).map(\.text), [long.text, "Wait, which vendor do you mean?"])
+    }
+
+    private static func testWordTimingsFindPausesInsideOneResult() {
+        let segment = timed(.them, [
+            (0, 2, "First point is done."),
+            (7, 11, "Second point needs a decision from the group."),
+        ])
+        let turns = build([segment])
+        expectEqual(turns.map(\.text), ["First point is done.", "Second point needs a decision from the group."])
+        expectEqual(turns.map(\.start), [0, 7])
+    }
+
+    private static func testOrderingBetweenTracksIsDeterministic() {
+        let segments = [
+            seg(.them, 5, 6, "Good morning to you."),
+            seg(.me, 5, 6, "Hello there everyone."),
+            seg(.them, 1, 2, "Can everyone hear me?", label: "Speaker 2"),
+            seg(.them, 1, 2, "We are about to start.", label: "Speaker 1"),
+        ]
+        let turns = build(segments)
+        expectEqual(turns.map(\.text), ["We are about to start.", "Can everyone hear me?", "Hello there everyone.", "Good morning to you."])
+        expectEqual(build(segments.reversed()).map(\.text), turns.map(\.text))
+    }
+
+    private static func testSpeakersOnOneTrackAreKeptApart() {
+        let turns = build([
+            seg(.them, 0, 3, "The budget is approved for the quarter", label: "Speaker 1"),
+            seg(.them, 2.5, 3, "Nice.", label: "Speaker 2"),
+            seg(.them, 3, 6, "and hiring starts next month.", label: "Speaker 1"),
+        ])
+        expectEqual(turns.map(\.text), ["The budget is approved for the quarter and hiring starts next month.", "Nice."])
+        expectEqual(turns.map(\.speakerLabel), ["Speaker 1", "Speaker 2"])
+    }
+
     // MARK: - Helpers
+
+    private static func seg(_ speaker: MeetingSpeaker, _ start: TimeInterval, _ end: TimeInterval, _ text: String, label: String? = nil) -> MeetingSegment {
+        MeetingSegment(speaker: speaker, start: start, end: end, text: text, speakerLabel: label)
+    }
+
+    private static func build(_ segments: [MeetingSegment]) -> [MeetingSegment] {
+        MeetingTurnBuilder.turns(segments)
+    }
+
+    private static func words(_ text: String) -> Int {
+        text.split(whereSeparator: \.isWhitespace).count
+    }
 
     private static var failures: [String] = []
 
