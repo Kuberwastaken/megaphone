@@ -46,10 +46,16 @@ struct DictationCleanupSettings: Sendable {
         TranscriptTidier.smartCleanupInput(restrained, corrections: corrections)
     }
 
-    /// The Smart cleanup request for `input`. `textBeforeCaret` is what the
-    /// cleaned text will continue: the text before the caret at recording
-    /// time, or the cleaned part pasted just before this one.
-    func request(for input: String, context: AppContext, textBeforeCaret: String?) -> SmartCleanupRequest {
+    /// The Smart cleanup request for `input`, which continues either the
+    /// text before the caret at recording time (`textBeforeCaret`) or, for a
+    /// later part of a long dictation, the cleaned part pasted just before
+    /// it (`precedingDictation`).
+    func request(
+        for input: String,
+        context: AppContext,
+        textBeforeCaret: String?,
+        precedingDictation: String? = nil
+    ) -> SmartCleanupRequest {
         SmartCleanupRequest(
             transcript: input,
             appName: context.appName,
@@ -57,6 +63,7 @@ struct DictationCleanupSettings: Sendable {
             windowTitle: context.windowTitle,
             selectedText: context.selectedText,
             textBeforeCaret: textBeforeCaret,
+            precedingDictation: precedingDictation,
             contextSummary: context.contextSummary,
             vocabulary: vocabulary,
             corrections: corrections.map {
@@ -104,6 +111,7 @@ extension AppleFoundationModelsPostProcessor {
         context: AppContext,
         settings: DictationCleanupSettings,
         textBeforeCaret: String?,
+        precedingDictation: String? = nil,
         sessionID: UUID?,
         whileSpeaking: Bool = false
     ) async -> SmartCleanupAttempt {
@@ -119,7 +127,12 @@ extension AppleFoundationModelsPostProcessor {
         }
         do {
             let response = try await cleanup(
-                settings.request(for: input, context: context, textBeforeCaret: textBeforeCaret),
+                settings.request(
+                    for: input,
+                    context: context,
+                    textBeforeCaret: textBeforeCaret,
+                    precedingDictation: precedingDictation
+                ),
                 sessionID: sessionID,
                 timeout: timeout,
                 partWhileSpeaking: whileSpeaking

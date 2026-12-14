@@ -142,11 +142,11 @@ enum StreamingSmartCleanupTests {
         feed(dictation(sentenceCount: 30), to: coordinator)
         guard let result = await_({ await eventuallyFinish(coordinator, partsAtLeast: 3) }) else { fail("expected parts") }
         let befores = await_ { await recorder.textsBeforeCaret }
-        expectEqual(befores.first ?? nil, "Notes from today.", "the first part continues the text before the caret")
+        expectEqual(befores.first ?? "first", nil, "the first part has no previous part (it continues the caret text)")
         for index in 1..<min(befores.count, result.parts.count) {
             expectEqual(befores[index], result.parts[index - 1].output, "part \(index) continues the cleaned part before it")
         }
-        expectEqual(result.textBeforeTail, result.parts.last?.output, "the tail continues the last part")
+        expectEqual(result.partBeforeTail, result.parts.last?.output, "the tail continues the last part")
     }
 
     private static func testNothingIsCleanedBeforeTheContextArrives() {

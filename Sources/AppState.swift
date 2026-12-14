@@ -3106,7 +3106,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 tailFallback,
                 context: context,
                 settings: settings,
-                textBeforeCaret: streamed.textBeforeTail,
+                textBeforeCaret: nil,
+                precedingDictation: streamed.partBeforeTail,
                 sessionID: smartSessionID
             ) {
             case .cleaned(let text, let prompt, _):
@@ -3162,7 +3163,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         bundleID: context.bundleIdentifier
                     )
                 },
-                smartCleanup: { [weak self] input, context, textBeforeCaret in
+                smartCleanup: { [weak self] input, context, precedingPart in
                     guard let self else { return .failed(reason: "dictation ended", modelIsStruggling: true) }
                     // A fresh session per part (sessions keep their
                     // transcript), with the allowance for parts cleaned
@@ -3171,7 +3172,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         input,
                         context: context,
                         settings: self.liveCleanupSettings(for: context),
-                        textBeforeCaret: textBeforeCaret,
+                        // The first part continues the caret text; later ones
+                        // the previous part, which is never stripped.
+                        textBeforeCaret: precedingPart == nil ? context.textBeforeCaret : nil,
+                        precedingDictation: precedingPart,
                         sessionID: nil,
                         whileSpeaking: true
                     )

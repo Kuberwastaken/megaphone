@@ -43,6 +43,7 @@ struct AppContextServiceTests {
         SmartCleanupChunkerTests.run()
         DictationCleanupSettingsTests.run()
         StreamingSmartCleanupTests.run()
+        PrecedingDictationTests.run()
         MeetingNotesPipelineTests.run()
         print("MegaphoneTests passed")
     }

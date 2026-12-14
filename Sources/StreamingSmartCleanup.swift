@@ -25,7 +25,9 @@ actor StreamingSmartCleanup {
         /// The deterministic pass for one part's raw text.
         var basicCleanup: @Sendable (_ raw: String, _ context: AppContext) async -> String
         /// One model request, in a fresh session, within the cleanup budget.
-        var smartCleanup: @Sendable (_ input: String, _ context: AppContext, _ textBeforeCaret: String?) async -> SmartCleanupAttempt
+        /// `precedingPart` is the cleaned part before this one, nil for the
+        /// first part (which continues the text before the caret instead).
+        var smartCleanup: @Sendable (_ input: String, _ context: AppContext, _ precedingPart: String?) async -> SmartCleanupAttempt
     }
 
     struct WakePhrases: Sendable {
@@ -44,8 +46,8 @@ actor StreamingSmartCleanup {
 
     struct Result: Sendable {
         let parts: [Part]
-        /// What the text cleaned on release continues.
-        var textBeforeTail: String? { parts.last?.output }
+        /// The cleaned part the text cleaned on release continues.
+        var partBeforeTail: String? { parts.last?.output }
     }
 
     enum StopReason: Equatable, Sendable {
@@ -177,7 +179,7 @@ actor StreamingSmartCleanup {
         sessionRequestedForNextPart = false
         let id = nextPartID
         nextPartID += 1
-        let textBeforeCaret = completed.last?.output ?? context.textBeforeCaret
+        let precedingPart = completed.last?.output
         let operations = operations
         inFlight = InFlight(id: id, raw: raw)
         inFlight?.task = Task {
@@ -187,7 +189,7 @@ actor StreamingSmartCleanup {
             }
             let basic = await operations.basicCleanup(raw, context)
             guard self.recordBasic(basic, forPart: id) else { return }
-            let attempt = await operations.smartCleanup(basic, context, textBeforeCaret)
+            let attempt = await operations.smartCleanup(basic, context, precedingPart)
             self.completePart(id, with: attempt)
         }
     }

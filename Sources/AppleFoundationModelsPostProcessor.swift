@@ -35,6 +35,11 @@ struct SmartCleanupRequest: Sendable {
     let windowTitle: String?
     let selectedText: String?
     let textBeforeCaret: String?
+    /// The cleaned text of the same dictation pasted just before this part,
+    /// when a long dictation is cleaned in parts. Like `textBeforeCaret` it
+    /// sets the casing and continuity hint, but it is never stripped from
+    /// the output: the speaker may genuinely repeat its last words.
+    let precedingDictation: String?
     let contextSummary: String
     let vocabulary: [String]
     let corrections: [Correction]
@@ -50,6 +55,7 @@ struct SmartCleanupRequest: Sendable {
         windowTitle: String?,
         selectedText: String?,
         textBeforeCaret: String? = nil,
+        precedingDictation: String? = nil,
         contextSummary: String,
         vocabulary: [String],
         corrections: [Correction],
@@ -64,6 +70,7 @@ struct SmartCleanupRequest: Sendable {
         self.windowTitle = windowTitle
         self.selectedText = selectedText
         self.textBeforeCaret = textBeforeCaret
+        self.precedingDictation = precedingDictation
         self.contextSummary = contextSummary
         self.vocabulary = vocabulary
         self.corrections = corrections
@@ -357,13 +364,23 @@ actor AppleFoundationModelsPostProcessor {
         }
         let elapsed = started.duration(to: .now).timeInterval
         cleanupBudget.recordSuccess(characters: request.transcript.count, elapsed: elapsed)
-        var cleaned = Self.normalizeCommandOutput(responseText)
-        if let before = request.textBeforeCaret {
-            cleaned = Self.stripRepeatedCaretPrefix(cleaned, before: before)
-        }
-        cleaned = Self.harmonizeCaseWithCaretContext(cleaned, request: request)
-        try Self.validate(cleaned, source: request.transcript)
+        let cleaned = try Self.finishCleanup(responseText, for: request)
         return SmartCleanupResponse(text: cleaned, prompt: prompt, elapsed: elapsed)
+    }
+
+    /// Everything applied to the model's answer before it is accepted: the
+    /// wrappers it invents are peeled, caret text it glued on is stripped,
+    /// the casing at the seam is fixed, and the result is validated.
+    static func finishCleanup(_ responseText: String, for request: SmartCleanupRequest) throws -> String {
+        var cleaned = normalizeCommandOutput(responseText)
+        // Only text that was already in the document before the caret: the
+        // previous part of the same dictation may be repeated on purpose.
+        if let before = request.textBeforeCaret {
+            cleaned = stripRepeatedCaretPrefix(cleaned, before: before)
+        }
+        cleaned = harmonizeCaseWithCaretContext(cleaned, request: request)
+        try validate(cleaned, source: request.transcript)
+        return cleaned
     }
 
     func transformSelection(
@@ -832,6 +849,14 @@ actor AppleFoundationModelsPostProcessor {
                     : "it ends a sentence, so the transcript begins a new sentence: capitalize its first word (“the deploy failed” becomes “The deploy failed”)"
                 hints.append("Text immediately before the cursor (never repeat it): \"\(before)\" — \(directive).")
             }
+        } else if let rawPreceding = request.precedingDictation {
+            let preceding = Self.singleLine(rawPreceding).suffix(240)
+            if !preceding.isEmpty {
+                let directive = caretContinuesSentence(rawPreceding)
+                    ? "the transcript continues it mid-sentence: start lowercase, no leading period, match its flow"
+                    : "it ends a sentence, so the transcript begins a new sentence: capitalize its first word (“the deploy failed” becomes “The deploy failed”)"
+                hints.append("The transcript continues this earlier text of the same dictation, already written: \"\(preceding)\" — \(directive).")
+            }
         }
         if !request.contextSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             hints.append("Local activity hint: \(request.contextSummary.prefix(240))")
@@ -864,6 +889,13 @@ actor AppleFoundationModelsPostProcessor {
         \(request.transcript)
         </transcript>
         """
+    }
+
+    private static func singleLine(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Despite the hint's "never repeat it", the on-device model sometimes
@@ -919,7 +951,7 @@ actor AppleFoundationModelsPostProcessor {
     /// own transcript used the word in lowercase, so proper nouns and "I"
     /// keep their capitals.
     static func harmonizeCaseWithCaretContext(_ text: String, request: SmartCleanupRequest) -> String {
-        guard let before = request.textBeforeCaret,
+        guard let before = request.textBeforeCaret ?? request.precedingDictation,
               !before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let first = text.first else {
             return text
