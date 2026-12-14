@@ -189,7 +189,7 @@ enum ContextPackTests {
     rag token prompt agent model attention vector lambda bucket queue pipeline deploy branch commit merge review \
     ship test check mode free flow store post page phone file files today app apple window chrome stripe \
     spring post latex rest yarn snowflake looker tableau segment amplitude clay outreach buffer canva \
-    jenkins vault consul helm pod pods mesh render heroku caddy grafana elastic iceberg delta jupiter
+    jenkins vault consul helm pod pods mesh render heroku caddy grafana elastic iceberg delta jupiter notebook
     """.split(whereSeparator: \.isWhitespace).map(String.init))
 
     /// Phrases people genuinely say. No pack may ever claim one.

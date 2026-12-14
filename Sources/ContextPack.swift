@@ -270,6 +270,7 @@ enum ContextPackCatalog {
             Alias(heard: "cloud sonnet", written: "Claude Sonnet"),
             Alias(heard: "cloud haiku", written: "Claude Haiku"),
             Alias(heard: "pie torch", written: "PyTorch"),
+            Alias(heard: "pi torch", written: "PyTorch"),
             Alias(heard: "oh llama", written: "Ollama"),
             Alias(heard: "g g u f", written: "GGUF"),
         ], appBundleIDs: [
@@ -323,6 +324,7 @@ enum ContextPackCatalog {
             "Streamlit", "Mixpanel", "Amplitude", "cohort", "A/B test", "KPI", "DAU", "MAU",
             "feature engineering",
         ], aliases: [
+            Alias(heard: "jupiter notebook", written: "Jupyter Notebook"),
             Alias(heard: "num pie", written: "NumPy"),
             Alias(heard: "sci pie", written: "SciPy"),
             Alias(heard: "sigh pie", written: "SciPy"),
