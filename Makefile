@@ -147,7 +147,8 @@ TEST_APP_SOURCES = \
 	Sources/WindowContext/BrowserURL.swift \
 	Sources/WindowContext/PromptSurface.swift \
 	Sources/WindowContext/CaretText.swift \
-	Sources/Meetings/MeetingTurnBuilder.swift
+	Sources/Meetings/MeetingTurnBuilder.swift \
+	Sources/WindowContext/AccessibilityCapture.swift
 TEST_SOURCES = $(shell find Tests -name '*.swift' -type f | LC_ALL=C sort)
 
 test: $(TEST_RUNNER)

@@ -22,38 +22,20 @@ import ApplicationServices
 final class WindowContextProvider: @unchecked Sendable {
     static let shared = WindowContextProvider()
 
-    struct Fields: OptionSet, Sendable {
-        let rawValue: Int
-        /// The focused element's selected text.
-        static let selection = Fields(rawValue: 1 << 0)
-        /// Text before the caret in the focused editable element.
-        static let caretText = Fields(rawValue: 1 << 1)
-        /// A browser's page URL via `AXDocument`.
-        static let document = Fields(rawValue: 1 << 2)
-        /// Foreground jobs when the frontmost app is a terminal (sysctl,
-        /// no Accessibility).
-        static let terminal = Fields(rawValue: 1 << 4)
-
-        /// App identity, focused window title and a browser's page URL.
-        static let window: Fields = [.document]
-        /// What the hotkey needs right away: cheap reads only.
-        static let hotkey: Fields = [.selection, .document]
-        static let full: Fields = [.selection, .caretText, .document, .terminal]
-    }
+    typealias Fields = WindowContextFields
 
     /// Process-wide ceiling on any one Accessibility message.
     static let globalMessagingTimeout: Float = 0.25
-    /// Budget for single-attribute reads (title, role, selection, URL).
-    static let cheapReadBudget: TimeInterval = 0.05
-    /// Budget for reads that can carry a whole document (`AXValue`).
-    static let valueReadBudget: TimeInterval = 0.1
-    /// Hard cap for one capture; warm captures take a few milliseconds.
-    static let captureDeadline: TimeInterval = 0.15
     /// How long a synchronous caller waits for the queue before taking a
     /// partial snapshot.
-    static let synchronousWait: TimeInterval = captureDeadline + 0.03
-    /// The selection mutation gets this much longer than a capture.
+    static let synchronousWait: TimeInterval = CapturePolicy.synchronous.deadline + 0.03
+    /// The selection change gets this much longer than a capture.
     static let selectionExtraTime: TimeInterval = 0.1
+    static let selectionPolicy = CapturePolicy(
+        deadline: CapturePolicy.synchronous.deadline + selectionExtraTime,
+        readBudget: CapturePolicy.synchronous.readBudget,
+        valueReadBudget: CapturePolicy.synchronous.valueReadBudget
+    )
     /// A timed-out synchronous caller borrows title and URL from a capture
     /// of the same app at most this old.
     static let partialSnapshotBorrowAge: TimeInterval = 2
@@ -196,9 +178,8 @@ final class WindowContextProvider: @unchecked Sendable {
     private func warm(pid: pid_t) {
         queue.async {
             guard AXIsProcessTrusted() else { return }
-            var reader = Reader(deadline: Self.now() + Self.valueReadBudget)
             let app = self.applicationElement(for: pid)
-            _ = reader.element(app, kAXFocusedWindowAttribute, budget: Self.valueReadBudget)
+            _ = LiveAccessibility().read(kAXFocusedWindowAttribute, of: app, timeout: 0.1)
         }
     }
 
@@ -220,36 +201,14 @@ final class WindowContextProvider: @unchecked Sendable {
         let isTerminal = KnownApps.isTerminal(target.bundleIdentifier)
 
         if AXIsProcessTrusted() {
-            var reader = Reader(deadline: Self.now() + Self.captureDeadline)
             let app = applicationElement(for: target.pid, onQueue: onQueue)
-
-            // AXWindows can be empty for an app on another Space while the
-            // focused and main window still answer, so ask for those first.
-            // With no usable window (seen while the screen is locked) some
-            // apps answer with the application element itself.
-            func usable(_ element: AXUIElement?) -> AXUIElement? {
-                element.flatMap { CFEqual($0, app) ? nil : $0 }
-            }
-            let focusedWindow = usable(reader.element(app, kAXFocusedWindowAttribute))
-            let mainWindow = focusedWindow == nil ? usable(reader.element(app, kAXMainWindowAttribute)) : nil
-            let window = focusedWindow ?? mainWindow ?? reader.elements(app, kAXWindowsAttribute)?.first
-            snapshot.windowTitle = CaretText.flattened(window.flatMap { reader.rawString($0, kAXTitleAttribute) })
-
-            var focusedElement: AXUIElement?
-            if !fields.isDisjoint(with: [.selection, .caretText]) {
-                focusedElement = reader.element(app, kAXFocusedUIElementAttribute)
-            }
-            if fields.contains(.selection) {
-                snapshot.selectedText = focusedElement.flatMap { reader.rawString($0, kAXSelectedTextAttribute) }
-                    ?? reader.rawString(app, kAXSelectedTextAttribute)
-            }
-            if fields.contains(.document), isBrowser {
-                snapshot.documentURL = documentURL(focusedWindow: focusedWindow, app: app, fallback: window, reader: &reader)
-            }
-            if fields.contains(.caretText), let focusedElement {
-                snapshot.textBeforeCaret = textBeforeCaret(in: focusedElement, reader: &reader)
-            }
-            snapshot.complete = reader.complete
+            let result = AccessibilityCapture(backend: LiveAccessibility())
+                .capture(app: app, fields: fields, isBrowser: isBrowser, policy: .synchronous)
+            snapshot.windowTitle = result.windowTitle
+            snapshot.documentURL = result.documentURL
+            snapshot.selectedText = result.selectedText
+            snapshot.textBeforeCaret = result.textBeforeCaret
+            snapshot.complete = result.complete
         } else {
             snapshot.complete = false
         }
@@ -268,62 +227,14 @@ final class WindowContextProvider: @unchecked Sendable {
         return snapshot
     }
 
-    /// `AXDocument` of the focused window, then of the main window.
-    private func documentURL(
-        focusedWindow: AXUIElement?,
-        app: AXUIElement,
-        fallback: AXUIElement?,
-        reader: inout Reader
-    ) -> String? {
-        guard let focusedWindow else {
-            return fallback.flatMap { reader.url($0, kAXDocumentAttribute) }
-        }
-        if let url = reader.url(focusedWindow, kAXDocumentAttribute) {
-            return url
-        }
-        guard let mainWindow = reader.element(app, kAXMainWindowAttribute),
-              !CFEqual(mainWindow, app), !CFEqual(mainWindow, focusedWindow) else { return nil }
-        return reader.url(mainWindow, kAXDocumentAttribute)
-    }
-
-    private func textBeforeCaret(in element: AXUIElement, reader: inout Reader) -> String? {
-        // The range first: elements without one (most non-text focus) cost
-        // one message instead of three. The value is read only after the
-        // secure-field check.
-        guard let range = reader.range(element, kAXSelectedTextRangeAttribute) else { return nil }
-        let role = reader.rawString(element, kAXRoleAttribute)
-        let subrole = reader.rawString(element, kAXSubroleAttribute)
-        guard !CaretText.isSecure(role: role, subrole: subrole),
-              let value = reader.rawString(element, kAXValueAttribute, budget: Self.valueReadBudget) else { return nil }
-        return CaretText.textBeforeCaret(value: value, selectionLocation: range.location)
-    }
-
     private func performSelection(matching text: String, in target: Target, gate: CommitGate, onQueue: Bool) -> Bool {
         guard AXIsProcessTrusted() else { return false }
-        var reader = Reader(deadline: Self.now() + Self.captureDeadline + Self.selectionExtraTime)
         let app = applicationElement(for: target.pid, onQueue: onQueue)
-        // The range before the (possibly whole-document) value: a non-empty
-        // selection means no match, so skip the expensive read.
-        guard let focused = reader.element(app, kAXFocusedUIElementAttribute),
-              let selection = reader.range(focused, kAXSelectedTextRangeAttribute),
-              selection.length == 0,
-              let value = reader.rawString(focused, kAXValueAttribute, budget: Self.valueReadBudget),
-              let range = CaretText.rangeSelectingTextBeforeCaret(
-                  value: value,
-                  selectionLocation: selection.location,
-                  selectionLength: selection.length,
-                  matching: text
-              ) else { return false }
-        var newRange = CFRange(location: range.location, length: range.length)
-        guard let rangeValue = AXValueCreate(.cfRange, &newRange),
-              gate.commit() else { return false }
-        AXUIElementSetMessagingTimeout(focused, Float(Self.valueReadBudget))
-        return AXUIElementSetAttributeValue(focused, kAXSelectedTextRangeAttribute as CFString, rangeValue) == .success
+        return AccessibilityCapture(backend: LiveAccessibility())
+            .selectTextBeforeCaret(app: app, matching: text, gate: gate, policy: Self.selectionPolicy)
     }
 
     // MARK: Helpers
-
-    private static func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     private static func identitySnapshot(for target: Target?) -> WindowContextSnapshot {
         WindowContextSnapshot(
@@ -348,126 +259,62 @@ final class WindowContextProvider: @unchecked Sendable {
             return Target(pid: app.processIdentifier, name: app.localizedName, bundleIdentifier: app.bundleIdentifier)
         }
     }
+}
 
-    /// Accessibility reads for one capture, sharing its deadline. After a
-    /// read times out the app is treated as unresponsive and every later
-    /// read is skipped.
-    private struct Reader {
-        let deadline: TimeInterval
-        var complete = true
-        var aborted = false
+/// `AccessibilityBackend` over the real Accessibility API.
+struct LiveAccessibility: AccessibilityBackend {
+    func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
 
-        mutating func copy(_ element: AXUIElement, _ attribute: String, budget: TimeInterval) -> CFTypeRef? {
-            guard !aborted else {
-                complete = false
-                return nil
-            }
-            let start = WindowContextProvider.now()
-            guard let timeout = CaptureBudget.timeout(remaining: deadline - start, perCall: budget) else {
-                complete = false
-                aborted = true
-                return nil
-            }
-            AXUIElementSetMessagingTimeout(element, timeout)
-            var value: CFTypeRef?
-            let error = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
-            switch error {
-            case .success:
-                return value
-            case .noValue, .attributeUnsupported, .parameterizedAttributeUnsupported:
-                return nil
-            case .apiDisabled, .notImplemented:
-                complete = false
-                aborted = true
-                return nil
-            default:
-                // .cannotComplete is both "timed out" and "failed fast";
-                // only a read that used up its timeout means the app hangs.
-                complete = false
-                if CaptureBudget.looksLikeTimeout(elapsed: WindowContextProvider.now() - start, timeout: timeout) {
-                    aborted = true
-                }
-                return nil
-            }
+    func read(_ attribute: String, of element: AXUIElement, timeout: Float) -> AXReadOutcome<AXUIElement> {
+        AXUIElementSetMessagingTimeout(element, timeout)
+        var value: CFTypeRef?
+        switch AXUIElementCopyAttributeValue(element, attribute as CFString, &value) {
+        case .success:
+            return .value(Self.convert(value))
+        case .noValue, .attributeUnsupported, .parameterizedAttributeUnsupported:
+            return .absent
+        case .apiDisabled, .notImplemented:
+            return .disabled
+        default:
+            return .failed
         }
+    }
 
-        mutating func element(_ element: AXUIElement, _ attribute: String, budget: TimeInterval = WindowContextProvider.cheapReadBudget) -> AXUIElement? {
-            guard let value = copy(element, attribute, budget: budget),
-                  CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-            return unsafeBitCast(value, to: AXUIElement.self)
+    func setSelectedRange(location: Int, length: Int, of element: AXUIElement, timeout: Float) -> AXWriteOutcome {
+        var range = CFRange(location: location, length: length)
+        guard let value = AXValueCreate(.cfRange, &range) else { return .failed }
+        AXUIElementSetMessagingTimeout(element, timeout)
+        switch AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, value) {
+        case .success: return .success
+        case .apiDisabled, .notImplemented: return .disabled
+        default: return .failed
         }
+    }
 
-        mutating func elements(_ element: AXUIElement, _ attribute: String) -> [AXUIElement]? {
-            guard let value = copy(element, attribute, budget: WindowContextProvider.cheapReadBudget),
-                  let array = value as? [AnyObject] else { return nil }
-            return array.compactMap {
-                CFGetTypeID($0) == AXUIElementGetTypeID() ? unsafeBitCast($0, to: AXUIElement.self) : nil
-            }
+    func isSame(_ lhs: AXUIElement, _ rhs: AXUIElement) -> Bool { CFEqual(lhs, rhs) }
+
+    private static func convert(_ value: CFTypeRef?) -> AXAttributeValue<AXUIElement> {
+        guard let value else { return .other }
+        let type = CFGetTypeID(value)
+        if type == AXUIElementGetTypeID() {
+            return .element(unsafeBitCast(value, to: AXUIElement.self))
         }
-
-        mutating func rawString(_ element: AXUIElement, _ attribute: String, budget: TimeInterval = WindowContextProvider.cheapReadBudget) -> String? {
-            guard let string = copy(element, attribute, budget: budget) as? String, !string.isEmpty else { return nil }
-            return string
-        }
-
-        mutating func url(_ element: AXUIElement, _ attribute: String) -> String? {
-            BrowserURL.string(fromAccessibilityValue: copy(element, attribute, budget: WindowContextProvider.cheapReadBudget))
-        }
-
-        mutating func range(_ element: AXUIElement, _ attribute: String) -> CFRange? {
-            guard let value = copy(element, attribute, budget: WindowContextProvider.cheapReadBudget),
-                  CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        if type == AXValueGetTypeID() {
             var range = CFRange()
-            return AXValueGetValue(unsafeBitCast(value, to: AXValue.self), .cfRange, &range) ? range : nil
+            if AXValueGetValue(unsafeBitCast(value, to: AXValue.self), .cfRange, &range) {
+                return .range(location: range.location, length: range.length)
+            }
+            return .other
         }
-    }
-}
-
-/// A value the provider's queue hands to a caller waiting a bounded time.
-private final class Pending<Value>: @unchecked Sendable {
-    private let lock = NSLock()
-    private let done = DispatchSemaphore(value: 0)
-    private var stored: Value?
-
-    func finish(_ value: Value) {
-        lock.lock()
-        stored = value
-        lock.unlock()
-        done.signal()
-    }
-
-    /// The value, or nil if it did not arrive within `timeout`. Can be
-    /// called again after a nil to keep waiting.
-    func wait(timeout: TimeInterval) -> Value? {
-        guard done.wait(timeout: .now() + timeout) == .success else { return nil }
-        lock.lock()
-        defer { lock.unlock() }
-        let value = stored
-        done.signal() // let a later wait see it too
-        return value
-    }
-}
-
-/// Lets a caller that stopped waiting stop a mutation that has not started
-/// yet, without racing one that already has.
-private final class CommitGate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
-    private var committed = false
-
-    /// True when the mutation may proceed.
-    func commit() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard !cancelled else { return false }
-        committed = true
-        return true
-    }
-
-    /// True when the mutation was stopped before it started.
-    func cancel() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard !committed else { return false }
-        cancelled = true
-        return true
+        if type == CFURLGetTypeID() {
+            return BrowserURL.string(fromAccessibilityValue: value).map { .url($0) } ?? .other
+        }
+        if let string = value as? String { return .string(string) }
+        if let array = value as? [AnyObject] {
+            return .elements(array.compactMap {
+                CFGetTypeID($0) == AXUIElementGetTypeID() ? unsafeBitCast($0, to: AXUIElement.self) : nil
+            })
+        }
+        return .other
     }
 }
