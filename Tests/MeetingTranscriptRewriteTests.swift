@@ -10,6 +10,7 @@ enum MeetingTranscriptRewriteTests {
         testContractionsAndNumbersSurvive()
         testTermsSaidLaterNeverRewriteEarlierLines()
         testMisheardNamesAndTermsAreStillFixed()
+        testTechnicalContextNeverRewritesOrdinaryWordsOrNames()
         if !failures.isEmpty {
             fatalError("MeetingTranscriptRewriteTests: \(failures.count) failed\n" + failures.joined(separator: "\n"))
         }
@@ -99,9 +100,43 @@ enum MeetingTranscriptRewriteTests {
                     ["Open the Freshdesk ticket."])
     }
 
+    // MARK: - Technical homophones
+
+    private static func testTechnicalContextNeverRewritesOrdinaryWordsOrNames() {
+        // The call is clearly technical...
+        let hits = MeetingTermCorrection.markerHits(in: "The production query goes through the integration API.")
+        expect(MeetingTermCorrection.isTechnical(hits: hits), "a technical call clears the marker threshold")
+        // ...and these words still mean what they say.
+        for line in [
+            "Cash on delivery is still the default.",
+            "Jason will check the numbers.",
+            "The colonel signed off on it.",
+            "The red is too bright on the banner.",
+            "I'll dock her an hour for that.",
+            "My sequel to the launch post is drafted.",
+            "There is no sequel planned.",
+            "Start each sprint with a fresh desk.",
+            "Format a fresh disk for the build box.",
+            "We tape out two asics this year.",
+            "Our MCD figures are in.",
+            "We swapped engine x for engine y.",
+            "Can you get hub access for the new hire?",
+        ] {
+            expectEqual(MeetingTermCorrection.correct(line), line)
+        }
+        // Heard forms that are not real words or phrases are still fixed.
+        expectEqual(MeetingTermCorrection.correct("move it to post gres"), "move it to Postgres")
+        expectEqual(MeetingTermCorrection.correct("push it to git hub"), "push it to GitHub")
+        expectEqual(MeetingTermCorrection.correct("file it in fresh discuss"), "file it in Freshdesk")
+    }
+
     // MARK: - Helpers
 
     private static var failures: [String] = []
+
+    private static func expect(_ condition: Bool, _ message: String, line: UInt = #line) {
+        if !condition { failures.append("  line \(line): \(message)") }
+    }
 
     private static func expectEqual<T: Equatable>(_ actual: T, _ expected: T, line: UInt = #line) {
         if actual != expected { failures.append("  line \(line): expected \(expected), got \(actual)") }

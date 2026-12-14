@@ -315,12 +315,13 @@ enum MeetingMarkdown {
     }
 }
 
-/// Fixes domain homophones the speech recognizer makes — "cache" heard as
-/// "cash", "Freshdesk" as "fresh disk", "MCP" as "MCD" — but only once a
-/// meeting is clearly about that domain, so a finance call's "cash" is left
-/// alone. The recognizer is also biased toward these terms up front (see
-/// `MeetingVocabulary`); this cleans up what biasing misses. Pure and tested;
-/// the user's own saved corrections (the Dictionary) layer on top.
+/// Fixes a few technical mishearings — "post gres" for "Postgres", "git hub"
+/// for "GitHub" — once a meeting is clearly technical. Only heard forms that
+/// are not real words, names or phrases belong here: an entry like "cash" ->
+/// "cache" or "jason" -> "JSON" rewrites every later "cash on delivery" and
+/// every colleague called Jason, however technical the call. The recognizer
+/// is also biased toward these terms up front (see `MeetingVocabulary`), and
+/// misheard terms in general are fixed by `MeetingTermCorrector`.
 enum MeetingTermCorrection {
     /// Words whose presence marks a conversation as technical. Enough distinct
     /// ones must appear before any technical correction is applied.
@@ -336,12 +337,7 @@ enum MeetingTermCorrection {
     /// (misheard phrase, correct term), lowercased patterns, longest first so a
     /// multi-word phrase matches before its parts. High-precision only.
     static let technicalRules: [(pattern: String, replacement: String)] = [
-        ("fresh discuss", "Freshdesk"), ("fresh disk", "Freshdesk"), ("fresh desk", "Freshdesk"),
-        ("my sequel", "MySQL"), ("no sequel", "NoSQL"), ("post gres", "Postgres"),
-        ("get hub", "GitHub"), ("git hub", "GitHub"), ("dock her", "Docker"),
-        ("red is", "Redis"), ("engine x", "nginx"),
-        ("cash", "cache"), ("jason", "JSON"), ("colonel", "kernel"), ("asics", "async"),
-        ("m c d", "MCP"), ("mcd", "MCP"),
+        ("fresh discuss", "Freshdesk"), ("post gres", "Postgres"), ("git hub", "GitHub"),
     ].sorted { $0.pattern.count > $1.pattern.count }
 
     private static let compiled: [(regex: NSRegularExpression, replacement: String)] = technicalRules.compactMap {

@@ -204,7 +204,7 @@ final class MeetingRecorder: ObservableObject {
     /// What the spell checker knows, asked the same way dictation asks.
     private let spellCheck = SpellCheckLookup()
     /// Distinct technical markers heard so far, and whether enough have appeared
-    /// to treat the call as technical (so "cash" becomes "cache" only then).
+    /// to treat the call as technical (so "post gres" becomes "Postgres" only then).
     private var technicalMarkers = Set<String>()
     private var contextIsTechnical = false
 
@@ -502,8 +502,8 @@ final class MeetingRecorder: ObservableObject {
         if !corrections.isEmpty {
             segment.text = TranscriptTidier.apply(corrections: corrections, to: segment.text)
         }
-        // Once the call is clearly technical, fix domain homophones live
-        // ("cash" -> "cache"); earlier lines are swept at finalization.
+        // Once the call is clearly technical, fix a few technical mishearings
+        // live ("post gres" -> "Postgres"); earlier lines are swept at finalization.
         technicalMarkers.formUnion(MeetingTermCorrection.markerHits(in: segment.text))
         if !contextIsTechnical, MeetingTermCorrection.isTechnical(hits: technicalMarkers) { contextIsTechnical = true }
         if contextIsTechnical { segment.text = MeetingTermCorrection.correct(segment.text) }
@@ -584,7 +584,7 @@ final class MeetingRecorder: ObservableObject {
             return
         }
 
-        // A final homophone sweep, so lines captured before the call was
+        // A final sweep of those fixes, so lines captured before the call was
         // recognised as technical get the same corrections (idempotent).
         if contextIsTechnical {
             record.segments = record.segments.map {

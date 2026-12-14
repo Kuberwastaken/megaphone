@@ -173,17 +173,14 @@ enum MeetingLogicTests {
             "keep data in a cash so we don't hit the endpoint",
         ] { hits.formUnion(MeetingTermCorrection.markerHits(in: line)) }
         expect(MeetingTermCorrection.isTechnical(hits: hits), "MCP + API + backend + endpoint marks the call technical")
-        let fixed = MeetingTermCorrection.correct("we can maintain a cash through the MCP so we don't hammer the fresh disk API")
-        expect(fixed.contains("cache"), "cash -> cache in a technical call")
-        expect(!fixed.contains(" cash "), "no stray 'cash' remains")
-        expect(fixed.contains("Freshdesk"), "fresh disk -> Freshdesk")
-        // Whole-word only: 'cashier' and 'cash flow statement' are untouched.
+        expect(MeetingTermCorrection.correct("we don't hammer the post gres API").contains("Postgres"), "post gres -> Postgres")
+        // Whole-word only.
         expectEqual(MeetingTermCorrection.correct("the cashier balanced the register"), "the cashier balanced the register")
         // Non-technical text stays itself; the gate is the caller's job, but a
         // finance sentence shouldn't trip the technical threshold.
         let financeLine = "we need the cash in the bank account by Friday for payroll"
         expect(!MeetingTermCorrection.isTechnical(hits: MeetingTermCorrection.markerHits(in: financeLine)),
-               "a finance sentence is not technical, so cash stays cash")
+               "a finance sentence is not technical")
     }
 
     private static func testSpeakerClusters() {
