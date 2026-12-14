@@ -10,17 +10,24 @@ import Foundation
 // tool draws (Wispr Flow, Superwhisper, VoiceInk), and blurring it is how
 // "my" became "Ma".
 //
-// The matcher abstains by default. A word is only ever rewritten when:
-//   - it, or two/three words read together, spell a term exactly
+// The matcher abstains by default. Text is only ever rewritten when:
+//   - it, or two/three words read together, spell a distinctive term exactly
 //     ("git hub" -> "GitHub", "github" -> "GitHub", "fine tuning" -> "fine-tuning");
-//   - two words join into a near-exact term ("fresh disk" -> "Freshdesk");
-//   - a word the spell checker does not know sits close to a term by spelling
-//     or sound ("Cagle" -> "Kaggle").
+//   - two words, one of them not a real word, both look and sound like a
+//     term ("cuber netes" -> "Kubernetes");
+//   - a word the spell checker does not know sounds the same as a term and
+//     is spelled close to it ("Cagle" -> "Kaggle").
+// A term the user added is trusted further than shipped vocabulary: two real
+// words may join into it ("fresh disk" -> "Freshdesk").
+//
 // It never touches a correctly spelled word, a contraction, anything glued to
 // code-like punctuation (URLs, emails, paths, flags, identifiers), a short
-// word, or a span that crosses punctuation; it never joins through a function
-// word ("red is" is not "Redis"); and when two terms fit about equally well it
-// leaves the text alone rather than guess.
+// word, a word mixing scripts, or a span that crosses punctuation. It never
+// joins through a function word ("red is" is not "Redis") or into an everyday
+// word ("data sets the tone" is not about datasets); a name one letter away
+// from a term but sounding different is a different name ("Mehra" is not
+// "Mehta"); and when two terms fit about equally well it leaves the text
+// alone rather than guess.
 //
 // Scoring reuses the similarity and phonetic-key code in MeetingPhonetics
 // (FluidAudio's length-penalised edit distance, Apache-2.0). The guards follow
@@ -28,9 +35,10 @@ import Foundation
 // the literal-token and runner-up rules are VoiceInk's ideas (GPL),
 // reimplemented.
 enum TermCorrector {
-    /// Minimum score for a misheard single word to become a term.
-    static let fuzzyThreshold = 0.72
-    /// Two words must join almost exactly into a term.
+    /// A misheard word must sound the same as the term and be spelled at
+    /// least this close to it.
+    static let wordThreshold = 0.6
+    /// Two words must sound the same as the term and join almost exactly.
     static let compoundThreshold = 0.85
     /// A second term scoring within this of the best makes the match ambiguous.
     static let runnerUpMargin = 0.04
@@ -52,16 +60,19 @@ enum TermCorrector {
 
     /// Corrects `text`. `userTerms` are the words the user vouched for and
     /// take priority; `packTerms` are shipped vocabulary. `isOrdinary`
-    /// reports whether a word, exactly as written, is one the spell checker
-    /// knows — so names and everyday words are left alone.
+    /// reports whether a word of the text, exactly as written, is one the
+    /// spell checker knows — so names and everyday words are left alone.
+    /// `isEverydayTerm` answers the same question for a pack term, and is
+    /// kept separate so a verdict about vocabulary never leaks onto the text.
     static func correct(
         _ text: String,
         userTerms: [String],
         packTerms: [String],
-        isOrdinary: (String) -> Bool
+        isOrdinary: (String) -> Bool,
+        isEverydayTerm: (String) -> Bool
     ) -> String {
         guard !text.isEmpty else { return text }
-        let terms = Terms(userTerms: userTerms, packTerms: packTerms, isOrdinary: isOrdinary)
+        let terms = Terms(userTerms: userTerms, packTerms: packTerms, isEverydayTerm: isEverydayTerm)
         guard !terms.isEmpty else { return text }
         let line = Line(text)
         guard !line.words.isEmpty else { return text }
@@ -94,44 +105,67 @@ enum TermCorrector {
             let joined = parts.map { $0.lowercased() }.joined()
             let original = line.text(from: index, span: span)
             if let term = terms.exact[joined] {
-                // Same words, different casing or hyphenation: always safe.
-                // Fewer words than were spoken is a join, which a function
-                // word must never be part of.
-                guard term.wordCount == span || !parts.contains(where: isFunctionWord) else { continue }
-                let replacement = MeetingPhoneticCorrector.cased(term.core, like: word)
-                return (replacement == original ? nil : replacement, span)
+                if term.wordCount == span {
+                    // The same words with different casing or hyphenation.
+                    // A lowercase term says nothing about how to capitalise.
+                    if !term.hasOwnCasing, original.lowercased() == term.core.lowercased() { return (nil, span) }
+                    let replacement = cased(term.core, like: word)
+                    return (replacement == original ? nil : replacement, span)
+                }
+                // Fewer words than were spoken: a join.
+                guard term.isJoinTarget, !parts.contains(where: isFunctionWord) else { continue }
+                return (cased(term.core, like: word), span)
             }
-            if !parts.contains(where: isFunctionWord), let (term, ending) = terms.inflected(joined), term.wordCount == 1 {
-                return (MeetingPhoneticCorrector.cased(term.core, like: word) + ending, span)
+            // "check points" -> "checkpoints", but never "dataset Ed" -> "dataseted".
+            if let (term, ending) = terms.inflected(joined), term.wordCount == 1, term.isJoinTarget,
+               !parts.contains(where: isFunctionWord), parts[parts.endIndex - 1].count > ending.count {
+                return (cased(term.core, like: word) + ending, span)
             }
         }
 
         // The word itself is a term, perhaps in the wrong case.
         let key = word.lowercased()
         if let term = terms.exact[key] {
-            let hasOwnCasing = term.core != term.core.lowercased()
-            guard hasOwnCasing, term.core != word, !isOrdinary(word) else { return (nil, 1) }
+            guard term.hasOwnCasing, term.core != word, !isOrdinary(word) else { return (nil, 1) }
             return (term.core, 1)
         }
         // "benchmarks" is the term "benchmark", not a mishearing of it.
         if terms.inflected(key) != nil { return (nil, 1) }
 
-        // Two words that join into a near-exact term.
+        // Two words that both look and sound like one term.
         if line.canJoin(from: index, span: 2) {
             let parts = line.words[index..<(index + 2)]
             let joined = parts.map { $0.lowercased() }.joined()
             let eitherIsATerm = parts.contains { terms.exact[$0.lowercased()] != nil }
             if joined.count >= 6, !eitherIsATerm, !parts.contains(where: isFunctionWord),
-               parts.allSatisfy({ $0.count >= 2 }),
-               let term = terms.best(for: joined, as: .joinedPair) {
-                return (MeetingPhoneticCorrector.cased(term.core, like: word), 2)
+               parts.allSatisfy({ $0.count >= 2 }) {
+                // Two real words are most likely what was said; only a term
+                // the user added themselves outweighs that.
+                let bothAreRealWords = parts.allSatisfy(isOrdinary)
+                if let term = terms.best(for: joined, as: .joinedPair, userTermsOnly: bothAreRealWords) {
+                    return (cased(term.core, like: word), 2)
+                }
             }
         }
 
         // A word the spell checker does not know, close to a term.
         guard word.count >= minimumFuzzyLetters, !isOrdinary(word),
-              let term = terms.best(for: key, as: .word) else { return (nil, 1) }
-        return (MeetingPhoneticCorrector.cased(term.core, like: word), 1)
+              let term = terms.best(for: key, as: .word, userTermsOnly: false) else { return (nil, 1) }
+        return (cased(term.core, like: word), 1)
+    }
+
+    /// Matches the term's case to the word it replaces. A term with any
+    /// capital of its own is written as it is; a lowercase term follows the
+    /// text — shouted if the text is, capitalised if the word was.
+    private static func cased(_ term: String, like word: String) -> String {
+        guard term == term.lowercased() else { return term }
+        let letters = word.filter(\.isLetter)
+        // A single capital letter ("P value") is a capital, not shouting.
+        if letters.count >= 2, letters == letters.uppercased(), letters != letters.lowercased() {
+            return term.uppercased()
+        }
+        if let first = word.first, first.isUppercase { return term.prefix(1).uppercased() + term.dropFirst() }
+        return term
     }
 
     private static func isFunctionWord(_ word: String) -> Bool {
@@ -162,21 +196,27 @@ enum TermCorrector {
         let key: String
         let keyCount: Int
         let wordCount: Int
-        /// Phonetic key. Its first sound must agree with the heard word's, so
-        /// "Cagle" can reach "Kaggle" but "bound" cannot reach "inbound".
+        /// Phonetic key. A mishearing sounds like the term, so this must
+        /// equal the heard text's: "Cagle" reaches "Kaggle", "Mehra" does not
+        /// reach "Mehta".
         let sound: String
-        /// A shipped term that is a single everyday word ("dataset",
-        /// "ledger"). The recogniser already knows these, so had one been
-        /// said it would be in the text: they are matched exactly but never
-        /// guessed at. The user's own terms are exempt — people teach macOS
-        /// their name and then add it here because it keeps being misheard.
+        /// Whether the user added it. Their own terms are trusted further.
+        let isUserTerm: Bool
+        /// Has a capital of its own ("GitHub", "Kubernetes", "JSON").
+        let hasOwnCasing: Bool
+        /// A shipped, lowercase, single everyday word ("dataset", "runway").
+        /// The recogniser knows these and both the split and joined forms are
+        /// ordinary speech, so they are matched exactly and never joined or
+        /// guessed toward.
         let isEverydayWord: Bool
+
+        var isJoinTarget: Bool { !isEverydayWord }
     }
 
     private enum Probe {
         /// One word the spell checker does not know.
         case word
-        /// Two ordinary words read as one.
+        /// Two words read as one.
         case joinedPair
     }
 
@@ -185,7 +225,7 @@ enum TermCorrector {
         let exact: [String: Term]
         var isEmpty: Bool { all.isEmpty }
 
-        init(userTerms: [String], packTerms: [String], isOrdinary: (String) -> Bool) {
+        init(userTerms: [String], packTerms: [String], isEverydayTerm: (String) -> Bool) {
             var all: [Term] = []
             var exact: [String: Term] = [:]
             let vocabulary = userTerms.map { ($0, true) } + packTerms.map { ($0, false) }
@@ -195,9 +235,14 @@ enum TermCorrector {
                 let key = words.joined().lowercased()
                 // Earlier entries win, so the user's spelling beats a pack's.
                 guard key.count >= 2, exact[key] == nil else { continue }
-                let term = Term(core: core, key: key, keyCount: key.count, wordCount: words.count,
-                                sound: PhoneticKey.key(key),
-                                isEverydayWord: !isUserTerm && words.count == 1 && isOrdinary(core))
+                let hasOwnCasing = core != core.lowercased()
+                let term = Term(
+                    core: core, key: key, keyCount: key.count, wordCount: words.count,
+                    sound: PhoneticKey.key(key),
+                    isUserTerm: isUserTerm,
+                    hasOwnCasing: hasOwnCasing,
+                    isEverydayWord: !isUserTerm && !hasOwnCasing && words.count == 1 && isEverydayTerm(core)
+                )
                 all.append(term)
                 exact[key] = term
             }
@@ -216,29 +261,20 @@ enum TermCorrector {
 
         /// The single clearly best term for `probe`, or nil when nothing is
         /// close enough or two different terms are about equally close.
-        func best(for probe: String, as kind: Probe) -> Term? {
+        func best(for probe: String, as kind: Probe, userTermsOnly: Bool) -> Term? {
             let probeCount = probe.count
             let probeSound = PhoneticKey.key(probe)
+            guard !probeSound.isEmpty else { return nil }
             var best: (term: Term, score: Double)?
             var runnerUp = 0.0
             for term in all where term.keyCount >= TermCorrector.minimumFuzzyLetters && !term.isEverydayWord {
+                if userTermsOnly, !term.isUserTerm { continue }
+                if kind == .word, term.wordCount != 1 { continue }
                 let ratio = Double(Swift.min(probeCount, term.keyCount)) / Double(Swift.max(probeCount, term.keyCount))
-                guard ratio >= 0.6, term.sound.first == probeSound.first else { continue }
-                let soundsAlike = !probeSound.isEmpty && probeSound == term.sound
-                var score = TextSimilarity.lengthPenalized(probe, term.key)
-                switch kind {
-                case .word:
-                    guard term.wordCount == 1 else { continue }
-                    // A sound-alike is credited even when the spelling is
-                    // further off ("Cagle" / "Kaggle").
-                    if soundsAlike, score >= MeetingPhoneticCorrector.phoneticMinOrthographic {
-                        score = Swift.max(score, MeetingPhoneticCorrector.phoneticFloor)
-                    }
-                case .joinedPair:
-                    // Two real words must both look and sound like the term:
-                    // "local cost" is one letter from "localhost" and is not it.
-                    guard soundsAlike else { continue }
-                }
+                // Close in spelling is not enough: "local cost" is one letter
+                // from "localhost" and is not it.
+                guard ratio >= 0.6, term.sound == probeSound else { continue }
+                let score = TextSimilarity.lengthPenalized(probe, term.key)
                 if score > (best?.score ?? 0) {
                     runnerUp = best?.score ?? 0
                     best = (term, score)
@@ -246,7 +282,7 @@ enum TermCorrector {
                     runnerUp = score
                 }
             }
-            let threshold = kind == .word ? TermCorrector.fuzzyThreshold : TermCorrector.compoundThreshold
+            let threshold = kind == .word ? TermCorrector.wordThreshold : TermCorrector.compoundThreshold
             guard let best, best.score >= threshold, best.score - runnerUp >= TermCorrector.runnerUpMargin else {
                 return nil
             }
@@ -306,6 +342,9 @@ enum TermCorrector {
         func isLiteral(_ index: Int) -> Bool {
             let word = words[index]
             if word.contains(where: \.isNumber) { return true }
+            // "Kaggle에": a particle written onto the word. Replacing the
+            // token with the term would delete it.
+            if word.unicodeScalars.contains(where: Self.isNonLatinLetter) { return true }
             let before = separators[index]
             let after = separators[index + 1]
             if index > 0, !before.isEmpty, !before.contains(where: \.isWhitespace) { return true }
@@ -316,6 +355,12 @@ enum TermCorrector {
             if let last = before.last, Self.binding.contains(last) || last == "-" || last == "." { return true }
             if let first = after.first, Self.binding.contains(first) { return true }
             return false
+        }
+
+        private static func isNonLatinLetter(_ scalar: Unicode.Scalar) -> Bool {
+            guard scalar.properties.isAlphabetic else { return false }
+            // Basic Latin through Latin Extended-B, and Latin Extended Additional.
+            return scalar.value > 0x024F && !(0x1E00...0x1EFF).contains(scalar.value)
         }
 
         /// "Kubernetes's": the apostrophe-s belongs to the word, it does not

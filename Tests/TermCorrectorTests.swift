@@ -19,6 +19,12 @@ enum TermCorrectorTests {
         testShortWordsAndShortTermsAreSkipped()
         testSeparatorsAndSurroundingTextArePreserved()
         testUnfamiliarLanguageIsNotTreatedAsMishearing()
+        testATermIsNotGluedToTheWordAfterIt()
+        testEverydayWordsAreNotJoinedIntoEverydayTerms()
+        testNearbyNamesAreLeftAlone()
+        testMixedScriptWordsKeepEveryCharacter()
+        testCasingFollowsTheText()
+        testAnyTextSurvivesUnchangedWhenNothingMatches()
         if !failures.isEmpty {
             fatalError("TermCorrectorTests: \(failures.count) failed\n" + failures.joined(separator: "\n"))
         }
@@ -66,10 +72,26 @@ enum TermCorrectorTests {
     private static func correct(
         _ text: String,
         _ vocabulary: [String],
-        isOrdinary: (String) -> Bool = isEveryday
+        isOrdinary: (String) -> Bool = isEveryday,
+        userTerms: [String] = []
     ) -> String {
-        TermCorrector.correct(text, userTerms: [], packTerms: vocabulary, isOrdinary: isOrdinary)
+        TermCorrector.correct(text, userTerms: userTerms, packTerms: vocabulary,
+                              isOrdinary: isOrdinary, isEverydayTerm: isOrdinary)
     }
+
+    /// The system spell checker knows most product names ("Kubernetes",
+    /// "Docker"), so tests that model it must too.
+    private static let lexicon: Set<String> = [
+        "kubernetes", "docker", "postgres", "dataset", "datasets", "checkpoint", "checkpoints", "webhook",
+        "runway", "sketch", "rust", "slack", "tableau", "table", "pivot", "sheet", "stack", "trace",
+        "point", "three", "doc", "tone", "quarter", "fine", "tune", "email", "web", "book", "reading",
+        "data", "sets", "check", "run", "faster", "send", "asked", "prompt", "wrote", "cache", "sized",
+        "peer", "review", "due", "diligence", "value", "low", "means", "clustering", "works", "model",
+        "fresh", "disk", "portal", "ask", "today", "upload", "ping", "is", "the", "let", "me", "in",
+        "for", "that", "a", "i", "am", "these", "way", "now", "or", "and", "too", "to", "it", "about",
+        "we", "need", "will", "p", "k", "m", "s", "ed", "ing",
+    ]
+    private static let knowsLexicon: (String) -> Bool = { lexicon.contains($0.lowercased()) }
 
     private static let everyPackTerm = ContextPackCatalog.builtIn.flatMap(\.terms)
     /// Terms the 1.4.1 learner really activated on users' Macs (issue #23).
@@ -170,17 +192,18 @@ enum TermCorrectorTests {
         // Dictionary because it keeps being misheard.
         let knowsTheName: (String) -> Bool = { everyday.contains($0.lowercased()) || $0.lowercased() == "kuber" }
         expectEqual(
-            TermCorrector.correct("ask Kubir about it", userTerms: ["Kuber"], packTerms: [], isOrdinary: knowsTheName),
+            TermCorrector.correct("ask Kubir about it", userTerms: ["Kuber"], packTerms: [], isOrdinary: knowsTheName, isEverydayTerm: knowsTheName),
             "ask Kuber about it"
         )
-        // The same word arriving from a pack is everyday vocabulary: exact only.
+        // A lowercase everyday word shipped in a pack is exact-match only.
+        let knowsLedger: (String) -> Bool = { everyday.contains($0.lowercased()) || $0.lowercased() == "ledger" }
         expectEqual(
-            TermCorrector.correct("ask Kubir about it", userTerms: [], packTerms: ["Kuber"], isOrdinary: knowsTheName),
-            "ask Kubir about it"
+            TermCorrector.correct("ask Leder about it", userTerms: [], packTerms: ["ledger"], isOrdinary: knowsLedger, isEverydayTerm: knowsLedger),
+            "ask Leder about it"
         )
         // The user's spelling wins when a pack lists the same term.
         expectEqual(
-            TermCorrector.correct("open git hub", userTerms: ["GitHub"], packTerms: ["Github"], isOrdinary: isEveryday),
+            TermCorrector.correct("open git hub", userTerms: ["GitHub"], packTerms: ["Github"], isOrdinary: isEveryday, isEverydayTerm: isEveryday),
             "open GitHub"
         )
     }
@@ -188,7 +211,7 @@ enum TermCorrectorTests {
     private static func testMisheardNonWordsAreFixed() {
         let vocabulary = ["Kaggle", "Kuber", "Qwen", "Kubernetes", "abliteration"]
         expectEqual(correct("upload it to Cagle today", vocabulary), "upload it to Kaggle today")
-        expectEqual(correct("ask Kubert about it", vocabulary), "ask Kuber about it")
+        expectEqual(correct("ask Kubir about it", vocabulary), "ask Kuber about it")
         expectEqual(correct("run the Quen model", vocabulary), "run the Qwen model")
         expectEqual(correct("deploy on Kubernetis now", vocabulary), "deploy on Kubernetes now")
         expectEqual(correct("try ablitteration first", vocabulary), "try abliteration first")
@@ -201,6 +224,12 @@ enum TermCorrectorTests {
         expectEqual(correct("written in type script", vocabulary), "written in TypeScript")
         expectEqual(correct("start fine tuning today", vocabulary), "start fine-tuning today")
         expectEqual(correct("load the data set first", vocabulary), "load the dataset first")
+        // …but not when the spell checker says the joined word is an everyday
+        // one: both spellings are then correct, and "data sets the tone" is
+        // not about datasets.
+        expectEqual(correct("load the data set first", vocabulary, isOrdinary: knowsLexicon), "load the data set first")
+        expectEqual(correct("load the data set first", [], isOrdinary: knowsLexicon, userTerms: ["dataset"]),
+                    "load the dataset first")
         // A near join.
         expectEqual(correct("we use the fresh disk portal", vocabulary), "we use the Freshdesk portal")
         expectEqual(correct("deploy on cuber netes", vocabulary), "deploy on Kubernetes")
@@ -230,11 +259,11 @@ enum TermCorrectorTests {
     }
 
     private static func testAmbiguousMatchAbstains() {
-        // "Ankit" is one edit from both names; guessing would be wrong half
-        // the time.
-        expectEqual(correct("ping Ankit today", ["Ankita", "Ankith"]), "ping Ankit today")
+        // "Mera" sounds like both names and is about as close to each;
+        // guessing would be wrong half the time.
+        expectEqual(correct("ping Mera today", ["Meera", "Mira"]), "ping Mera today")
         // With a single candidate the fix is unambiguous.
-        expectEqual(correct("ping Ankitha today", ["Ankita"]), "ping Ankita today")
+        expectEqual(correct("ping Ankeeta today", ["Ankita"]), "ping Ankita today")
     }
 
     private static func testShortWordsAndShortTermsAreSkipped() {
@@ -251,6 +280,71 @@ enum TermCorrectorTests {
         expectEqual(TermCorrector.spellCheckIsInformative(unknownWords: 9, totalWords: 20), false)
         // Too short to judge: a two-word dictation of two misheard names.
         expectEqual(TermCorrector.spellCheckIsInformative(unknownWords: 2, totalWords: 2), true)
+    }
+
+    private static func testATermIsNotGluedToTheWordAfterIt() {
+        let vocabulary = ["dataset", "prompt", "checkpoint", "cache"]
+        for text in ["send the dataset Ed asked for", "the prompt Ed wrote", "the checkpoint ING published",
+                     "is the cache S or M sized"] {
+            expectEqual(correct(text, vocabulary), text)
+            expectEqual(correct(text, vocabulary, isOrdinary: knowsLexicon), text)
+        }
+    }
+
+    private static func testEverydayWordsAreNotJoinedIntoEverydayTerms() {
+        let vocabulary = ["checkpoint", "dataset", "fine-tune", "webhook", "runway", "Kubernetes"]
+        for text in ["let me check point three in the doc", "the data sets the tone for the quarter",
+                     "that is a fine tone for the email", "the web book I am reading",
+                     "these run way faster now"] {
+            expectEqual(correct(text, vocabulary, isOrdinary: knowsLexicon), text)
+        }
+        // A split with a non-word in it is still a mishearing…
+        expectEqual(correct("deploy on cuber netes", vocabulary, isOrdinary: knowsLexicon), "deploy on Kubernetes")
+        // …and two real words still join into a term the user added.
+        expectEqual(correct("we use the fresh disk portal", [], isOrdinary: knowsLexicon, userTerms: ["Freshdesk"]),
+                    "we use the Freshdesk portal")
+        expectEqual(correct("we use the fresh disk portal", ["Freshdesk"], isOrdinary: knowsLexicon),
+                    "we use the fresh disk portal")
+    }
+
+    private static func testNearbyNamesAreLeftAlone() {
+        // A different person, one letter away from someone in the Dictionary.
+        let people = ["Mehta", "Hive", "Qwen", "abliterated"]
+        for text in ["ask Mehra about it", "open Hevo today", "Quan will review", "we need to abliterate the model"] {
+            expectEqual(correct(text, [], isOrdinary: knowsLexicon, userTerms: people), text)
+        }
+        // A mishearing sounds the same as the term and is spelled close to it.
+        expectEqual(correct("upload it to Cagle today", [], isOrdinary: knowsLexicon, userTerms: ["Kaggle"]),
+                    "upload it to Kaggle today")
+    }
+
+    private static func testMixedScriptWordsKeepEveryCharacter() {
+        let vocabulary = ["Kaggle", "webhook"]
+        for text in ["Kaggle에 올려", "webhook을 추가해", "kaggle에 올려"] {
+            expectEqual(correct(text, vocabulary, isOrdinary: nothingIsOrdinary, userTerms: ["Kaggle"]), text)
+        }
+    }
+
+    private static func testCasingFollowsTheText() {
+        // A one-letter word is a capital, not ALL CAPS.
+        expectEqual(correct("P value is low", ["p-value"], isOrdinary: knowsLexicon), "P-value is low")
+        expectEqual(correct("K means clustering works", [], isOrdinary: knowsLexicon, userTerms: ["k-means"]),
+                    "K-means clustering works")
+        // A lowercase term that already matches apart from case is left as typed.
+        expectEqual(correct("Peer Review is due and Due Diligence too", ["peer review", "due diligence"],
+                            isOrdinary: knowsLexicon),
+                    "Peer Review is due and Due Diligence too")
+        // Shouting is preserved.
+        expectEqual(correct("OPEN FRESH DISK", [], isOrdinary: knowsLexicon, userTerms: ["freshdesk"]), "OPEN FRESHDESK")
+    }
+
+    private static func testAnyTextSurvivesUnchangedWhenNothingMatches() {
+        let vocabulary = ["Zyxwvut"]
+        for text in ["", " ", "\n\n", "a", "naïve café — “quoted”… ok?", "emoji 👩🏽‍💻 and 🇮🇳 flags",
+                     "tabs\tand\u{00A0}non-breaking spaces", "日本語のテキスト", "العربية نص", "e\u{0301}clair",
+                     "trailing space ", " leading", "x.y_z@a/b:c#d", "it's 5 o'clock — isn't it?"] {
+            expectEqual(correct(text, vocabulary, isOrdinary: nothingIsOrdinary), text)
+        }
     }
 
     private static func testSeparatorsAndSurroundingTextArePreserved() {
