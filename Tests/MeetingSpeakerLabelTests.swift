@@ -8,6 +8,7 @@ enum MeetingSpeakerLabelTests {
         testSingleRemoteAttendeeIsOneSpeaker()
         testSecondMicVoiceNeedsSubstanceToBeInRoom()
         testPhantomRemoteSpeakersAreAbsorbed()
+        testNoLabelFlipsInsideATurn()
     }
 
     // MARK: Rule 1 — one known remote attendee means one remote speaker
@@ -125,6 +126,44 @@ enum MeetingSpeakerLabelTests {
         expectEqual(MeetingDiarizer.absorbPhantomSpeakers(tiny).map(\.speakerLabel), ["R_S0", "R_S0"])
     }
 
+    // MARK: Rule 4 — no label flips inside a turn
+
+    private static func testNoLabelFlipsInsideATurn() {
+        // Far side: S0 and S1 are both substantial; S2 is a minor voice (six
+        // short lines, too many to be a phantom) that only ever cuts into S0.
+        var turns: [Turn] = run(4, from: 0, speaker: "S0") + run(4, from: 100, speaker: "S1")
+        // A genuine quick exchange between two substantial speakers stays.
+        turns += [(200, 202, "S0", "Did you ship the build?"), (202.3, 202.8, "S1", "Yes."), (203.1, 205, "S0", "Great, thanks for that.")]
+        // A tiny fragment that continues S0's unfinished sentence is S0's.
+        turns += [(300, 303, "S0", "and then we can move the"), (303.2, 304.5, "S1", "launch date back"), (307, 317, "S1", words(15))]
+        // A, B, A with a short B from a minor voice, under a second apart.
+        for k in 0..<6 {
+            let base = 400 + Double(k) * 20
+            turns += [(base, base + 8, "S0", words(15)), (base + 8.4, base + 10.4, "S2", "Sure thing."), (base + 10.8, base + 18, "S0", words(15))]
+        }
+        // The same shape with 1.5 s pauses is a real turn change and stays.
+        turns += [(600, 608, "S0", words(15)), (609.5, 611, "S1", "Okay."), (612.5, 620, "S0", words(15))]
+        let (lines, system) = track(.them, turns)
+        let remote = MeetingDiarizer.labelSpeakers(lines, system: system, mic: .empty, context: MeetingSpeakerContext())
+        func label(_ segments: [MeetingSegment], at start: TimeInterval) -> String? { segments.first { $0.start == start }?.speakerLabel }
+        expectEqual(label(remote, at: 202.3), "Speaker 2")
+        expectEqual(label(remote, at: 303.2), "Speaker 1")
+        expectEqual(label(remote, at: 307), "Speaker 2")
+        expectEqual(label(remote, at: 408.4), "Speaker 1")
+        expectEqual(label(remote, at: 609.5), "Speaker 2")
+        expectEqual(Set(remote.compactMap(\.speakerLabel)), ["Speaker 1", "Speaker 2"])
+
+        // Mic side with a real colleague in the room: a fragment inside the
+        // user's unfinished sentence is the user's; a quick exchange stays.
+        var mic: [Turn] = run(20, from: 0, speaker: "S0") + run(6, from: 300, speaker: "S1")
+        mic += [(500, 503, "S0", "so what I was saying is"), (503.3, 503.8, "S1", "that"), (504.1, 507, "S0", "we wait a week.")]
+        mic += [(600, 602, "S0", "Should we wait?"), (602.3, 602.8, "S1", "No."), (603.1, 604, "S0", "Okay then.")]
+        let (micLines, micResult) = track(.me, mic)
+        let local = MeetingDiarizer.labelSpeakers(micLines, system: .empty, mic: micResult, context: MeetingSpeakerContext())
+        expectEqual(label(local, at: 503.3), "You")
+        expectEqual(label(local, at: 602.3), "In-room 1")
+    }
+
     // MARK: Helpers
 
     typealias Turn = (start: TimeInterval, end: TimeInterval, speaker: String, text: String)
@@ -146,11 +185,11 @@ enum MeetingSpeakerLabelTests {
         }
     }
 
-    /// An invented sentence of exactly `count` words.
+    /// An invented, finished sentence of exactly `count` words.
     private static func words(_ count: Int) -> String {
         let pool = ["we", "could", "move", "the", "pilot", "to", "next", "month", "and", "keep",
                     "scope", "small", "so", "review", "goes", "faster", "for", "everyone", "on", "it"]
-        return (0..<count).map { pool[$0 % pool.count] }.joined(separator: " ")
+        return (0..<count).map { pool[$0 % pool.count] }.joined(separator: " ") + "."
     }
 
     private static func line(_ speaker: MeetingSpeaker, _ start: TimeInterval, _ end: TimeInterval, _ text: String) -> MeetingSegment {

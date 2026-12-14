@@ -237,7 +237,7 @@ enum MeetingDiarizer {
         // Only split a track that genuinely had more than one voice.
         guard isMultiSpeaker(system.speakingTimes) else { return withLabel(nil, lines) }
         let ordered = lines.sorted { $0.start < $1.start }
-        let keyed = absorbPhantomSpeakers(assign(ordered, diarization: prefixed(system, track: .system)))
+        let keyed = smoothFlips(absorbPhantomSpeakers(assign(ordered, diarization: prefixed(system, track: .system))))
         // Name and number only the voices that survived the merge.
         let remoteKeys = firstAppearanceOrder(keyed)
         let remoteTimes = lineStats(keyed).mapValues(\.speech)
@@ -262,19 +262,26 @@ enum MeetingDiarizer {
     /// every mic line stays the user's.
     static func labelMic(_ lines: [MeetingSegment], mic: DiarResult) -> [MeetingSegment] {
         guard isMultiSpeaker(mic.speakingTimes) else { return withLabel(nil, lines) }
-        let keyed = assign(lines, diarization: prefixed(mic, track: .mic))
+        let ordered = lines.sorted { $0.start < $1.start }
+        let keyed = assign(ordered, diarization: prefixed(mic, track: .mic))
         let stats = lineStats(keyed)
         guard let dominant = busiestKey(stats) else {
             return withLabel(nil, lines)
         }
         let genuine = genuineInRoomKeys(stats, dominant: dominant)
         guard !genuine.isEmpty else { return withLabel(nil, lines) }
-        // Every voice that is not a genuine second person folds into the user.
+        // Every voice that is not a genuine second person folds into the
+        // user, then flips inside a turn are smoothed over the result.
+        let folded = smoothFlips(keyed.map { line in
+            var merged = line
+            merged.speakerLabel = line.speakerLabel.map { genuine.contains($0) ? $0 : dominant }
+            return merged
+        })
         var names: [String: String] = [:]
-        for (index, key) in firstAppearanceOrder(keyed).filter(genuine.contains).enumerated() {
+        for (index, key) in firstAppearanceOrder(folded).filter(genuine.contains).enumerated() {
             names[key] = "In-room \(index + 1)"
         }
-        return keyed.map { line in
+        return folded.map { line in
             var labelled = line
             labelled.speakerLabel = line.speakerLabel.map { names[$0] ?? "You" }
             return labelled
@@ -319,6 +326,57 @@ enum MeetingDiarizer {
     /// The key with the most line speech (ties broken by key, so it is stable).
     static func busiestKey(_ stats: [String: LineStats]) -> String? {
         stats.max { ($0.value.speech, $1.key) < ($1.value.speech, $0.key) }?.key
+    }
+
+    // MARK: Turn smoothing
+
+    /// Two lines closer than this belong to one stretch of talk; a speaker
+    /// change inside it is suspect. A flip caused by diarizer and line
+    /// boundaries not lining up has no pause at all, while a real hand-over
+    /// between people usually leaves a longer one.
+    static let flipMaxGap: TimeInterval = 1.0
+    /// A voice with this much line speech on its track is a real participant,
+    /// so its short replies inside someone else's run are kept as replies.
+    static let substantialSpeech: TimeInterval = 30
+
+    /// Removes label flips inside one speaker's turn. Input is one track's
+    /// lines with raw keys. A line B between lines of speaker A goes to A when
+    /// B is a fragment (`fragmentMaxWords`) under `flipMaxGap` after A, and
+    /// either
+    /// - it continues A's sentence: A's line has no closing punctuation and B
+    ///   starts lowercase ("…move the" / "launch date back"), or
+    /// - A resumes under `flipMaxGap` after it (A, B, A) and B's voice is
+    ///   minor on this track, or A's sentence was left unfinished.
+    /// A quick exchange between two substantial voices ("Did you ship it?" /
+    /// "Yes." / "Great.") is left alone: A finished, B is a real participant.
+    /// Decisions read the original labels, so one fix never cascades.
+    static func smoothFlips(_ keyed: [MeetingSegment]) -> [MeetingSegment] {
+        let stats = lineStats(keyed)
+        var result = keyed
+        for i in keyed.indices.dropFirst() {
+            let previous = keyed[i - 1], line = keyed[i]
+            guard let a = previous.speakerLabel, let b = line.speakerLabel, a != b,
+                  line.start - previous.end < flipMaxGap,
+                  wordCount(line.text) <= fragmentMaxWords else { continue }
+            let unfinished = isUnfinishedSentence(previous.text)
+            let continues = unfinished && startsLowercase(line.text)
+            let resumes = i + 1 < keyed.count && keyed[i + 1].speakerLabel == a && keyed[i + 1].start - line.end < flipMaxGap
+            let minor = (stats[b]?.speech ?? 0) < substantialSpeech
+            if continues || (resumes && (minor || unfinished)) { result[i].speakerLabel = a }
+        }
+        return result
+    }
+
+    /// No sentence-ending punctuation at the end (closing quotes and brackets
+    /// ignored): the speaker was cut mid-sentence by the line split.
+    static func isUnfinishedSentence(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'”’)]")))
+        guard let last = trimmed.last else { return false }
+        return !".?!…".contains(last)
+    }
+
+    static func startsLowercase(_ text: String) -> Bool {
+        text.first { $0.isLetter }?.isLowercase ?? false
     }
 
     // MARK: In-room gate
