@@ -82,27 +82,17 @@ final class MeetingTranscriptionTrack: @unchecked Sendable {
                         let clock = self.queue.sync { self.clock }
                         let start = result.range.start.seconds.isFinite ? result.range.start.seconds : 0
                         let duration = result.range.duration.seconds.isFinite ? result.range.duration.seconds : 0
-                        let segmentStart = clock.meetingTime(start)
-                        var segment = MeetingSegment(
-                            speaker: speaker,
-                            start: segmentStart,
-                            end: max(segmentStart, clock.meetingTime(start + duration)),
-                            text: text
-                        )
                         // Keep when each word was said, so the transcript can
                         // be split and interleaved by word rather than by
-                        // whole result.
-                        segment.wordTimings = MeetingTurnBuilder.wordTimings(
-                            runs: Self.timedRuns(result.text).map { run in
-                                MeetingTurnBuilder.TimedRun(
-                                    text: run.text,
-                                    start: run.start.map(clock.meetingTime),
-                                    end: run.end.map(clock.meetingTime)
-                                )
-                            },
-                            segmentStart: segment.start
-                        )
-                        self.onSegment?(segment)
+                        // whole result. A result that crosses a gap in the
+                        // audio becomes one segment per side.
+                        let pieces = clock.pieces(ofResult: text, start: start, end: start + duration,
+                                                  runs: Self.timedRuns(result.text))
+                        for piece in pieces {
+                            var segment = MeetingSegment(speaker: speaker, start: piece.start, end: piece.end, text: piece.text)
+                            segment.wordTimings = piece.wordTimings
+                            self.onSegment?(segment)
+                        }
                     } else {
                         self.onVolatileText?(text)
                     }
