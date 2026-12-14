@@ -32,6 +32,9 @@ struct WindowContextSnapshot: Sendable, Equatable {
     /// The focused element's Accessibility role ("AXTextArea" for a
     /// multi-line text box). Read only for the paste-time check.
     var focusedRole: String?
+    /// The focused element's accessible label (a web page's `aria-label`).
+    /// Read only for the paste-time check.
+    var focusedLabel: String?
     /// All the text in the focused text box: empty when the box is empty,
     /// nil when it was not read, is not a text box, is a password field or
     /// holds a whole document. Read only for the paste-time check.

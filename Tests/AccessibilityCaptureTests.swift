@@ -136,9 +136,21 @@ enum AccessibilityCaptureTests {
         var fake = responsiveBrowser()
         let long = String(repeating: "word ", count: 200)
         fake.answer(field, "AXValue", .string(long))
+        fake.answer(field, "AXDescription", .string("Write your prompt"))
         var result = capture(fake, .pasteCheck)
         expectEqual(result.focusedRole, "AXTextArea")
         expectEqual(result.focusedText, long)
+        expectEqual(result.focusedLabel, "Write your prompt")
+        // The paste check wants the text before the caret too; the box is
+        // read once for both, since it can hold a terminal's whole scrollback.
+        expectEqual(result.textBeforeCaret, String(long.prefix(13).suffix(CaretText.defaultLimit)))
+        expectEqual(fake.log.filter { $0 == "\(field).AXValue" }.count, 1)
+        // Some apps put the label in the title instead.
+        fake = responsiveBrowser()
+        fake.answer(field, "AXTitle", .string("Ask anything"))
+        expectEqual(capture(fake, .pasteCheck).focusedLabel, "Ask anything")
+        fake = responsiveBrowser()
+        fake.answer(field, "AXValue", .string(long))
         // Only asked for by the paste-time check.
         result = capture(fake, .full)
         expectEqual(result.focusedRole, nil)

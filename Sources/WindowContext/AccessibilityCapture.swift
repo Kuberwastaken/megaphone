@@ -112,6 +112,7 @@ struct CaptureResult: Equatable {
     var selectedText: String?
     var textBeforeCaret: String?
     var focusedRole: String?
+    var focusedLabel: String?
     var focusedText: String?
     /// False only when the selection reads ran out of time; a fast failure
     /// counts as known (no selection available).
@@ -220,6 +221,7 @@ struct AccessibilityCapture<Backend: AccessibilityBackend> {
     static var value: String { "AXValue" }
     static var role: String { "AXRole" }
     static var subrole: String { "AXSubrole" }
+    static var elementDescription: String { "AXDescription" }
     static var document: String { "AXDocument" }
 
     func capture(
@@ -263,18 +265,10 @@ struct AccessibilityCapture<Backend: AccessibilityBackend> {
         if fields.contains(.document), isBrowser {
             result.documentURL = documentURL(focusedWindow: focusedWindow, app: app, fallback: window, budget: budget, reader: &reader)
         }
-        if fields.contains(.caretText), let focusedElement {
-            result.textBeforeCaret = textBeforeCaret(in: focusedElement, policy: policy, reader: &reader)
-        }
         if fields.contains(.focusedField), let focusedElement {
-            let role = reader.string(focusedElement, Self.role, budget: policy.readBudget)
-            result.focusedRole = role
-            // Only text boxes are read, and never a password field.
-            if CaretText.isTextBox(role: role),
-               !CaretText.isSecure(role: role, subrole: reader.string(focusedElement, Self.subrole, budget: policy.readBudget)),
-               let value = reader.text(focusedElement, Self.value, budget: policy.valueReadBudget) {
-                result.focusedText = CaretText.fieldText(value)
-            }
+            readFocusedField(focusedElement, caretText: fields.contains(.caretText), policy: policy, reader: &reader, into: &result)
+        } else if fields.contains(.caretText), let focusedElement {
+            result.textBeforeCaret = textBeforeCaret(in: focusedElement, policy: policy, reader: &reader)
         }
         result.complete = reader.complete
         return result
@@ -297,6 +291,34 @@ struct AccessibilityCapture<Backend: AccessibilityBackend> {
         guard let mainWindow = reader.element(app, Self.mainWindow, budget: budget),
               !backend.isSame(mainWindow, app), !backend.isSame(mainWindow, focusedWindow) else { return nil }
         return reader.url(mainWindow, Self.document, budget: budget)
+    }
+
+    /// The focused element's role and label and, for a text box, all of its
+    /// text, plus the text before the caret when asked. The value is read
+    /// once for both: in a terminal it is the whole scrollback. Only text
+    /// is read, and never from a password field.
+    private func readFocusedField(
+        _ element: Backend.Element,
+        caretText: Bool,
+        policy: CapturePolicy,
+        reader: inout AccessibilityReader<Backend>,
+        into result: inout CaptureResult
+    ) {
+        let role = reader.string(element, Self.role, budget: policy.readBudget)
+        result.focusedRole = role
+        result.focusedLabel = reader.string(element, Self.elementDescription, budget: policy.readBudget)
+            ?? reader.string(element, Self.title, budget: policy.readBudget)
+        let range = caretText ? reader.range(element, Self.selectedTextRange, budget: policy.readBudget) : nil
+        let isTextBox = CaretText.isTextBox(role: role)
+        guard isTextBox || range != nil,
+              !CaretText.isSecure(role: role, subrole: reader.string(element, Self.subrole, budget: policy.readBudget)),
+              let value = reader.text(element, Self.value, budget: policy.valueReadBudget) else { return }
+        if isTextBox {
+            result.focusedText = CaretText.fieldText(value)
+        }
+        if let range {
+            result.textBeforeCaret = CaretText.textBeforeCaret(value: value, selectionLocation: range.location)
+        }
     }
 
     private func textBeforeCaret(
