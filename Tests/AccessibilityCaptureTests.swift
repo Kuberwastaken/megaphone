@@ -10,6 +10,11 @@ enum AccessibilityCaptureTests {
         testFastFailureDoesNotStopTheCapture()
         testDeadlineStopsTheCapture()
         testWindowFallbacks()
+        testSelectionIsReadFirst()
+        testSlowSelectionGetsTheWholeBudget()
+        testSlowLaterReadKeepsTheSelection()
+        testHungSelectionIsUnknown()
+        testBackgroundPolicyWaitsForSlowReads()
         testSelectionChangeWhenTextIsStillBeforeCaret()
         testSelectionChangeSkippedWhenGateCancelled()
         testSelectionChangeSkipsValueReadWithExistingSelection()
@@ -150,6 +155,53 @@ enum AccessibilityCaptureTests {
         fake.answers["\(app).AXFocusedWindow"] = nil
         fake.answer(app, "AXWindows", .elements([window, 9]))
         expectEqual(capture(fake, .window).windowTitle, "Quarterly plan - Google Chrome")
+    }
+
+    private static func testSelectionIsReadFirst() {
+        let fake = responsiveBrowser()
+        _ = capture(fake, .hotkey)
+        expect(Array(fake.log.prefix(2)) == ["\(app).AXFocusedUIElement", "\(field).AXSelectedText"],
+               "The focused element and its selection come first; got \(fake.log)")
+    }
+
+    private static func testSlowSelectionGetsTheWholeBudget() {
+        // Each read is slower than the per-read budget but both fit the capture.
+        let fake = responsiveBrowser()
+        fake.answers["\(app).AXFocusedUIElement"]?.cost = 0.06
+        fake.answers["\(field).AXSelectedText"]?.cost = 0.06
+        let result = capture(fake, .hotkey)
+        expectEqual(result.selectedText, "plan")
+        expect(result.selectionKnown, "A slow but answered selection is known")
+    }
+
+    private static func testSlowLaterReadKeepsTheSelection() {
+        let fake = responsiveBrowser()
+        fake.answers["\(window).AXTitle"]?.cost = 30
+        let result = capture(fake, .hotkey)
+        expectEqual(result.selectedText, "plan")
+        expect(result.selectionKnown, "The selection was read before the slow title")
+        expect(!result.complete, "The title timed out")
+    }
+
+    private static func testHungSelectionIsUnknown() {
+        let fake = responsiveBrowser()
+        fake.answers["\(app).AXFocusedUIElement"]?.cost = 30
+        let result = capture(fake, .hotkey)
+        expect(result.selectedText == nil && !result.selectionKnown, "A selection that never answered is unknown, not empty")
+
+        let empty = responsiveBrowser()
+        empty.answers["\(field).AXSelectedText"] = nil
+        let none = capture(empty, .hotkey)
+        expect(none.selectedText == nil && none.selectionKnown, "An answered empty selection is known")
+    }
+
+    private static func testBackgroundPolicyWaitsForSlowReads() {
+        let fake = responsiveBrowser()
+        for key in fake.answers.keys { fake.answers[key]?.cost = 0.12 }
+        let result = capture(fake, .full, policy: .background)
+        expect(result.complete, "The session capture is not held to the hotkey's 150 ms")
+        expectEqual(result.textBeforeCaret, "Hello world. ")
+        expectEqual(result.windowTitle, "Quarterly plan - Google Chrome")
     }
 
     // MARK: Selection change

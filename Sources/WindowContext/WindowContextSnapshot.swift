@@ -29,6 +29,9 @@ struct WindowContextSnapshot: Sendable, Equatable {
     /// Up to a few hundred characters before the caret in the focused
     /// editable element; never read from secure fields.
     var textBeforeCaret: String?
+    /// True when the selection was actually read, so a nil `selectedText`
+    /// means nothing is selected rather than "didn't get an answer".
+    var selectionKnown = false
 
 }
 

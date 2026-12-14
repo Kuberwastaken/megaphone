@@ -482,7 +482,8 @@ enum WindowContextTests {
             documentURL: "https://example.com/plan",
             pageTitle: "Quarterly plan",
             selectedText: "  some\nselected text ",
-            textBeforeCaret: "I think we should"
+            textBeforeCaret: "I think we should",
+            selectionKnown: true
         )
         let context = AppContextService.appContext(from: snapshot)
         expectEqual(context.appName, "Browser")
@@ -503,6 +504,22 @@ enum WindowContextTests {
         untitled.windowTitle = nil
         expectEqual(AppContextService.appContext(from: untitled).windowTitle, "Browser")
         expectEqual(AppContextService.selectionSnapshot(from: untitled).windowTitle, "Browser")
+
+        // The selection snapshot says whether the selection was really read.
+        expect(AppContextService.selectionSnapshot(from: snapshot).complete, "Answered selection is complete")
+        var unread = snapshot
+        unread.selectedText = nil
+        unread.selectionKnown = false
+        unread.complete = false
+        expect(!AppContextService.selectionSnapshot(from: unread).complete, "Unread selection is incomplete")
+
+        // An incomplete capture with no title leaves the title unknown
+        // instead of guessing the app name (which changes the writing
+        // context and breaks the history window match).
+        var timedOut = untitled
+        timedOut.complete = false
+        expect(AppContextService.appContext(from: timedOut).windowTitle == nil, "Unknown title stays unknown")
+        expectEqual(AppContextService.appContext(from: timedOut).appName, "Browser")
 
         // No frontmost app at all.
         let unknown = AppContextService.appContext(from: WindowContextSnapshot())

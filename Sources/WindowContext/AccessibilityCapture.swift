@@ -74,6 +74,11 @@ struct CapturePolicy: Sendable, Equatable {
 
     /// The hotkey: warm captures take a few milliseconds.
     static let synchronous = CapturePolicy(deadline: 0.15, readBudget: 0.05, valueReadBudget: 0.1)
+    /// A second try at the hotkey's selection, still waited for.
+    static let synchronousRetry = CapturePolicy(deadline: 0.5, readBudget: 0.25, valueReadBudget: 0.25)
+    /// The session context, read off the hotkey path: nobody waits on it
+    /// right away, so slow apps get time to answer.
+    static let background = CapturePolicy(deadline: 1.5, readBudget: 0.25, valueReadBudget: 0.5)
 }
 
 /// What one capture read.
@@ -82,6 +87,9 @@ struct CaptureResult: Equatable {
     var documentURL: String?
     var selectedText: String?
     var textBeforeCaret: String?
+    /// True when the selection reads were answered, so a nil
+    /// `selectedText` means "nothing selected" rather than "unknown".
+    var selectionKnown = false
     /// False when any read failed or timed out, or the deadline passed.
     var complete = true
 }
@@ -186,6 +194,19 @@ struct AccessibilityCapture<Backend: AccessibilityBackend> {
         var result = CaptureResult()
         let budget = policy.readBudget
 
+        // The focused element and its selection first, with the whole
+        // capture budget open to them: Edit mode decides on the selection,
+        // and a first message to an app can take tens of milliseconds.
+        var focusedElement: Backend.Element?
+        if !fields.isDisjoint(with: [.selection, .caretText]) {
+            focusedElement = reader.element(app, Self.focusedElement, budget: policy.deadline)
+        }
+        if fields.contains(.selection) {
+            result.selectedText = focusedElement.flatMap { reader.string($0, Self.selectedText, budget: policy.deadline) }
+                ?? reader.string(app, Self.selectedText, budget: policy.deadline)
+            result.selectionKnown = reader.complete
+        }
+
         // AXWindows can be empty for an app on another Space while the
         // focused and main window still answer, so ask for those first.
         // With no usable window (seen while the screen is locked) some apps
@@ -198,14 +219,6 @@ struct AccessibilityCapture<Backend: AccessibilityBackend> {
         let window = focusedWindow ?? mainWindow ?? reader.elements(app, Self.windows, budget: budget)?.first
         result.windowTitle = CaretText.flattened(window.flatMap { reader.string($0, Self.title, budget: budget) })
 
-        var focusedElement: Backend.Element?
-        if !fields.isDisjoint(with: [.selection, .caretText]) {
-            focusedElement = reader.element(app, Self.focusedElement, budget: budget)
-        }
-        if fields.contains(.selection) {
-            result.selectedText = focusedElement.flatMap { reader.string($0, Self.selectedText, budget: budget) }
-                ?? reader.string(app, Self.selectedText, budget: budget)
-        }
         if fields.contains(.document), isBrowser {
             result.documentURL = documentURL(focusedWindow: focusedWindow, app: app, fallback: window, budget: budget, reader: &reader)
         }

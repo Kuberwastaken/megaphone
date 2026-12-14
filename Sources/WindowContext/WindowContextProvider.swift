@@ -26,9 +26,9 @@ final class WindowContextProvider: @unchecked Sendable {
 
     /// Process-wide ceiling on any one Accessibility message.
     static let globalMessagingTimeout: Float = 0.25
-    /// How long a synchronous caller waits for the queue before taking a
-    /// partial snapshot.
-    static let synchronousWait: TimeInterval = CapturePolicy.synchronous.deadline + 0.03
+    /// How much longer than a capture's deadline a synchronous caller waits
+    /// for the queue before taking a partial snapshot.
+    static let queueSlack: TimeInterval = 0.03
     /// The selection change gets this much longer than a capture.
     static let selectionExtraTime: TimeInterval = 0.1
     static let selectionPolicy = CapturePolicy(
@@ -108,30 +108,39 @@ final class WindowContextProvider: @unchecked Sendable {
         return snapshot
     }
 
-    /// A snapshot of the frontmost app, read on the provider's queue.
+    /// A snapshot of the frontmost app, read on the provider's queue with
+    /// the generous background budget, and read once more if the first try
+    /// was incomplete.
     func capture(_ fields: Fields) async -> WindowContextSnapshot {
         let target = Target.frontmost()
-        return await withCheckedContinuation { continuation in
+        let first = await read(target, fields: fields, policy: .background)
+        guard !first.complete else { return first }
+        return await read(target, fields: fields, policy: .background)
+    }
+
+    private func read(_ target: Target?, fields: Fields, policy: CapturePolicy) async -> WindowContextSnapshot {
+        await withCheckedContinuation { continuation in
             queue.async {
-                continuation.resume(returning: self.read(target, fields: fields, onQueue: true))
+                continuation.resume(returning: self.read(target, fields: fields, policy: policy, onQueue: true))
             }
         }
     }
 
     /// A snapshot for callers that must decide now. The reads still run on
-    /// the provider's queue; the caller waits at most `synchronousWait` and
-    /// otherwise gets the app's identity, plus the title and URL of a capture
-    /// of the same app from the last two seconds, with `complete == false`.
-    func captureWaiting(_ fields: Fields) -> WindowContextSnapshot {
+    /// the provider's queue; the caller waits at most the policy's deadline
+    /// plus a little and otherwise gets the app's identity, plus the title
+    /// and URL of a capture of the same app from the last two seconds, with
+    /// `complete` and `selectionKnown` false.
+    func captureWaiting(_ fields: Fields, policy: CapturePolicy = .synchronous) -> WindowContextSnapshot {
         let target = Target.frontmost()
         if target?.pid == getpid() {
             // Our own windows answer on our own main thread, so waiting for
             // the queue from the main thread would only run into the
             // timeout. In-process reads cannot hang on another app.
-            return read(target, fields: fields, onQueue: false)
+            return read(target, fields: fields, policy: policy, onQueue: false)
         }
-        let pending = enqueue { self.read(target, fields: fields, onQueue: true) }
-        if let snapshot = pending.wait(timeout: Self.synchronousWait) {
+        let pending = enqueue { self.read(target, fields: fields, policy: policy, onQueue: true) }
+        if let snapshot = pending.wait(timeout: policy.deadline + Self.queueSlack) {
             return snapshot
         }
         var partial = Self.identitySnapshot(for: target)
@@ -155,7 +164,7 @@ final class WindowContextProvider: @unchecked Sendable {
             return performSelection(matching: text, in: target, gate: gate, onQueue: false)
         }
         let pending = enqueue { self.performSelection(matching: text, in: target, gate: gate, onQueue: true) }
-        if let selected = pending.wait(timeout: Self.synchronousWait + Self.selectionExtraTime) {
+        if let selected = pending.wait(timeout: Self.selectionPolicy.deadline + Self.queueSlack) {
             return selected
         }
         if gate.cancel() {
@@ -194,20 +203,24 @@ final class WindowContextProvider: @unchecked Sendable {
         return element
     }
 
-    private func read(_ target: Target?, fields: Fields, onQueue: Bool) -> WindowContextSnapshot {
+    private func read(_ target: Target?, fields: Fields, policy: CapturePolicy, onQueue: Bool) -> WindowContextSnapshot {
         var snapshot = Self.identitySnapshot(for: target)
-        guard let target else { return snapshot }
+        guard let target else {
+            snapshot.selectionKnown = true
+            return snapshot
+        }
         let isBrowser = KnownApps.isBrowser(target.bundleIdentifier)
         let isTerminal = KnownApps.isTerminal(target.bundleIdentifier)
 
         if AXIsProcessTrusted() {
             let app = applicationElement(for: target.pid, onQueue: onQueue)
             let result = AccessibilityCapture(backend: LiveAccessibility())
-                .capture(app: app, fields: fields, isBrowser: isBrowser, policy: .synchronous)
+                .capture(app: app, fields: fields, isBrowser: isBrowser, policy: policy)
             snapshot.windowTitle = result.windowTitle
             snapshot.documentURL = result.documentURL
             snapshot.selectedText = result.selectedText
             snapshot.textBeforeCaret = result.textBeforeCaret
+            snapshot.selectionKnown = result.selectionKnown
             snapshot.complete = result.complete
         } else {
             snapshot.complete = false

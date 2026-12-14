@@ -5,6 +5,9 @@ struct AppSelectionSnapshot {
     let bundleIdentifier: String?
     let windowTitle: String?
     let selectedText: String?
+    /// False when the selection could not be read in time: a nil
+    /// `selectedText` then means "unknown", not "nothing selected".
+    var complete = true
 }
 
 struct AppContext {
@@ -36,7 +39,8 @@ final class AppContextService {
             appName: snapshot.appName,
             bundleIdentifier: snapshot.bundleIdentifier,
             windowTitle: snapshot.windowTitle ?? snapshot.appName,
-            selectedText: snapshot.selectedText
+            selectedText: snapshot.selectedText,
+            complete: snapshot.selectionKnown
         )
     }
 
@@ -52,7 +56,9 @@ final class AppContextService {
                 windowContext: snapshot
             )
         }
-        let windowTitle = snapshot.windowTitle ?? snapshot.appName
+        // Without a title, the app name stands in only when the capture was
+        // complete; after a timeout the title is unknown, not absent.
+        let windowTitle = snapshot.windowTitle ?? (snapshot.complete ? snapshot.appName : nil)
         let selectedText = CaretText.flattened(snapshot.selectedText)
         return AppContext(
             appName: snapshot.appName,
