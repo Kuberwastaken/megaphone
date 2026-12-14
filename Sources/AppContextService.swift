@@ -26,14 +26,11 @@ struct AppContext {
 }
 
 /// Dictation's view of what is in front of the user. A thin adapter over
-/// `WindowContextProvider`, which owns every Accessibility read; this type
+/// `WindowContextProvider`, which makes the Accessibility reads; this type
 /// maps its snapshots onto the `AppContext` shape the dictation pipeline
 /// uses. Megaphone is local-only; nothing here talks to a network. The
 /// capture entry points live in AppContextService+Capture.swift.
 final class AppContextService {
-    /// How much text before the caret is captured as continuation context.
-    static let textBeforeCaretLimit = CaretText.defaultLimit
-
     static func selectionSnapshot(from snapshot: WindowContextSnapshot) -> AppSelectionSnapshot {
         AppSelectionSnapshot(
             appName: snapshot.appName,

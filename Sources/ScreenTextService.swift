@@ -23,7 +23,7 @@ final class ScreenTextService {
     private static let perReadTimeout: TimeInterval = 0.05
 
     private let limiterLock = NSLock()
-    private var manualAccessibilityLimiter = ManualAccessibilityLimiter(interval: 60)
+    private var manualAccessibilityLimiter = ManualAccessibilityLimiter()
 
     func visibleText() async -> String? {
         guard let frontmost = NSWorkspace.shared.frontmostApplication else { return nil }
@@ -109,7 +109,7 @@ final class ScreenTextService {
     }
 
     private static func hasTimeLeft(before deadline: TimeInterval) -> Bool {
-        deadline - ProcessInfo.processInfo.systemUptime >= CaptureBudget.minimumUsefulTimeout
+        CaptureBudget.timeout(remaining: deadline - ProcessInfo.processInfo.systemUptime, perCall: perReadTimeout) != nil
     }
 
     /// Bounds the next message to `element` by the per-read timeout and the

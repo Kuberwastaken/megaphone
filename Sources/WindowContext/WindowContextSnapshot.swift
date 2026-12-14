@@ -2,15 +2,15 @@ import Foundation
 
 /// What was in front of the user at one moment: the frontmost app, its
 /// focused window, the page a browser shows, what a terminal is running, and
-/// the text around the caret. Produced by `WindowContextProvider`; every
-/// consumer reads this plain value instead of making its own Accessibility
-/// calls. Fields are nil when unknown, and `complete` is false when a read
+/// the text around the caret. Produced by `WindowContextProvider`, so
+/// consumers read this plain value instead of making their own
+/// Accessibility calls. Fields are nil when unknown, and `complete` is false when a read
 /// timed out or the capture deadline passed, so a nil may mean "didn't get
 /// to it" rather than "isn't there".
 struct WindowContextSnapshot: Sendable, Equatable {
-    var capturedAt: Date
+    var capturedAt = Date()
     /// False when any read timed out or the overall deadline passed.
-    var complete: Bool
+    var complete = true
     var appName: String?
     var bundleIdentifier: String?
     var processIdentifier: pid_t?
@@ -30,31 +30,6 @@ struct WindowContextSnapshot: Sendable, Equatable {
     /// editable element; never read from secure fields.
     var textBeforeCaret: String?
 
-    init(
-        capturedAt: Date = Date(),
-        complete: Bool = true,
-        appName: String? = nil,
-        bundleIdentifier: String? = nil,
-        processIdentifier: pid_t? = nil,
-        windowTitle: String? = nil,
-        documentURL: String? = nil,
-        pageTitle: String? = nil,
-        terminal: TerminalHint? = nil,
-        selectedText: String? = nil,
-        textBeforeCaret: String? = nil
-    ) {
-        self.capturedAt = capturedAt
-        self.complete = complete
-        self.appName = appName
-        self.bundleIdentifier = bundleIdentifier
-        self.processIdentifier = processIdentifier
-        self.windowTitle = windowTitle
-        self.documentURL = documentURL
-        self.pageTitle = pageTitle
-        self.terminal = terminal
-        self.selectedText = selectedText
-        self.textBeforeCaret = textBeforeCaret
-    }
 }
 
 /// What a terminal app is running. Which tab is focused cannot be known

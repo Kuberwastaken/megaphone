@@ -1,4 +1,3 @@
-import CoreFoundation
 import Foundation
 
 /// Pure helpers for page URLs read from browsers.
@@ -6,15 +5,7 @@ enum BrowserURL {
     /// `AXDocument` / `AXURL` arrive as a CFURL from some apps and a CFString
     /// from others; anything else is not a URL.
     static func string(fromAccessibilityValue value: CFTypeRef?) -> String? {
-        guard let value else { return nil }
-        let raw: String
-        if CFGetTypeID(value) == CFURLGetTypeID() {
-            raw = (unsafeBitCast(value, to: CFURL.self) as URL).absoluteString
-        } else if CFGetTypeID(value) == CFStringGetTypeID() {
-            raw = unsafeBitCast(value, to: CFString.self) as String
-        } else {
-            return nil
-        }
+        guard let raw = (value as? URL)?.absoluteString ?? (value as? String) else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }

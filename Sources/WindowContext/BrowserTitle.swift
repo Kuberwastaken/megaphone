@@ -64,7 +64,7 @@ enum BrowserTitle {
                     || separators.contains(where: { rest.hasPrefix($0) })
                     || rest.hasPrefix(" (")
                 guard boundary else { continue }
-                if best == nil || range.lowerBound > best!.0 {
+                if best.map({ range.lowerBound > $0.0 }) ?? true {
                     best = (range.lowerBound, brand)
                 }
                 break
@@ -77,7 +77,7 @@ enum BrowserTitle {
         var best: Range<String.Index>?
         for separator in separators {
             if let range = text.range(of: separator, options: .backwards),
-               best == nil || range.lowerBound > best!.lowerBound {
+               best.map({ range.lowerBound > $0.lowerBound }) ?? true {
                 best = range
             }
         }

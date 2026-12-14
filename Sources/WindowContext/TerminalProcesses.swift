@@ -58,8 +58,7 @@ enum ProcessArguments {
             guard index < bytes.count else { return nil }
             let start = index
             while index < bytes.count, bytes[index] != 0 { index += 1 }
-            let string = String(decoding: bytes[start..<index], as: UTF8.self)
-            return string
+            return String(decoding: bytes[start..<index], as: UTF8.self)
         }
         guard let executablePath = readString(), !executablePath.isEmpty else { return nil }
         while index < bytes.count, bytes[index] == 0 { index += 1 }
@@ -127,9 +126,8 @@ enum TerminalProcessReader {
 
     static func executablePath(of pid: pid_t) -> String? {
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
-        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
-        guard length > 0 else { return nil }
-        return String(decoding: buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+        return String(cString: buffer)
     }
 
     static func workingDirectory(of pid: pid_t) -> String? {

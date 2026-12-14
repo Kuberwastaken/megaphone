@@ -1,8 +1,10 @@
 import AppKit
 import ApplicationServices
 
-/// Owns every Accessibility read about the frontmost app and turns it into
-/// a `WindowContextSnapshot`.
+/// Reads what is in front of the user and turns it into a
+/// `WindowContextSnapshot`; dictation's context capture goes through it.
+/// (ScreenTextService's tree walk and the meetings roster still make their
+/// own reads, with their own budgets.)
 ///
 /// - All Accessibility messages go out on one serial queue, never the main
 ///   thread. Callers that must decide synchronously (the dictation hotkey)
@@ -53,15 +55,21 @@ final class WindowContextProvider: @unchecked Sendable {
     /// How long a synchronous caller waits for the queue before taking a
     /// partial snapshot.
     static let synchronousWait: TimeInterval = captureDeadline + 0.03
+    /// The selection mutation gets this much longer than a capture.
+    static let selectionExtraTime: TimeInterval = 0.1
+    /// A timed-out synchronous caller borrows title and URL from a capture
+    /// of the same app at most this old.
+    static let partialSnapshotBorrowAge: TimeInterval = 2
     /// Address-bar search limits.
     static let addressBarNodeCap = 80
     static let addressBarDepthCap = 7
+    /// Bound on cached application elements; the cache is cleared past it.
+    static let applicationElementCacheLimit = 64
 
     private let queue = DispatchQueue(label: "com.kuberwastaken.megaphone.window-context", qos: .userInitiated)
     private let lock = NSLock()
     private var latest: WindowContextSnapshot?
     private var started = false
-    private var observers: [NSObjectProtocol] = []
     /// Queue-confined.
     private var applicationElements: [pid_t: AXUIElement] = [:]
 
@@ -81,8 +89,10 @@ final class WindowContextProvider: @unchecked Sendable {
         queue.async {
             AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), Self.globalMessagingTimeout)
         }
+        // The singleton lives for the whole process, so the observers are
+        // never removed.
         let center = NSWorkspace.shared.notificationCenter
-        let activated = center.addObserver(
+        center.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil,
             queue: nil
@@ -90,7 +100,7 @@ final class WindowContextProvider: @unchecked Sendable {
             guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
             self?.warm(pid: app.processIdentifier)
         }
-        let terminated = center.addObserver(
+        center.addObserver(
             forName: NSWorkspace.didTerminateApplicationNotification,
             object: nil,
             queue: nil
@@ -99,9 +109,6 @@ final class WindowContextProvider: @unchecked Sendable {
             let pid = app.processIdentifier
             self?.queue.async { self?.applicationElements[pid] = nil }
         }
-        lock.lock()
-        observers = [activated, terminated]
-        lock.unlock()
         if let frontmost = NSWorkspace.shared.frontmostApplication {
             warm(pid: frontmost.processIdentifier)
         }
@@ -137,35 +144,23 @@ final class WindowContextProvider: @unchecked Sendable {
 
     /// A snapshot for callers that must decide now. The reads still run on
     /// the provider's queue; the caller waits at most `synchronousWait` and
-    /// otherwise gets the app's identity with `complete == false`.
+    /// otherwise gets the app's identity, plus the title and URL of a capture
+    /// of the same app from the last two seconds, with `complete == false`.
     func captureWaiting(_ fields: Fields) -> WindowContextSnapshot {
-        captureWaiting(fields, target: Target.frontmost())
-    }
-
-    /// The same for a specific app, frontmost or not.
-    func captureWaiting(_ fields: Fields, processIdentifier: pid_t) -> WindowContextSnapshot {
-        captureWaiting(fields, target: Target(running: NSRunningApplication(processIdentifier: processIdentifier)))
-    }
-
-    private func captureWaiting(_ fields: Fields, target: Target?) -> WindowContextSnapshot {
+        let target = Target.frontmost()
         if target?.pid == getpid() {
             // Our own windows answer on our own main thread, so waiting for
             // the queue from the main thread would only run into the
             // timeout. In-process reads cannot hang on another app.
             return read(target, fields: fields, onQueue: false)
         }
-        let result = ResultBox<WindowContextSnapshot>()
-        let done = DispatchSemaphore(value: 0)
-        queue.async {
-            result.value = self.read(target, fields: fields, onQueue: true)
-            done.signal()
-        }
-        if done.wait(timeout: .now() + Self.synchronousWait) == .success, let snapshot = result.value {
+        let pending = enqueue { self.read(target, fields: fields, onQueue: true) }
+        if let snapshot = pending.wait(timeout: Self.synchronousWait) {
             return snapshot
         }
         var partial = Self.identitySnapshot(for: target)
         partial.complete = false
-        if let recent = latestSnapshot(forProcess: target?.pid, maxAge: 2) {
+        if let recent = latestSnapshot(forProcess: target?.pid, maxAge: Self.partialSnapshotBorrowAge) {
             partial.windowTitle = recent.windowTitle
             partial.documentURL = recent.documentURL
             partial.pageTitle = recent.pageTitle
@@ -183,21 +178,23 @@ final class WindowContextProvider: @unchecked Sendable {
         if target.pid == getpid() {
             return performSelection(matching: text, in: target, gate: gate, onQueue: false)
         }
-        let result = ResultBox<Bool>()
-        let done = DispatchSemaphore(value: 0)
-        queue.async {
-            result.value = self.performSelection(matching: text, in: target, gate: gate, onQueue: true)
-            done.signal()
-        }
-        if done.wait(timeout: .now() + Self.synchronousWait + 0.1) == .success {
-            return result.value ?? false
+        let pending = enqueue { self.performSelection(matching: text, in: target, gate: gate, onQueue: true) }
+        if let selected = pending.wait(timeout: Self.synchronousWait + Self.selectionExtraTime) {
+            return selected
         }
         if gate.cancel() {
             return false
         }
         // The selection is already being applied; its own timeout bounds this.
-        _ = done.wait(timeout: .now() + Double(Self.globalMessagingTimeout))
-        return result.value ?? false
+        return pending.wait(timeout: Double(Self.globalMessagingTimeout)) ?? false
+    }
+
+    /// Runs `work` on the provider's queue; the caller decides how long to
+    /// wait for it.
+    private func enqueue<Value>(_ work: @escaping @Sendable () -> Value) -> Pending<Value> {
+        let pending = Pending<Value>()
+        queue.async { pending.finish(work()) }
+        return pending
     }
 
     // MARK: Queue work
@@ -205,9 +202,9 @@ final class WindowContextProvider: @unchecked Sendable {
     private func warm(pid: pid_t) {
         queue.async {
             guard AXIsProcessTrusted() else { return }
-            var reader = Reader(deadline: Self.now() + 0.1)
+            var reader = Reader(deadline: Self.now() + Self.valueReadBudget)
             let app = self.applicationElement(for: pid)
-            _ = reader.element(app, kAXFocusedWindowAttribute, budget: 0.1)
+            _ = reader.element(app, kAXFocusedWindowAttribute, budget: Self.valueReadBudget)
         }
     }
 
@@ -216,7 +213,7 @@ final class WindowContextProvider: @unchecked Sendable {
     private func applicationElement(for pid: pid_t, onQueue: Bool = true) -> AXUIElement {
         guard onQueue else { return AXUIElementCreateApplication(pid) }
         if let cached = applicationElements[pid] { return cached }
-        if applicationElements.count >= 64 { applicationElements.removeAll() }
+        if applicationElements.count >= Self.applicationElementCacheLimit { applicationElements.removeAll() }
         let element = AXUIElementCreateApplication(pid)
         applicationElements[pid] = element
         return element
@@ -305,8 +302,8 @@ final class WindowContextProvider: @unchecked Sendable {
         let skippedRoles: Set<String> = ["AXWebArea", "AXScrollArea", "AXTable", "AXOutline", "AXList", "AXMenuBar"]
         var frontier: [(AXUIElement, Int)] = [(window, 0)]
         var visited = 0
-        while !frontier.isEmpty, visited < Self.addressBarNodeCap, !reader.aborted {
-            let (element, depth) = frontier.removeFirst()
+        while visited < frontier.count, visited < Self.addressBarNodeCap, !reader.aborted {
+            let (element, depth) = frontier[visited]
             visited += 1
             let role = reader.rawString(element, kAXRoleAttribute) ?? ""
             if role == "AXTextField" || role == "AXComboBox" {
@@ -318,28 +315,34 @@ final class WindowContextProvider: @unchecked Sendable {
             }
             guard depth < Self.addressBarDepthCap, !skippedRoles.contains(role),
                   let children = reader.elements(element, kAXChildrenAttribute) else { continue }
-            frontier += children.prefix(Self.addressBarNodeCap).map { ($0, depth + 1) }
+            frontier += children.prefix(max(0, Self.addressBarNodeCap - frontier.count)).map { ($0, depth + 1) }
         }
         if visited >= Self.addressBarNodeCap { reader.complete = false }
         return nil
     }
 
     private func textBeforeCaret(in element: AXUIElement, reader: inout Reader) -> String? {
+        // The range first: elements without one (most non-text focus) cost
+        // one message instead of three. The value is read only after the
+        // secure-field check.
+        guard let range = reader.range(element, kAXSelectedTextRangeAttribute) else { return nil }
         let role = reader.rawString(element, kAXRoleAttribute)
         let subrole = reader.rawString(element, kAXSubroleAttribute)
         guard !CaretText.isSecure(role: role, subrole: subrole),
-              let range = reader.range(element, kAXSelectedTextRangeAttribute),
               let value = reader.rawString(element, kAXValueAttribute, budget: Self.valueReadBudget) else { return nil }
         return CaretText.textBeforeCaret(value: value, selectionLocation: range.location)
     }
 
     private func performSelection(matching text: String, in target: Target, gate: CommitGate, onQueue: Bool) -> Bool {
         guard AXIsProcessTrusted() else { return false }
-        var reader = Reader(deadline: Self.now() + Self.captureDeadline + 0.1)
+        var reader = Reader(deadline: Self.now() + Self.captureDeadline + Self.selectionExtraTime)
         let app = applicationElement(for: target.pid, onQueue: onQueue)
+        // The range before the (possibly whole-document) value: a non-empty
+        // selection means no match, so skip the expensive read.
         guard let focused = reader.element(app, kAXFocusedUIElementAttribute),
-              let value = reader.rawString(focused, kAXValueAttribute, budget: Self.valueReadBudget),
               let selection = reader.range(focused, kAXSelectedTextRangeAttribute),
+              selection.length == 0,
+              let value = reader.rawString(focused, kAXValueAttribute, budget: Self.valueReadBudget),
               let range = CaretText.rangeSelectingTextBeforeCaret(
                   value: value,
                   selectionLocation: selection.location,
@@ -376,18 +379,8 @@ final class WindowContextProvider: @unchecked Sendable {
         let bundleIdentifier: String?
 
         static func frontmost() -> Target? {
-            Target(running: NSWorkspace.shared.frontmostApplication)
-        }
-
-        init?(running app: NSRunningApplication?) {
-            guard let app else { return nil }
-            self.init(pid: app.processIdentifier, name: app.localizedName, bundleIdentifier: app.bundleIdentifier)
-        }
-
-        init(pid: pid_t, name: String?, bundleIdentifier: String?) {
-            self.pid = pid
-            self.name = name
-            self.bundleIdentifier = bundleIdentifier
+            guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+            return Target(pid: app.processIdentifier, name: app.localizedName, bundleIdentifier: app.bundleIdentifier)
         }
     }
 
@@ -398,10 +391,6 @@ final class WindowContextProvider: @unchecked Sendable {
         let deadline: TimeInterval
         var complete = true
         var aborted = false
-
-        init(deadline: TimeInterval) {
-            self.deadline = deadline
-        }
 
         mutating func copy(_ element: AXUIElement, _ attribute: String, budget: TimeInterval) -> CFTypeRef? {
             guard !aborted else {
@@ -469,14 +458,28 @@ final class WindowContextProvider: @unchecked Sendable {
     }
 }
 
-/// A value handed from the provider's queue to a waiting caller.
-private final class ResultBox<Value>: @unchecked Sendable {
+/// A value the provider's queue hands to a caller waiting a bounded time.
+private final class Pending<Value>: @unchecked Sendable {
     private let lock = NSLock()
+    private let done = DispatchSemaphore(value: 0)
     private var stored: Value?
 
-    var value: Value? {
-        get { lock.lock(); defer { lock.unlock() }; return stored }
-        set { lock.lock(); stored = newValue; lock.unlock() }
+    func finish(_ value: Value) {
+        lock.lock()
+        stored = value
+        lock.unlock()
+        done.signal()
+    }
+
+    /// The value, or nil if it did not arrive within `timeout`. Can be
+    /// called again after a nil to keep waiting.
+    func wait(timeout: TimeInterval) -> Value? {
+        guard done.wait(timeout: .now() + timeout) == .success else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        let value = stored
+        done.signal() // let a later wait see it too
+        return value
     }
 }
 

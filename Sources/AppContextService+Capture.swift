@@ -4,7 +4,7 @@ import Foundation
 /// Accessibility reads run on its queue, never on the caller's thread.
 extension AppContextService {
     /// Selection and window for the hotkey. Waits at most ~180 ms for the
-    /// provider and otherwise returns the app's identity alone.
+    /// provider and otherwise returns a partial snapshot without selection.
     func collectSelectionSnapshot() -> AppSelectionSnapshot {
         Self.selectionSnapshot(from: WindowContextProvider.shared.captureWaiting(.hotkey))
     }
