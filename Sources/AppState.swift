@@ -3310,7 +3310,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.lastContextSelectedText = appContext.selectedText ?? ""
                         self.lastContextLLMPrompt = ""
                         let trimmedRawTranscript = parsedTranscript.transcript
-                        let trimmedFinalTranscript = result.finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedFinalTranscript = self.markingSpokenPrompt(
+                            result.finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines),
+                            outcome: result.outcome,
+                            intent: resolvedIntent,
+                            context: appContext,
+                            submitsPrompt: parsedTranscript.shouldPressEnterAfterPaste
+                        )
                         let processingStatus = Self.statusMessage(
                             for: result.outcome,
                             parsedTranscript: parsedTranscript
@@ -3855,6 +3861,44 @@ final class AppState: ObservableObject, @unchecked Sendable {
         keyUp?.post(tap: .cgSessionEventTap)
     }
 
+    /// Per-window memory of which prompts already carry the spoken-prompt flag.
+    @MainActor private var promptOriginFlags = PromptOriginFlag()
+
+    /// A cleaned dictation going into a Claude or OpenAI prompt box gets
+    /// that vendor's own "this was spoken" flag appended, once per prompt,
+    /// so the model reads odd words as possible mishearings. Only plain
+    /// dictation, only where the destination was identified with certainty,
+    /// and never in Exact mode, which promises the words as spoken.
+    @MainActor
+    private func markingSpokenPrompt(
+        _ transcript: String,
+        outcome: TranscriptProcessingOutcome,
+        intent: SessionIntent,
+        context: AppContext,
+        submitsPrompt: Bool
+    ) -> String {
+        guard case .dictation = intent, PromptOriginFlag.isEnabled(),
+              let snapshot = context.windowContext, let processID = snapshot.processIdentifier,
+              let vendor = PromptOriginFlag.vendor(for: PromptSurface.classify(snapshot)) else { return transcript }
+        switch outcome {
+        case .deterministicCleanup, .smartCleanupSucceeded, .smartCleanupSkipped, .smartCleanupFallback:
+            break
+        default:
+            return transcript
+        }
+        let destination = PromptOriginFlag.Destination(processID: processID, windowTitle: snapshot.windowTitle ?? "")
+        let marked = promptOriginFlags.text(
+            for: transcript,
+            vendor: vendor,
+            destination: destination,
+            textBeforeCaret: context.textBeforeCaret,
+            now: Date()
+        )
+        // "Press enter" sends the prompt, so the next dictation starts a new one.
+        if submitsPrompt { promptOriginFlags.promptWasSubmitted(to: destination) }
+        return marked
+    }
+
     /// Writes the final transcript to the system pasteboard.
     /// Also handles appending necessary trailing spaces, declaring transient
     /// types for clipboard managers, and saving the clipboard state for later restoration.
@@ -3867,7 +3911,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         // Append a space when ending with sentence-ending punctuation so the
         // next dictation does not jam against the prior period.
         let textToWrite: String
-        if let last = transcript.last, ".!?".contains(last) {
+        if let last = transcript.last, ".!?".contains(last) || PromptOriginFlag.endsWithMarker(transcript) {
             textToWrite = transcript + " "
         } else {
             textToWrite = transcript
