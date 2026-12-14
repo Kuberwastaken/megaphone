@@ -16,18 +16,36 @@ final class ContextPackStore: ObservableObject, @unchecked Sendable {
         self.defaults = defaults
         if let data = defaults.data(forKey: key),
            let saved = try? JSONDecoder().decode([ContextPack].self, from: data) {
-            // Keep the user's saved state, and add any built-in packs shipped
-            // since (by id) so upgrades gain new packs without losing settings.
-            var merged = saved
-            let have = Set(saved.map(\.id))
-            for pack in ContextPackCatalog.builtIn where !have.contains(pack.id) { merged.append(pack) }
-            packs = merged
+            packs = Self.merging(saved: saved, catalog: ContextPackCatalog.builtIn)
         } else {
             packs = ContextPackCatalog.builtIn
         }
     }
 
     private let defaults: UserDefaults
+
+    /// What the user sees after an upgrade. A built-in pack's contents (name,
+    /// terms, aliases, triggers) always come from the catalog, so vocabulary
+    /// shipped in a later release reaches people who had already toggled
+    /// something; only their `enabled` / `alwaysOn` choices are carried over.
+    /// Built-ins appear in catalog order — packs shipped since included, and
+    /// ones since retired dropped — followed by the user's own packs exactly
+    /// as saved.
+    static func merging(saved: [ContextPack], catalog: [ContextPack]) -> [ContextPack] {
+        let catalogIDs = Set(catalog.map(\.id))
+        var savedByID: [String: ContextPack] = [:]
+        for pack in saved where savedByID[pack.id] == nil { savedByID[pack.id] = pack }
+
+        let builtIns = catalog.map { shipped -> ContextPack in
+            guard let mine = savedByID[shipped.id] else { return shipped }
+            var pack = shipped
+            pack.enabled = mine.enabled
+            pack.alwaysOn = mine.alwaysOn
+            return pack
+        }
+        let own = saved.filter { !$0.isBuiltIn && !catalogIDs.contains($0.id) }
+        return builtIns + own
+    }
 
     var enabledPacks: [ContextPack] { packs.filter(\.enabled) }
 
