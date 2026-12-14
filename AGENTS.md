@@ -205,24 +205,32 @@ description; the release prep writes the file):
   Accessibility is missing, its own setting (no longer tied to the wake
   phrase), "Write Notes" for transcript-only meetings.
 - **Onboarding** pinned to the dark appearance (#46).
+- **Spoken-prompt flag** (`PromptOriginFlag.swift`, #48). A cleaned
+  dictation pasted into a Claude or ChatGPT/Codex prompt box ends with the
+  vendor's own flag for spoken input (`{"text_not_typed":true}`,
+  `{"codex_app_used_dictation":"true"}`), once per prompt. Decided with the
+  owner: the vendors' own flag names, no product branding in the text, never
+  write to users' agent configuration files, and a miss is always preferred
+  to a flag in the wrong place. Where it goes is judged from a reading taken
+  at the moment of the paste; the flag exists only in the pasted text and
+  its history entry. The file's header and the PR list the known limits.
 
 Open, in priority order:
 
-1. **Spoken-prompt flag — PR #48.** Appends the vendor's own flag name to a
-   prompt dictated into Claude or ChatGPT/Codex (`{"text_not_typed":true}`,
-   `{"codex_app_used_dictation":"true"}`), once per prompt, decided from a
-   reading taken at the moment of the paste (`PromptOriginFlag.swift`).
-   Decided with the owner: the vendors' own flag names, no product branding
-   in the text, never write to users' agent configuration files, and a miss
-   is always preferred to a flag in the wrong place. Needs a live pass in a
-   browser and the desktop apps before release.
+1. **Live checks owed before the next release.** None of what merged since
+   1.4.2 has been used through the hotkey in the built app. Needed: a long
+   dictation (streaming cleanup), Edit mode against a slow app, and the
+   spoken-prompt flag in real prompt boxes — Claude Code and Codex in a
+   terminal, claude.ai and chatgpt.com in Chrome and Safari, the desktop
+   apps — including "make that shorter", a revert and "press enter". The
+   web half depends on the browser reporting the prompt box as `AXTextArea`
+   with its `aria-label` in `AXDescription`; that was read from the pages'
+   DOM, not through Accessibility. If it differs, the flag never appears
+   there (it cannot appear in the wrong place).
 2. **Capture clock for meetings — PR #44.** Stamps transcript lines with
    capture time so the two tracks line up after a device change. Reviewed
    and fixed, but held: it needs one real call with a microphone switch
    mid-call (recipe in the PR) before merging. See "Transcript timing".
-3. **Live checks still owed before the next release**: a dictation through
-   the hotkey in the built app (streaming cleanup on a long passage, Edit
-   mode against a slow app), and the items above.
-4. Backlogs: `docs/dictation-roadmap.md`, `docs/meeting-notes-roadmap.md`.
+3. Backlogs: `docs/dictation-roadmap.md`, `docs/meeting-notes-roadmap.md`.
    The largest unbuilt item is real speaker names on group calls, by reading
    each call app's participant list through the window context service.
