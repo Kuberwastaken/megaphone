@@ -138,6 +138,9 @@ TEST_APP_SOURCES = \
 	Sources/SmartCleanupBudget.swift \
 	Sources/AccidentalTap.swift \
 	Sources/ContextPackStore.swift \
+	Sources/SmartCleanupChunker.swift \
+	Sources/DictationCleanupPass.swift \
+	Sources/StreamingSmartCleanup.swift \
 	Sources/Meetings/MeetingNoteWindows.swift \
 	Sources/Meetings/MeetingNoteGrounding.swift \
 	Sources/Meetings/MeetingNotesPipeline.swift \

@@ -771,6 +771,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private var pendingShortcutStartTask: Task<Void, Never>?
     private var pendingShortcutStartMode: RecordingTriggerMode?
     private var nativeStreamingSession: SpeechAnalyzerStreamingSession?
+    /// Smart cleanup of finished sentences while this dictation is spoken.
+    private var streamingSmartCleanup: StreamingSmartCleanup?
     private var smartCleanupSessionID: UUID?
     private var automaticTerminationDisabled = false
     private var activeAudioInterruption: ActiveAudioInterruption?
@@ -2765,6 +2767,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         case smartCleanupSucceeded(elapsed: TimeInterval)
         case smartCleanupFallback(reason: String)
         case smartCleanupSkipped(SmartCleanupBudget.SkipReason)
+        case smartCleanupStreamed(StreamedCleanupSummary)
         case preservedExactWording
         case commandModeSucceeded(invocation: CommandInvocation)
         case commandModeFailedFallback(invocation: CommandInvocation)
@@ -2789,6 +2792,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 return "Basic cleanup used: too long for Smart cleanup to finish without a wait"
             case .smartCleanupSkipped(.modelIsNotKeepingUp):
                 return "Basic cleanup used: Smart cleanup is running slowly right now"
+            case .smartCleanupStreamed(let summary):
+                return summary.statusMessage
             case .preservedExactWording:
                 return "Preserved exact wording, skipped post-processing"
             case .commandModeSucceeded(let invocation):
@@ -2859,7 +2864,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
         wakeCommandsEnabled: Bool,
         plainMegaphoneWakeWordEnabled: Bool,
         previousText: String? = nil,
-        smartSessionID: UUID? = nil
+        smartSessionID: UUID? = nil,
+        streamedCleanup: StreamingSmartCleanup? = nil
     ) async -> (
         finalTranscript: String,
         outcome: TranscriptProcessingOutcome,
@@ -2872,18 +2878,16 @@ final class AppState: ObservableObject, @unchecked Sendable {
             return ("", .skippedEmptyRawTranscript, "", nil)
         }
 
-        let vocabulary = customVocabulary
-            .split { $0 == "," || $0.isNewline }
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        let corrections = TranscriptTidier.CorrectionMapping.parse(wordCorrections)
-        // The user's standing writing-style dial for wherever this dictation
-        // lands, resolved from the context captured at recording time.
-        let formality = writingFormality(for: AppWritingContext.classify(
-            appName: context.appName,
-            bundleIdentifier: context.bundleIdentifier,
-            windowTitle: context.windowTitle
-        ))
+        let settings = cleanupSettings(
+            for: context,
+            customVocabulary: customVocabulary,
+            wordCorrections: wordCorrections,
+            customSystemPrompt: customSystemPrompt,
+            customContextPrompt: customContextPrompt,
+            outputLanguage: outputLanguage
+        )
+        let vocabulary = settings.vocabulary
+        let formality = settings.formality
 
         if wakeCommandsEnabled, case .dictation = intent, let wake = WakePhraseMatcher.detect(
             in: trimmedRawTranscript,
@@ -2993,85 +2997,212 @@ final class AppState: ObservableObject, @unchecked Sendable {
             return (macro.payload, .voiceMacro(command: macro.command), "", nil)
         }
 
-        // Pause punctuation is stripped from the raw transcript so every mode,
-        // and the Smart model's input, starts without it.
-        let punctuationStyle = self.punctuationStyle
-        let restrainedTranscript = TranscriptTidier.restrainPunctuation(
-            trimmedRawTranscript,
-            style: punctuationStyle,
-            protectedTerms: vocabulary
-        )
-
         // Exact means exact: only the replacements the user wrote themselves.
         if cleanupMode == .exact {
-            let exact = TranscriptTidier.apply(corrections: corrections, to: restrainedTranscript)
+            let exact = TranscriptTidier.apply(
+                corrections: settings.corrections,
+                to: settings.restrainingPausePunctuation(trimmedRawTranscript)
+            )
             return (exact, .preservedExactWording, "", nil)
         }
 
-        // One deterministic pass, in this order: fillers and stutters go,
-        // then the user's own "heard -> written" rules (once — applying them
-        // twice doubles any rule whose replacement contains what was heard),
-        // then the automatic term fix, which therefore can never pre-empt a
-        // rule the user wrote.
-        let tidied = TranscriptTidier.smartCleanupInput(restrainedTranscript, corrections: corrections)
-        let deterministic = await correctMisheardTerms(in: tidied, bundleID: context.bundleIdentifier, documentURL: context.documentURL)
-        let safeFallback = deterministic.isEmpty ? trimmedRawTranscript : deterministic
+        // Plain dictation from here on: wake commands, edits and macros have
+        // returned. Parts already cleaned while the user spoke are joined to
+        // a cleaned tail; when that is not safe, the single-shot path runs.
+        if cleanupMode == .smart, let streamedCleanup, let joined = await joinStreamedCleanup(
+            streamedCleanup,
+            transcript: trimmedRawTranscript,
+            context: context,
+            settings: settings,
+            smartSessionID: smartSessionID
+        ) {
+            return joined
+        }
+
+        let safeFallback = await basicCleanup(trimmedRawTranscript, settings: settings, context: context)
         if cleanupMode == .basic {
             return (safeFallback, .deterministicCleanup, "", nil)
         }
 
         // The model gets the same tidied text, so fillers are gone whatever
         // it does; validation compares its output against this text.
-        let smartInput = safeFallback
-
-        // Waiting on the model only to fall back anyway is the worst outcome:
-        // decide up front whether it can finish in time.
-        let smartTimeout: TimeInterval
-        switch await AppleFoundationModelsPostProcessor.shared.cleanupDecision(characters: smartInput.count) {
-        case .skip(let reason):
+        switch await AppleFoundationModelsPostProcessor.shared.attemptCleanup(
+            safeFallback,
+            context: context,
+            settings: settings,
+            textBeforeCaret: context.textBeforeCaret,
+            sessionID: smartSessionID
+        ) {
+        case .cleaned(let text, let prompt, let elapsed):
+            return (settings.enforcingPreferences(on: text), .smartCleanupSucceeded(elapsed: elapsed), prompt, nil)
+        case .skipped(let reason):
             return (safeFallback, .smartCleanupSkipped(reason), "", nil)
-        case .run(let timeout):
-            smartTimeout = timeout
+        case .failed(let reason, _):
+            os_log(.error, log: recordingLog, "On-device smart cleanup failed: %{public}@", reason)
+            return (safeFallback, .smartCleanupFallback(reason: reason), "", nil)
         }
+    }
 
-        do {
-            let request = SmartCleanupRequest(
-                transcript: smartInput,
+    /// Cleanup settings for a dictation landing in `context`, including the
+    /// user's standing writing-style dial for that kind of app.
+    private func cleanupSettings(
+        for context: AppContext,
+        customVocabulary: String,
+        wordCorrections: String,
+        customSystemPrompt: String,
+        customContextPrompt: String,
+        outputLanguage: String
+    ) -> DictationCleanupSettings {
+        DictationCleanupSettings(
+            customVocabulary: customVocabulary,
+            wordCorrections: wordCorrections,
+            customSystemPrompt: customSystemPrompt,
+            customContextPrompt: customContextPrompt,
+            outputLanguage: outputLanguage,
+            punctuationStyle: punctuationStyle,
+            formality: writingFormality(for: AppWritingContext.classify(
                 appName: context.appName,
                 bundleIdentifier: context.bundleIdentifier,
-                windowTitle: context.windowTitle,
-                selectedText: context.selectedText,
-                textBeforeCaret: context.textBeforeCaret,
-                contextSummary: context.contextSummary,
-                vocabulary: vocabulary,
-                corrections: corrections.map {
-                    SmartCleanupRequest.Correction(heard: $0.spoken, written: $0.replacement)
-                },
-                outputLanguage: outputLanguage,
-                customInstructions: [customSystemPrompt, customContextPrompt]
-                    .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                    .joined(separator: "\n"),
-                formality: formality,
-                punctuationStyle: punctuationStyle
-            )
-            let result = try await AppleFoundationModelsPostProcessor.shared.cleanup(
-                request,
-                sessionID: smartSessionID,
-                timeout: smartTimeout
-            )
-            // The model treats corrections and punctuation preferences as
-            // hints; enforce both deterministically on what it returns.
-            let enforced = TranscriptTidier.restrainPunctuation(
-                TranscriptTidier.apply(corrections: corrections, to: result.text),
-                style: punctuationStyle,
-                adjustCase: false,
-                protectedTerms: vocabulary
-            )
-            return (enforced, .smartCleanupSucceeded(elapsed: result.elapsed), result.prompt, nil)
-        } catch {
-            os_log(.error, log: recordingLog, "On-device smart cleanup failed: %{public}@", error.localizedDescription)
-            return (safeFallback, .smartCleanupFallback(reason: error.localizedDescription), "", nil)
+                windowTitle: context.windowTitle
+            ))
+        )
+    }
+
+    /// The deterministic pass, in this order: pause punctuation, fillers and
+    /// stutters, the user's own "heard -> written" rules, then the automatic
+    /// term fix, which therefore can never pre-empt a rule the user wrote.
+    /// It is Basic cleanup, Smart cleanup's input, and its fallback — for a
+    /// whole dictation and for each part cleaned while the user speaks.
+    private func basicCleanup(_ rawTranscript: String, settings: DictationCleanupSettings, context: AppContext) async -> String {
+        let trimmed = rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tidied = settings.tidied(settings.restrainingPausePunctuation(trimmed))
+        let deterministic = await correctMisheardTerms(
+            in: tidied,
+            bundleID: context.bundleIdentifier,
+            documentURL: context.documentURL
+        )
+        return deterministic.isEmpty ? trimmed : deterministic
+    }
+
+    /// How long release waits for a part the model is still cleaning before
+    /// using that part's deterministic text instead.
+    private static let streamedPartWaitOnRelease: TimeInterval = 1.5
+
+    /// The release half of streamed Smart cleanup. The parts cleaned while
+    /// the user spoke must be an exact prefix of the final transcript; the
+    /// tail after them is cleaned through the single-shot Smart path,
+    /// continuing the last part. Each model-cleaned part gets the
+    /// single-shot path's final enforcement; parts that fell back to basic
+    /// cleanup already had it. Nil means the streamed work is discarded.
+    private func joinStreamedCleanup(
+        _ streamedCleanup: StreamingSmartCleanup,
+        transcript: String,
+        context: AppContext,
+        settings: DictationCleanupSettings,
+        smartSessionID: UUID?
+    ) async -> (finalTranscript: String, outcome: TranscriptProcessingOutcome, prompt: String, replacementTarget: String?)? {
+        let started = Date()
+        guard let streamed = await streamedCleanup.finish(waitingAtMost: Self.streamedPartWaitOnRelease),
+              let tail = StreamedCleanupAssembly.remainingTail(of: transcript, afterStreamed: streamed.parts.map(\.raw)) else {
+            return nil
         }
+        var outputs = streamed.parts.map { (text: $0.output, cleanedByModel: $0.cleanedByModel) }
+        var prompts = streamed.parts.map(\.prompt)
+        let tailResult: StreamedCleanupSummary.Tail
+        if tail.isEmpty {
+            tailResult = .empty
+        } else {
+            let tailFallback = await basicCleanup(tail, settings: settings, context: context)
+            switch await AppleFoundationModelsPostProcessor.shared.attemptCleanup(
+                tailFallback,
+                context: context,
+                settings: settings,
+                textBeforeCaret: nil,
+                precedingDictation: streamed.partBeforeTail,
+                sessionID: smartSessionID
+            ) {
+            case .cleaned(let text, let prompt, _):
+                outputs.append((text, true))
+                prompts.append(prompt)
+                tailResult = .cleanedByModel
+            case .skipped:
+                outputs.append((tailFallback, false))
+                tailResult = .basic
+            case .failed(let reason, _):
+                os_log(.error, log: recordingLog, "On-device smart cleanup of the tail failed: %{public}@", reason)
+                outputs.append((tailFallback, false))
+                tailResult = .basic
+            }
+        }
+        let summary = StreamedCleanupSummary(
+            partsCleanedByModel: streamed.parts.filter(\.cleanedByModel).count,
+            partsTotal: streamed.parts.count,
+            tail: tailResult,
+            releaseSeconds: Date().timeIntervalSince(started)
+        )
+        return (
+            StreamedCleanupAssembly.assemble(outputs, enforcing: settings.enforcingPreferences(on:)),
+            .smartCleanupStreamed(summary),
+            prompts.filter { !$0.isEmpty }.joined(separator: "\n\n"),
+            nil
+        )
+    }
+
+    /// Cleans finished sentences while a Smart dictation is still being
+    /// spoken, so a long one gets Smart cleanup instead of skipping it for
+    /// time. Plain dictation only. Setting the `UserDefaults` key
+    /// `streaming_smart_cleanup_enabled` to false turns it off.
+    private func makeStreamingSmartCleanup() -> StreamingSmartCleanup? {
+        guard smartCleanupMode == .smart, case .dictation = currentSessionIntent,
+              StreamingSmartCleanup.isEnabled() else {
+            return nil
+        }
+        return StreamingSmartCleanup(
+            wakePhrases: wakeCommandsEnabled ? .init(plainMegaphoneEnabled: plainMegaphoneWakeWordEnabled) : nil,
+            operations: .init(
+                isAvailable: {
+                    await AppleFoundationModelsPostProcessor.shared.availability() == .available
+                },
+                prepareSession: {
+                    await AppleFoundationModelsPostProcessor.shared.prewarmSessionForNextPart()
+                },
+                basicCleanup: { [weak self] raw, context in
+                    guard let self else { return raw.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    return await self.basicCleanup(
+                        raw,
+                        settings: self.liveCleanupSettings(for: context),
+                        context: context
+                    )
+                },
+                smartCleanup: { [weak self] input, context, precedingPart, timeout in
+                    guard let self else { return .failed(reason: "dictation ended", kind: .cancelled) }
+                    // A fresh session per part (sessions keep their
+                    // transcript), timed by the dictation's own budget.
+                    return await AppleFoundationModelsPostProcessor.shared.attemptPartCleanup(
+                        input,
+                        context: context,
+                        settings: self.liveCleanupSettings(for: context),
+                        // The first part continues the caret text; later ones
+                        // the previous part, which is never stripped.
+                        textBeforeCaret: precedingPart == nil ? context.textBeforeCaret : nil,
+                        precedingDictation: precedingPart,
+                        timeout: timeout
+                    )
+                }
+            )
+        )
+    }
+
+    /// The settings processTranscript is given on release, read now.
+    private func liveCleanupSettings(for context: AppContext) -> DictationCleanupSettings {
+        cleanupSettings(
+            for: context,
+            customVocabulary: dictionaryVocabulary,
+            wordCorrections: wordCorrections,
+            customSystemPrompt: customSystemPrompt,
+            customContextPrompt: customContextPrompt,
+            outputLanguage: outputLanguage
+        )
     }
 
     /// Resolve the final transcript, trying sources in priority order:
@@ -3082,7 +3213,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private func resolveRawTranscript(
         streamingSession: SpeechAnalyzerStreamingSession?,
         fileURL: URL
-    ) async throws -> String {
+    ) async throws -> (text: String, fromStreamingSession: Bool) {
         if let streamingSession {
             do {
                 try Task.checkCancellation()
@@ -3091,7 +3222,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 } onCancel: {
                     streamingSession.cancel()
                 }
-                if !transcript.isEmpty { return transcript }
+                if !transcript.isEmpty { return (transcript, true) }
                 // Empty result: fall through to file-based analysis.
             } catch is CancellationError {
                 throw CancellationError()
@@ -3102,7 +3233,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 streamingSession.cancel()
             }
         }
-        return try await transcribeAudioFile(fileURL)
+        return (try await transcribeAudioFile(fileURL), false)
     }
 
     /// A hotkey tap too short to hold speech: no history entry, no saved
@@ -3134,6 +3265,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let sessionIntent = currentSessionIntent
         let cleanupSessionID = smartCleanupSessionID
         smartCleanupSessionID = nil
+        // Text finalised from here on belongs to the release, not a new part.
+        streamingSmartCleanup?.stopStartingParts()
         currentSessionIntent = .dictation
         audioRecorder.onRecordingReady = nil
         audioRecorder.onRecordingFailure = nil
@@ -3187,6 +3320,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
             let activeStreamingSession = self.nativeStreamingSession
             self.nativeStreamingSession = nil
+            let activeStreamingCleanup = self.streamingSmartCleanup
+            self.streamingSmartCleanup = nil
             self.audioRecorder.onPCM16Samples = nil
             self.transcriptionTask?.cancel()
             guard self.isTranscribing else {
@@ -3195,6 +3330,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 }
                 self.transcribingAudioFileName = nil
                 activeStreamingSession?.cancel()
+                activeStreamingCleanup?.cancel()
                 self.audioRecorder.cleanup()
                 self.endCriticalDictationActivity()
                 self.refreshAvailableMicrophonesIfNeeded()
@@ -3205,13 +3341,16 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     // No-op when the session already committed; releases the
                     // analyzer on cancellation/error paths.
                     activeStreamingSession?.cancel()
+                    // Likewise a no-op once streamed cleanup was joined.
+                    activeStreamingCleanup?.cancel()
                 }
                 do {
                     async let transcript = self.resolveRawTranscript(
                         streamingSession: activeStreamingSession,
                         fileURL: transcriptionFileURL
                     )
-                    let rawTranscript = try await transcript
+                    let resolvedTranscript = try await transcript
+                    let rawTranscript = resolvedTranscript.text
                     let parsedTranscript = Self.parseTranscriptCommands(
                         from: rawTranscript,
                         pressEnterCommandEnabled: self.isPressEnterVoiceCommandEnabled
@@ -3284,7 +3423,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         wakeCommandsEnabled: self.wakeCommandsEnabled,
                         plainMegaphoneWakeWordEnabled: self.plainMegaphoneWakeWordEnabled,
                         previousText: previousText,
-                        smartSessionID: cleanupSessionID
+                        smartSessionID: cleanupSessionID,
+                        // Streamed work only matches what the streaming
+                        // session heard, never the file fallback.
+                        streamedCleanup: resolvedTranscript.fromStreamingSession ? activeStreamingCleanup : nil
                     )
                     try Task.checkCancellation()
                     let recordedDuration = parsedTranscript.transcript.isEmpty
@@ -3321,7 +3463,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.lastPostProcessingStatus = processingStatus
                         if case .dictation = resolvedIntent {
                             switch result.outcome {
-                            case .deterministicCleanup, .smartCleanupSucceeded, .smartCleanupSkipped:
+                            case .deterministicCleanup, .smartCleanupSucceeded, .smartCleanupSkipped, .smartCleanupStreamed:
                                 // Learn from what was heard, not from text the
                                 // app already rewrote, so its own corrections
                                 // never train it. The spell check only runs if
@@ -3603,6 +3745,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
             localePreference: transcriptionLanguage,
             vocabulary: speechRecognitionVocabulary
         )
+        let streamingCleanup = makeStreamingSmartCleanup()
+        streamingSmartCleanup = streamingCleanup
+        if let streamingCleanup {
+            session.onFinalizedText = { streamingCleanup.receive($0) }
+        }
         session.start()
         nativeStreamingSession = session
         audioRecorder.onPCM16Samples = { [weak session] data in
@@ -3614,6 +3761,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
         audioRecorder.onPCM16Samples = nil
         nativeStreamingSession?.cancel()
         nativeStreamingSession = nil
+        streamingSmartCleanup?.cancel()
+        streamingSmartCleanup = nil
         if let sessionID = smartCleanupSessionID {
             smartCleanupSessionID = nil
             Task { await AppleFoundationModelsPostProcessor.shared.cancel(sessionID: sessionID) }
@@ -3628,9 +3777,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
         lastContextScreenshotDataURL = nil
         lastContextScreenshotStatus = "Not captured (local-only)"
 
+        // Captured now so a late context can only reach this dictation.
+        let streamingSmartCleanup = streamingSmartCleanup
         contextCaptureTask = Task { [weak self] in
             guard let self else { return nil }
             let context = await self.contextService.collectContext()
+            streamingSmartCleanup?.provide(context: context)
             await MainActor.run {
                 self.capturedContext = context
                 self.lastContextSummary = context.contextSummary
