@@ -25,7 +25,11 @@ struct SetupView: View {
         case ready
     }
 
-    @State private var currentStep = SetupStep.welcome
+    /// Launching with `-debug_setup_start_step <n>` opens onboarding on that
+    /// step, so each screen can be reviewed without granting permissions.
+    @State private var currentStep = SetupStep(
+        rawValue: UserDefaults.standard.integer(forKey: "debug_setup_start_step")
+    ) ?? .welcome
     @State private var micPermissionGranted = false
     @State private var accessibilityGranted = false
     @State private var accessibilityTimer: Timer?
@@ -66,16 +70,15 @@ struct SetupView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            stepIndicator
+                .padding(.top, 22)
+
             currentStepView
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.horizontal, 40)
-                .padding(.vertical, 32)
-
-            Divider()
+                .padding(.vertical, 24)
 
             ZStack {
-                stepIndicator
-
                 HStack(alignment: .center) {
                     Group {
                         if currentStep != .welcome {
@@ -105,7 +108,7 @@ struct SetupView: View {
                                         }
                                     }
                                     .buttonStyle(.plain)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.primary.opacity(0.75))
 
                                     Button("Continue") {
                                         stopTestHotkeyMonitoring()
@@ -129,7 +132,7 @@ struct SetupView: View {
                                             }
                                         }
                                         .buttonStyle(.plain)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(.primary.opacity(0.75))
                                     }
 
                                     Button(continueButtonTitle) {
@@ -151,8 +154,15 @@ struct SetupView: View {
                 }
             }
             .padding(20)
-            .background(Color(nsColor: .windowBackgroundColor))
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Glass tiles over the blurred desktop. The backdrop that draws them
+        // and the content that positions them must share one origin, so the
+        // content fills the whole window, title bar included.
+        .liquidGlassBackdrop()
+        .buttonStyle(OnboardingButtonStyle())
+        .background(TranslucentWindowBackground())
+        .ignoresSafeArea()
         .frame(width: 520, height: 680)
         .onAppear {
             customVocabularyInput = appState.customVocabulary
@@ -246,39 +256,24 @@ struct SetupView: View {
                             .font(.system(.caption, design: .monospaced).weight(.medium))
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(.blue)
+                    .foregroundStyle(.primary)
 
                     Spacer()
-
-                    HStack(spacing: 4) {
-                        Image(systemName: "star.fill")
-                            .foregroundStyle(.yellow)
-                            .font(.caption2)
-                        if githubCache.isLoading {
-                            ProgressView().scaleEffect(0.5)
-                        } else if let count = githubCache.starCount {
-                            Text("\(count.formatted()) \(count == 1 ? "star" : "stars")")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(Color.yellow.opacity(0.14)))
 
                     Button {
                         openURL(megaphoneRepoURL)
                     } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "star")
-                            Text("Star")
+                        HStack(spacing: 5) {
+                            Image(systemName: "star.fill")
+                            if let count = githubCache.starCount {
+                                Text("Star · \(count.formatted())")
+                            } else {
+                                Text("Star")
+                            }
                         }
                         .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(Color.yellow.opacity(0.18)))
                     }
-                    .buttonStyle(.plain)
+                    .controlSize(.small)
                 }
 
                 if !githubCache.recentContributors.isEmpty {
@@ -316,15 +311,8 @@ struct SetupView: View {
                     .clipped()
                 }
             }
-            .padding(12)
-            .background(
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(.ultraThinMaterial)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12)
-                            .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-                    )
-            )
+            .padding(14)
+            .liquidGlass(cornerRadius: 18)
 
         }
     }
@@ -333,7 +321,8 @@ struct SetupView: View {
         VStack(spacing: 20) {
             Image(systemName: "mic.fill")
                 .font(.system(size: 60))
-                .foregroundStyle(.blue)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.primary)
 
             Text("Microphone Access")
                 .font(.title)
@@ -347,7 +336,7 @@ struct SetupView: View {
             HStack {
                 Image(systemName: "mic.fill")
                     .frame(width: 24)
-                    .foregroundStyle(.blue)
+                    .foregroundStyle(.secondary)
                 Text("Microphone")
                 Spacer()
                 if micPermissionGranted {
@@ -361,9 +350,8 @@ struct SetupView: View {
                     }
                 }
             }
-            .padding(12)
-            .background(Color(nsColor: .controlBackgroundColor))
-            .cornerRadius(8)
+            .padding(14)
+            .liquidGlass(cornerRadius: 16)
 
         }
     }
@@ -372,7 +360,8 @@ struct SetupView: View {
         VStack(spacing: 20) {
             Image(systemName: "hand.raised.fill")
                 .font(.system(size: 60))
-                .foregroundStyle(.blue)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.primary)
 
             Text("Accessibility Access")
                 .font(.title)
@@ -386,7 +375,7 @@ struct SetupView: View {
             HStack {
                 Image(systemName: "hand.raised.fill")
                     .frame(width: 24)
-                    .foregroundStyle(.blue)
+                    .foregroundStyle(.secondary)
                 Text("Accessibility")
                 Spacer()
                 if accessibilityGranted {
@@ -400,9 +389,8 @@ struct SetupView: View {
                     }
                 }
             }
-            .padding(12)
-            .background(Color(nsColor: .controlBackgroundColor))
-            .cornerRadius(8)
+            .padding(14)
+            .liquidGlass(cornerRadius: 16)
 
             if !accessibilityGranted {
                 Text("Already enabled but stuck here? After an update, macOS can pin the old permission to the previous version. In System Settings → Privacy & Security → Accessibility, remove \(AppName.displayName) with the − button, then add it back.")
@@ -425,7 +413,8 @@ struct SetupView: View {
         VStack(spacing: 20) {
             Image(systemName: "camera.viewfinder")
                 .font(.system(size: 60))
-                .foregroundStyle(.blue)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.primary)
 
             Text("Screen Recording")
                 .font(.title)
@@ -445,7 +434,7 @@ struct SetupView: View {
             HStack {
                 Image(systemName: "camera.viewfinder")
                     .frame(width: 24)
-                    .foregroundStyle(.blue)
+                    .foregroundStyle(.secondary)
                 Text("Screen Recording")
                 Spacer()
                 if appState.hasScreenRecordingPermission {
@@ -459,9 +448,8 @@ struct SetupView: View {
                     }
                 }
             }
-            .padding(12)
-            .background(Color(nsColor: .controlBackgroundColor))
-            .cornerRadius(8)
+            .padding(14)
+            .liquidGlass(cornerRadius: 16)
 
         }
         .onAppear {
@@ -476,7 +464,7 @@ struct SetupView: View {
         VStack(spacing: 20) {
             Image(systemName: "apple.intelligence")
                 .font(.system(size: 60))
-                .foregroundStyle(foundationModelIsAvailable ? .green : .blue)
+                .foregroundStyle(foundationModelIsAvailable ? Color.green : Color.primary)
 
             Text("Apple Intelligence")
                 .font(.title)
@@ -535,7 +523,8 @@ struct SetupView: View {
         VStack(spacing: 20) {
             Image(systemName: "keyboard.fill")
                 .font(.system(size: 60))
-                .foregroundStyle(.blue)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.primary)
 
             Text("Hold to Talk Shortcut")
                 .font(.title)
@@ -560,7 +549,7 @@ struct SetupView: View {
             if appState.holdShortcut.usesFnKey {
                 Text("Tip: If Fn opens Emoji picker, go to System Settings > Keyboard and change \"Press fn key to\" to \"Do Nothing\".")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
 
@@ -571,7 +560,8 @@ struct SetupView: View {
         VStack(spacing: 20) {
             Image(systemName: "switch.2")
                 .font(.system(size: 60))
-                .foregroundStyle(.blue)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.primary)
 
             Text("Tap to Toggle Shortcut")
                 .font(.title)
@@ -596,7 +586,7 @@ struct SetupView: View {
             if appState.toggleShortcut.usesFnKey {
                 Text("Tip: If Fn opens Emoji picker, go to System Settings > Keyboard and change \"Press fn key to\" to \"Do Nothing\".")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
 
@@ -607,7 +597,8 @@ struct SetupView: View {
         VStack(spacing: 20) {
             Image(systemName: "doc.on.clipboard")
                 .font(.system(size: 60))
-                .foregroundStyle(.blue)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.primary)
 
             Text("Paste Again Shortcut")
                 .font(.title)
@@ -632,7 +623,7 @@ struct SetupView: View {
             if appState.copyAgainShortcut.usesFnKey {
                 Text("Tip: If Fn opens Emoji picker, go to System Settings > Keyboard and change \"Press fn key to\" to \"Do Nothing\".")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
         }
@@ -642,7 +633,8 @@ struct SetupView: View {
         VStack(spacing: 20) {
             Image(systemName: "text.book.closed.fill")
                 .font(.system(size: 60))
-                .foregroundStyle(.blue)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.primary)
 
             Text("Dictionary")
                 .font(.title)
@@ -659,11 +651,10 @@ struct SetupView: View {
 
                 TextEditor(text: $customVocabularyInput)
                     .font(.system(.body, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .padding(10)
                     .frame(minHeight: 130)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(Color.secondary.opacity(0.3), lineWidth: 1)
-                    )
+                    .liquidGlass(cornerRadius: 16)
 
                 Text("Separate entries with commas, new lines, or semicolons.")
                     .font(.caption)
@@ -677,7 +668,8 @@ struct SetupView: View {
         VStack(spacing: 20) {
             Image(systemName: "sunrise.fill")
                 .font(.system(size: 60))
-                .foregroundStyle(.blue)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.primary)
 
             Text("Launch at Login")
                 .font(.title)
@@ -691,12 +683,16 @@ struct SetupView: View {
             HStack {
                 Image(systemName: "sunrise.fill")
                     .frame(width: 24)
-                    .foregroundStyle(.blue)
-                Toggle("Launch \(AppName.displayName) at login", isOn: $appState.launchAtLogin)
+                    .foregroundStyle(.secondary)
+                Text("Launch \(AppName.displayName) at login")
+                Spacer()
+                Toggle("", isOn: $appState.launchAtLogin)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(.green)
             }
-            .padding(12)
-            .background(Color(nsColor: .controlBackgroundColor))
-            .cornerRadius(8)
+            .padding(14)
+            .liquidGlass(cornerRadius: 16)
 
         }
     }
@@ -705,7 +701,8 @@ struct SetupView: View {
         VStack(spacing: 20) {
             Image(systemName: "rectangle.dashed")
                 .font(.system(size: 60))
-                .foregroundStyle(.blue)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.primary)
 
             Text("Recording overlay style")
                 .font(.title)
@@ -759,7 +756,8 @@ struct SetupView: View {
                     VStack(spacing: 20) {
                         Image(systemName: "mic.fill")
                             .font(.system(size: 60))
-                            .foregroundStyle(.blue)
+                            .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.primary)
                             .scaleEffect(testMicPulsing ? 1.15 : 1.0)
                             .animation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true), value: testMicPulsing)
 
@@ -771,8 +769,7 @@ struct SetupView: View {
                             .font(.headline)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 10)
-                            .background(Color.blue.opacity(0.1))
-                            .cornerRadius(10)
+                            .liquidGlass(cornerRadius: 14)
 
                         Text("Say anything — a sentence or two is perfect.")
                             .foregroundStyle(.secondary)
@@ -783,13 +780,13 @@ struct SetupView: View {
                     VStack(spacing: 20) {
                         ZStack {
                             Circle()
-                                .fill(Color.blue.opacity(0.65))
+                                .fill(Color.primary.opacity(0.18))
                                 .frame(width: 100, height: 100)
 
                             Circle()
-                                .stroke(Color.blue.opacity(0.8), lineWidth: 3)
+                                .stroke(Color.primary.opacity(0.55), lineWidth: 3)
                                 .frame(width: 100, height: 100)
-                                .shadow(color: .blue.opacity(0.5), radius: 10)
+                                .shadow(color: .primary.opacity(0.25), radius: 10)
 
                             WaveformView(audioLevel: testAudioLevel)
                         }
@@ -797,7 +794,7 @@ struct SetupView: View {
                         Text("Listening...")
                             .font(.title2)
                             .fontWeight(.semibold)
-                            .foregroundStyle(.blue)
+                            .foregroundStyle(.secondary)
                     }
 
                 case .transcribing:
@@ -812,9 +809,11 @@ struct SetupView: View {
 
                 case .done:
                     VStack(spacing: 16) {
-                        Image(systemName: "checkmark.circle.fill")
+                        // A tick belongs to success only.
+                        Image(systemName: testError == nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                             .font(.system(size: 60))
-                            .foregroundStyle(.green)
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(testError == nil ? Color.green : Color.orange)
 
                         if let error = testError {
                             Text("Something went wrong")
@@ -847,8 +846,7 @@ struct SetupView: View {
                                 .font(.body)
                                 .padding(12)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color(nsColor: .controlBackgroundColor))
-                                .cornerRadius(10)
+                                .liquidGlass(cornerRadius: 16)
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
 
                             Text(retryShortcutPrompt)
@@ -915,14 +913,20 @@ struct SetupView: View {
         }
     }
 
+    /// One quiet progress track rather than a dot per step: twelve dots read
+    /// as clutter and invite counting.
     var stepIndicator: some View {
-        HStack(spacing: 8) {
-            ForEach(totalSteps, id: \.rawValue) { step in
-                Circle()
-                    .fill(step == currentStep ? Color.blue : Color.gray.opacity(0.3))
-                    .frame(width: 8, height: 8)
+        let progress = CGFloat(currentStep.rawValue + 1) / CGFloat(totalSteps.count)
+        return Capsule()
+            .fill(Color.white.opacity(0.18))
+            .frame(width: 120, height: 4)
+            .overlay(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.95))
+                    .frame(width: 120 * progress, height: 4)
+                    .animation(.snappy, value: currentStep)
             }
-        }
+            .accessibilityLabel(Text("Step \(currentStep.rawValue + 1) of \(totalSteps.count)"))
     }
 
     private var canContinueFromCurrentStep: Bool {
@@ -976,7 +980,7 @@ struct SetupView: View {
                 .frame(width: 16, alignment: .trailing)
             Text(text)
                 .font(.subheadline)
-                .tint(.blue)
+                .tint(.primary)
         }
     }
 
@@ -1338,7 +1342,7 @@ private struct InlineTranscribingDots: View {
         HStack(spacing: 8) {
             ForEach(0..<3, id: \.self) { index in
                 Circle()
-                    .fill(Color.blue.opacity(activeDot == index ? 1.0 : 0.3))
+                    .fill(Color.primary.opacity(activeDot == index ? 1.0 : 0.3))
                     .frame(width: 12, height: 12)
                     .scaleEffect(activeDot == index ? 1.3 : 1.0)
                     .animation(.easeInOut(duration: 0.3), value: activeDot)
@@ -1358,7 +1362,7 @@ struct HowToRow: View {
         HStack(spacing: 12) {
             Image(systemName: icon)
                 .frame(width: 24)
-                .foregroundStyle(.blue)
+                .foregroundStyle(.secondary)
             Text(text)
                 .foregroundStyle(.secondary)
         }
@@ -1466,7 +1470,7 @@ struct OverlayStyleOptionRow: View {
             HStack(alignment: .center, spacing: 14) {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 20))
-                    .foregroundStyle(isSelected ? Color.blue : Color.secondary)
+                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
 
                 OverlayStylePreview(isMinimalist: isMinimalist)
 
@@ -1483,14 +1487,38 @@ struct OverlayStyleOptionRow: View {
             }
             .padding(14)
             .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(Color(nsColor: .controlBackgroundColor))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(isSelected ? Color.blue : Color.clear, lineWidth: 2)
-                    )
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.white.opacity(isSelected ? 0.10 : 0))
             )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Color.white.opacity(isSelected ? 0.7 : 0), lineWidth: 1.5)
+            )
+            .liquidGlass(cornerRadius: 16)
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Onboarding's buttons: a solid white capsule with dark text, so anything
+/// that can be clicked reads as clickable. A disabled one fades instead of
+/// turning grey-on-grey.
+struct OnboardingButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.controlSize) private var controlSize
+
+    func makeBody(configuration: Configuration) -> some View {
+        let isSmall = controlSize == .small || controlSize == .mini
+        configuration.label
+            .font(isSmall ? .caption.weight(.semibold) : .body.weight(.semibold))
+            .foregroundStyle(Color.black.opacity(isEnabled ? 0.88 : 0.5))
+            .padding(.horizontal, isSmall ? 11 : 18)
+            .padding(.vertical, isSmall ? 5 : 8)
+            .background(
+                Capsule().fill(Color.white.opacity(isEnabled ? (configuration.isPressed ? 0.72 : 0.94) : 0.28))
+            )
+            .shadow(color: .black.opacity(isEnabled ? 0.18 : 0), radius: 4, y: 1)
+            .contentShape(Capsule())
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
