@@ -16,9 +16,15 @@ enum MeetingTrackClockTests {
         testOneBogusStampChangesNothing()
         testDroppedBuffersAreAGap()
         testAnEarlyCorrectionMustPersist()
-        testAnImplausiblyEarlyStampIsIgnored()
+        testALargeEarlyOffsetNeedsALongerConfirmation()
+        testACaptureTimeInTheFutureIsIgnored()
+        testDriftStaysWithinTheCorrectionStep()
+        testMappingNeverRunsBackwardsOnFuzzedStreams()
         testMappingNeverRunsBackwardsAcrossAnAnchor()
         testDiarizationSharesTheClock()
+        testADiarizerSegmentIsCutAtAGap()
+        testAResultAcrossAGapIsSplit()
+        testABacklogDropSplitsTheResultButNotTheFile()
         if !failures.isEmpty {
             fatalError("MeetingTrackClockTests: \(failures.count) failed\n" + failures.joined(separator: "\n"))
         }
@@ -159,12 +165,93 @@ enum MeetingTrackClockTests {
         expectEqual(rounded(persistent.meetingTime(62.0)), 61.6)
     }
 
-    private static func testAnImplausiblyEarlyStampIsIgnored() {
+    private static func testALargeEarlyOffsetNeedsALongerConfirmation() {
+        // Five seconds early is far beyond drift: not believed for a few
+        // seconds of audio...
+        var brief = MeetingTrackClock()
+        feed(&brief, count: 100, captured: 0)
+        feed(&brief, count: 40, captured: 5)
+        feed(&brief, count: 10, captured: 14)
+        expectEqual(brief.anchors.count, 1)
+        expectEqual(rounded(brief.meetingTime(14.5)), 14.5)
+        // ...but adopted once it has held for about five seconds, through a
+        // hold rather than a step back.
+        var persistent = MeetingTrackClock()
+        feed(&persistent, count: 100, captured: 0)
+        feed(&persistent, count: 70, captured: 5)
+        expectEqual(persistent.anchors.count, 2)
+        expectEqual(rounded(persistent.meetingTime(12)), 10)
+        expectEqual(rounded(persistent.meetingTime(16.5)), 11.5)
+    }
+
+    private static func testACaptureTimeInTheFutureIsIgnored() {
+        // The very first stamp is 1.2 s late: a capture time after the buffer
+        // arrived is impossible, so that buffer is placed by its arrival.
+        var first = MeetingTrackClock()
+        feed(&first, count: 30, captured: 1.2, arrived: 0.1)
+        feed(&first, count: 30, captured: 3, arrived: 3.1)
+        expectEqual(first.mode, .captured)
+        expectEqual(first.anchors.count, 1)
+        expectEqual(rounded(first.meetingTime(0)), 0)
+        expectEqual(rounded(first.meetingTime(4.5)), 4.5)
+
+        // A burst of bogus late stamps (three buffers 5 s late, then twenty
+        // 2 s late) that then recovers leaves nothing behind.
+        var burst = MeetingTrackClock()
+        feed(&burst, count: 30, captured: 0)
+        feed(&burst, count: 3, captured: 8, arrived: 3.1)
+        feed(&burst, count: 20, captured: 5.3, arrived: 3.4)
+        feed(&burst, count: 30, captured: 5.3)
+        expectEqual(burst.anchors.count, 1)
+        expectEqual(rounded(burst.meetingTime(5.5)), 5.5)
+        expectEqual(rounded(burst.meetingTime(8.0)), 8.0)
+    }
+
+    private static func testDriftStaysWithinTheCorrectionStep() {
+        // A sample clock 200 ppm fast for two hours: every 0.1 s of host time
+        // carries 0.10002 s of samples, so fed audio runs 1.44 s ahead.
         var clock = MeetingTrackClock()
-        feed(&clock, count: 100, captured: 0)
-        feed(&clock, count: 50, captured: 5)  // five seconds early, for five seconds
-        expectEqual(clock.anchors.count, 1)
-        expectEqual(rounded(clock.meetingTime(12)), 12)
+        var checks: [(fed: TimeInterval, captured: TimeInterval)] = []
+        for k in 0..<72_000 {
+            let captured = Double(k) * 0.1
+            checks.append((clock.fed, captured))
+            clock.feed(duration: 0.1 * 1.0002, stamp: MeetingCaptureStamp(captured: captured, arrived: captured + 0.12))
+        }
+        let worst = checks.map { abs(clock.meetingTime($0.fed) - $0.captured) }.max() ?? 0
+        expect(worst <= 0.3, "drift stays within one correction step, worst \(worst)")
+        expect(clock.anchors.count <= 10, "a handful of corrections, got \(clock.anchors.count)")
+    }
+
+    /// A small deterministic generator, so fuzzed streams are reproducible.
+    private struct Seeded {
+        var state: UInt64
+        mutating func next() -> Double {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Double(state >> 11) / Double(1 << 53)
+        }
+    }
+
+    private static func testMappingNeverRunsBackwardsOnFuzzedStreams() {
+        var random = Seeded(state: 42)
+        for _ in 0..<500 {
+            var clock = MeetingTrackClock()
+            var now = random.next() * 5
+            for _ in 0..<200 {
+                let step = 0.01 + random.next() * 0.09
+                if random.next() < 0.02 { now += random.next() * 30 }            // a gap
+                var captured: TimeInterval? = now + (random.next() - 0.5) * 0.04  // jitter
+                if random.next() < 0.03 { captured = now + (random.next() - 0.5) * 120 }  // bogus
+                if random.next() < 0.05 { captured = nil }                       // unstamped
+                let arrived = now + random.next() * 0.05
+                clock.feed(duration: step, stamp: MeetingCaptureStamp(captured: captured, arrived: arrived))
+                now += step * (1 + (random.next() - 0.5) * 0.001)
+            }
+            let times = stride(from: 0.0, through: clock.fed, by: 0.05).map(clock.meetingTime)
+            guard zip(times, times.dropFirst()).allSatisfy({ $0 <= $1 + 1e-9 }) else {
+                expect(false, "meeting time decreased on a fuzzed stream")
+                return
+            }
+        }
     }
 
     private static func testMappingNeverRunsBackwardsAcrossAnAnchor() {
@@ -205,6 +292,7 @@ enum MeetingTrackClockTests {
         }
         let retimed = diarized.retimed(by: fileClock)
         expectEqual(retimed.segments.map { rounded($0.start) }, [0, 3, 10, 13])
+        expectEqual(retimed.segments.map { rounded($0.end) }, [3, 6, 13, 16])
         expectEqual(retimed.speakingTimes, diarized.speakingTimes)
 
         let labels = MeetingDiarizer.label(lines, system: retimed, mic: .empty).map(\.speakerLabel)
@@ -214,6 +302,79 @@ enum MeetingTrackClockTests {
         // Without the shared clock the lines after the gap get the wrong voice.
         let unshared = MeetingDiarizer.label(lines, system: diarized, mic: .empty).map(\.speakerLabel)
         expect(unshared[2] != unshared[0], "the old mismatch this guards against")
+    }
+
+    private static func testADiarizerSegmentIsCutAtAGap() {
+        var clock = MeetingTrackClock()
+        feed(&clock, count: 30, captured: 0)    // file 0–3 s = meeting 0–3 s
+        feed(&clock, count: 30, captured: 33)   // file 3–6 s = meeting 33–36 s
+        let one = DiarResult(segments: [DiarSegment(start: 0, end: 6, speaker: "A")], speakingTimes: ["A": 6])
+        let retimed = one.retimed(by: clock).segments
+        expectEqual(retimed.map { rounded($0.start) }, [0, 33])
+        expectEqual(retimed.map { rounded($0.end) }, [3, 36])
+        expectEqual(retimed.map(\.speaker), ["A", "A"])
+    }
+
+    private typealias Run = MeetingTurnBuilder.TimedRun
+
+    private static func testAResultAcrossAGapIsSplit() {
+        // Thirty seconds of audio went missing at recogniser time 3 s. One
+        // result spans the cut: one word before it, the rest after.
+        var clock = MeetingTrackClock()
+        feed(&clock, count: 30, captured: 0)
+        feed(&clock, count: 30, captured: 33)
+        let runs = [
+            Run(text: "So,", start: 2.0, end: 2.4), Run(text: " the", start: 3.1, end: 3.3),
+            Run(text: " release", start: 3.3, end: 3.8), Run(text: " moved", start: 3.8, end: 4.2),
+            Run(text: " today.", start: 4.2, end: 4.6),
+        ]
+        let pieces = clock.pieces(ofResult: "So, the release moved today.", start: 2.0, end: 4.6, runs: runs)
+        expectEqual(pieces.map(\.text), ["So,", "the release moved today."])
+        expectEqual(pieces.map { rounded($0.start) }, [2, 33])
+        expectEqual(pieces.map { rounded($0.end) }, [3, 34.6])
+        expectEqual(pieces.last?.wordTimings?.starts.map(rounded), [0.1, 0.3, 0.8, 1.2])
+        expect(pieces.allSatisfy { piece in
+            (piece.wordTimings?.ends.max() ?? 0) <= piece.end - piece.start + 0.001
+        }, "no word spans the cut")
+
+        // Labels follow: the voice before the gap gets the first piece, the
+        // voice after it the rest, and no line is stretched across the gap.
+        let diarized = DiarResult(segments: [DiarSegment(start: 0, end: 3, speaker: "A"), DiarSegment(start: 3, end: 6, speaker: "B")],
+                                  speakingTimes: ["A": 3, "B": 3])
+        let lines = pieces.map { MeetingSegment(speaker: .them, start: $0.start, end: $0.end, text: $0.text) }
+        let labels = MeetingDiarizer.label(lines, system: diarized.retimed(by: clock), mic: .empty).map(\.speakerLabel)
+        expect(labels[0] != labels[1], "each side of the gap keeps its own voice: \(labels)")
+
+        // A result that doesn't cross an anchor is one piece, as before.
+        let whole = clock.pieces(ofResult: "the release moved today.", start: 3.1, end: 4.6, runs: Array(runs.dropFirst()))
+        expectEqual(whole.map(\.text), ["the release moved today."])
+        expectEqual(whole.map { rounded($0.start) }, [33.1])
+    }
+
+    private static func testABacklogDropSplitsTheResultButNotTheFile() {
+        // While the model loads, the track's backlog drops four seconds; the
+        // recorded file keeps every buffer. The two clocks differ.
+        var file = MeetingTrackClock()
+        feed(&file, count: 100, captured: 0)     // file 0–10 s, contiguous
+        var track = MeetingTrackClock()
+        feed(&track, count: 20, captured: 0)     // recogniser 0–2 s
+        feed(&track, count: 40, captured: 6)     // recogniser 2–6 s = meeting 6–10 s
+
+        let pieces = track.pieces(ofResult: "Okay next", start: 1.5, end: 2.5,
+                                  runs: [Run(text: "Okay", start: 1.5, end: 1.9), Run(text: " next", start: 2.1, end: 2.5)])
+        expectEqual(pieces.map(\.text), ["Okay", "next"])
+        expectEqual(pieces.map { rounded($0.start) }, [1.5, 6])
+
+        let diarized = DiarResult(segments: [DiarSegment(start: 0, end: 4, speaker: "A"), DiarSegment(start: 4, end: 10, speaker: "B")],
+                                  speakingTimes: ["A": 4, "B": 6])
+        expectEqual(diarized.retimed(by: file), diarized)  // the file had no gap
+        let lines = pieces.map { MeetingSegment(speaker: .them, start: $0.start, end: $0.end, text: $0.text) }
+        let labels = MeetingDiarizer.label(lines, system: diarized.retimed(by: file), mic: .empty).map(\.speakerLabel)
+        expect(labels[0] != labels[1], "the file's own clock labels both sides right: \(labels)")
+        // Re-timing the file by the track's clock would put "next" on the
+        // wrong voice.
+        let wrong = MeetingDiarizer.label(lines, system: diarized.retimed(by: track), mic: .empty).map(\.speakerLabel)
+        expectEqual(wrong[0], wrong[1])
     }
 
     // MARK: - Helpers

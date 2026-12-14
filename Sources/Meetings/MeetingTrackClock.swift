@@ -58,12 +58,19 @@ extension MeetingCaptureStamp {
 ///   by more than `tolerance` opens a candidate correction. It is applied
 ///   only once later buffers agree with it: `lateConfirmation` seconds of
 ///   audio for a gap, `earlyConfirmation` for audio that looks early (sample
-///   clock drift). A single bogus stamp is dropped when the next buffer
-///   agrees with the mapping again. Stamps more than `maxEarlyCorrection`
-///   early are ignored.
+///   clock drift), and `largeEarlyConfirmation` for audio more than
+///   `maxEarlyCorrection` early. A single bogus stamp is dropped when the
+///   next buffer agrees with the mapping again.
+/// - A capture time later than the buffer's arrival is impossible and is
+///   ignored, the first buffer's included (it is then placed by arrival), so
+///   a bogus late stamp can never push the rest of the track forward.
 /// - A correction never maps a point earlier than the time already reached
 ///   there: a gap jumps forward, and an early correction holds meeting time
 ///   still until capture time catches up. The mapping never runs backwards.
+///
+/// A correction is a discontinuity: `pieces(ofResult:...)` and
+/// `DiarResult.retimed(by:)` cut at it, so no segment or word is stretched
+/// across a gap.
 ///
 /// A confirmed correction applies from the buffer that opened it, so audio
 /// fed while it was pending is re-timed too; results that were already
@@ -103,6 +110,11 @@ struct MeetingTrackClock: Equatable {
     /// The sample clock drifts by a fraction of a second an hour; a stamp
     /// seconds early is a bad stamp, not drift.
     var maxEarlyCorrection: TimeInterval = 1
+    /// Audio that must agree before an offset beyond `maxEarlyCorrection` is
+    /// believed (a stamp source that was wrong from the start).
+    var largeEarlyConfirmation: TimeInterval = 5
+    /// A capture time this much after arrival is already impossible.
+    var futureTolerance: TimeInterval = 0.05
 
     /// The host-clock reading at meeting time zero, computed once per
     /// meeting and shared by both tracks.
@@ -114,10 +126,12 @@ struct MeetingTrackClock: Equatable {
     mutating func feed(duration: TimeInterval, stamp: MeetingCaptureStamp) {
         let duration = max(0, duration)
         defer { fed += duration }
+        // Captured after it arrived: impossible, so not a capture time.
+        let captured = stamp.captured.flatMap { $0 <= stamp.arrived + futureTolerance ? $0 : nil }
         guard let mode else {
-            if let captured = stamp.captured {
+            if stamp.captured != nil {
                 mode = .captured
-                anchors = [Anchor(fed: fed, meeting: max(0, captured))]
+                anchors = [Anchor(fed: fed, meeting: max(0, captured ?? stamp.arrived - duration))]
             } else {
                 mode = .arrival
                 anchors = [Anchor(fed: fed, meeting: max(0, stamp.arrived - duration))]
@@ -125,21 +139,22 @@ struct MeetingTrackClock: Equatable {
             return
         }
         // The old clock, or a buffer the callback didn't stamp: contiguous.
-        guard mode == .captured, let captured = stamp.captured else { return }
+        guard mode == .captured, let captured else { return }
 
         let offset = captured - meetingTime(fed)
         if abs(offset) <= tolerance {
             candidate = nil  // in step: whatever was pending was a stray stamp
             return
         }
-        if offset < -maxEarlyCorrection { return }
         guard var pending = candidate, abs(offset - pending.offset) <= tolerance else {
             candidate = Candidate(fed: fed, offset: offset)
             return
         }
         pending.support += duration
         candidate = pending
-        guard pending.support >= (pending.offset > 0 ? lateConfirmation : earlyConfirmation) else { return }
+        let needed = pending.offset > 0 ? lateConfirmation
+            : pending.offset >= -maxEarlyCorrection ? earlyConfirmation : largeEarlyConfirmation
+        guard pending.support >= needed else { return }
         let reached = meetingTime(pending.fed)
         anchors.append(pending.offset > 0
             ? Anchor(fed: pending.fed, meeting: reached + pending.offset)
@@ -154,16 +169,95 @@ struct MeetingTrackClock: Equatable {
         }
         return anchor.meeting + max(0, consumerTime - anchor.fed - anchor.hold)
     }
+
+    /// Meeting time approaching a moment from before it: at a gap, the end
+    /// of the audio before the gap rather than the start of the audio after.
+    func meetingTimeBefore(_ consumerTime: TimeInterval) -> TimeInterval {
+        guard let anchor = anchors.last(where: { $0.fed < consumerTime - 0.001 }) ?? anchors.first else {
+            return consumerTime
+        }
+        return anchor.meeting + max(0, consumerTime - anchor.fed - anchor.hold)
+    }
+
+    /// Points strictly inside `from...to` (consumer time) where meeting time
+    /// jumps: a gap. A stretch of audio crossing one is not continuous.
+    /// Cuts within a millisecond of either end are rounding, not a crossing.
+    func discontinuities(from start: TimeInterval, to end: TimeInterval) -> [TimeInterval] {
+        anchors.dropFirst().map(\.fed).filter { cut in
+            cut > start + 0.001 && cut < end - 0.001 && meetingTime(cut) - meetingTimeBefore(cut) > 0.001
+        }
+    }
+
+    /// Consumer-time stretches of `from...to`, cut at each gap, with their
+    /// meeting-time spans.
+    func spans(from start: TimeInterval, to end: TimeInterval) -> [(from: TimeInterval, to: TimeInterval, meeting: ClosedRange<TimeInterval>)] {
+        let bounds = [start] + discontinuities(from: start, to: end) + [max(start, end)]
+        return zip(bounds, bounds.dropFirst()).map { lower, upper in
+            let first = meetingTime(lower)
+            return (lower, upper, first...max(first, meetingTimeBefore(upper)))
+        }
+    }
+
+    /// One recogniser result as transcript pieces on meeting time. A result
+    /// that crosses a gap becomes one piece per side, its words split by
+    /// their own times, so no segment or word spans the gap. Without word
+    /// times the whole text goes to the longest side.
+    func pieces(ofResult text: String, start: TimeInterval, end: TimeInterval,
+                runs: [MeetingTurnBuilder.TimedRun]) -> [MeetingRecognisedPiece] {
+        let sides = spans(from: start, to: end)
+        let timing = MeetingTurnBuilder.wordTimings(runs: runs, segmentStart: 0)
+        guard sides.count > 1, let timing, timing.isUsable else {
+            // One side (or no word times to split by): the whole result.
+            guard let side = sides.max(by: { ($0.to - $0.from) < ($1.to - $1.from) }) else { return [] }
+            return [piece(text: text, words: Array((timing?.words ?? []).indices), timing: timing, side: side)]
+        }
+        return sides.compactMap { side in
+            let words = timing.words.indices.filter { index in
+                let at = timing.starts[index]
+                return at >= side.from && (at < side.to || side.to == sides.last?.to)
+            }
+            guard !words.isEmpty else { return nil }
+            return piece(text: words.map { timing.words[$0] }.joined(separator: " "), words: words, timing: timing, side: side)
+        }
+    }
+
+    private func piece(text: String, words: [Int], timing: MeetingWordTimings?,
+                       side: (from: TimeInterval, to: TimeInterval, meeting: ClosedRange<TimeInterval>)) -> MeetingRecognisedPiece {
+        var piece = MeetingRecognisedPiece(start: side.meeting.lowerBound, end: side.meeting.upperBound, text: text)
+        guard let timing, timing.isUsable, !words.isEmpty else { return piece }
+        let length = side.meeting.upperBound - side.meeting.lowerBound
+        func offset(_ time: TimeInterval) -> TimeInterval {
+            let clamped = min(max(time, side.from), side.to)
+            let meeting = clamped >= side.to ? meetingTimeBefore(clamped) : meetingTime(clamped)
+            return (min(length, max(0, meeting - piece.start)) * 100).rounded() / 100
+        }
+        piece.wordTimings = MeetingWordTimings(
+            words: words.map { timing.words[$0] },
+            starts: words.map { offset(timing.starts[$0]) },
+            ends: words.map { offset(timing.ends[$0]) }
+        )
+        return piece
+    }
+}
+
+/// A piece of one recogniser result, on meeting time.
+struct MeetingRecognisedPiece: Equatable {
+    var start: TimeInterval
+    var end: TimeInterval
+    var text: String
+    var wordTimings: MeetingWordTimings?
 }
 
 extension DiarResult {
     /// The diarizer's segments moved from file time onto meeting time, so
-    /// they line up with transcript segments after a gap in the audio.
+    /// they line up with transcript segments after a gap in the audio. A
+    /// segment that crosses a gap is cut there rather than stretched over it.
     func retimed(by clock: MeetingTrackClock) -> DiarResult {
         var result = self
-        result.segments = segments.map { segment in
-            let start = clock.meetingTime(segment.start)
-            return DiarSegment(start: start, end: max(start, clock.meetingTime(segment.end)), speaker: segment.speaker)
+        result.segments = segments.flatMap { segment in
+            clock.spans(from: segment.start, to: segment.end).map { span in
+                DiarSegment(start: span.meeting.lowerBound, end: span.meeting.upperBound, speaker: segment.speaker)
+            }
         }
         return result
     }
