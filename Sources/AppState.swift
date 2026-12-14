@@ -3098,6 +3098,26 @@ final class AppState: ObservableObject, @unchecked Sendable {
         return try await transcribeAudioFile(fileURL)
     }
 
+    /// A hotkey tap too short to hold speech: no history entry, no saved
+    /// audio, and the overlay goes away quietly.
+    @MainActor
+    private func discardAccidentalTap(audioFileName: String?) {
+        os_log(.info, log: recordingLog, "Discarded accidental hotkey tap: no speech in a very short recording")
+        if let audioFileName {
+            Self.deleteAudioFile(audioFileName)
+        }
+        transcriptionTask = nil
+        transcribingAudioFileName = nil
+        isTranscribing = false
+        endCriticalDictationActivity()
+        debugStatusMessage = "Ignored accidental tap"
+        statusText = "Ready"
+        clearPendingOverlayDismissToken()
+        overlayManager.dismiss()
+        audioRecorder.cleanup()
+        refreshAvailableMicrophonesIfNeeded()
+    }
+
     private func stopAndTranscribe() {
         cancelPendingShortcutStart()
         cancelRecordingInitializationTimer()
@@ -3252,9 +3272,20 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         smartSessionID: cleanupSessionID
                     )
                     try Task.checkCancellation()
+                    let recordedDuration = parsedTranscript.transcript.isEmpty
+                        ? AccidentalTap.recordedDuration(of: transcriptionFileURL)
+                        : nil
 
                     await MainActor.run {
                         guard self.isTranscribing else { return }
+                        if AccidentalTap.shouldDiscard(
+                            rawTranscript: parsedTranscript.transcript,
+                            pressesEnter: parsedTranscript.shouldPressEnterAfterPaste,
+                            recordedDuration: recordedDuration
+                        ) {
+                            self.discardAccidentalTap(audioFileName: savedAudioFile?.fileName)
+                            return
+                        }
                         self.lastContextSummary = appContext.contextSummary
                         self.lastContextScreenshotDataURL = nil
                         self.lastContextScreenshotStatus = "Not captured (local-only)"
