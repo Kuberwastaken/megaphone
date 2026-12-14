@@ -40,4 +40,12 @@ enum BrowserURL {
               let last = labels.last, last.contains(where: \.isLetter) else { return nil }
         return host
     }
+
+    /// The path of a URL, adding "https://" when the scheme is missing; ""
+    /// for the root. Nil when it does not parse.
+    static func path(of urlString: String) -> String? {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidate = trimmed.contains("://") ? trimmed : "https://" + trimmed
+        return URLComponents(string: candidate)?.path
+    }
 }

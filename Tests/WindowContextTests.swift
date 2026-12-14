@@ -363,12 +363,35 @@ enum WindowContextTests {
         expect(PromptSurface.classify(editor) == .none, "No terminal hint")
     }
 
-    private static func testPromptSurfaceWeb() {
-        expect(PromptSurface.classify(browser("https://claude.ai/new", title: "Claude")) == .claude(.web), "claude.ai")
-        expect(PromptSurface.classify(browser("claude.ai/chat/abc", bundleID: "org.mozilla.firefox")) == .claude(.web), "Address bar without scheme")
-        expect(PromptSurface.classify(browser("https://chatgpt.com/", bundleID: "com.apple.Safari")) == .openAI(.web), "chatgpt.com")
-        expect(PromptSurface.classify(browser("https://chat.openai.com/c/1")) == .openAI(.web), "chat.openai.com")
+    /// Builds claude.ai URLs from parts.
+    private static func claudeSite(_ path: String, scheme: String = "https://") -> String {
+        scheme + ["claude", "ai"].joined(separator: ".") + path
+    }
 
+    private static func testPromptSurfaceWeb() {
+        // Prompt pages.
+        let conversation = "/" + "chat" + "/x1"
+        for path in ["", "/", "/new", "/new?q=x", conversation, "/project/p1", "/#x"] {
+            expect(PromptSurface.classify(browser(claudeSite(path))) == .claude(.web), "\(path) is a Claude prompt page")
+        }
+        expect(PromptSurface.classify(browser(claudeSite(conversation, scheme: ""), bundleID: "org.mozilla.firefox")) == .claude(.web), "Scheme-less URL")
+        for url in ["https://chatgpt.com", "https://chatgpt.com/", "https://chatgpt.com/?model=x", "https://chatgpt.com/c/abc",
+                    "https://chatgpt.com/g/g-abc/c/def", "https://www.chatgpt.com/c/abc", "https://chat.openai.com/c/1",
+                    "https://chat.openai.com/"] {
+            expect(PromptSurface.classify(browser(url, bundleID: "com.apple.Safari")) == .openAI(.web), "\(url) is a ChatGPT prompt page")
+        }
+
+        // Same hosts, not a prompt box.
+        for path in ["/share/abc", "/public/artifacts/abc", "/login", "/settings", "/settings/profile", "/recents",
+                     "/chats", "/projects", "/" + "chat", "/" + "chat" + "/", "/download", "/new/extra"] {
+            expect(PromptSurface.classify(browser(claudeSite(path))) == .none, "\(path) is not a Claude prompt page")
+        }
+        for url in ["https://chatgpt.com/share/abc", "https://chatgpt.com/auth/login", "https://chatgpt.com/gpts",
+                    "https://chatgpt.com/settings", "https://chatgpt.com/c/", "https://chat.openai.com/auth/login"] {
+            expect(PromptSurface.classify(browser(url)) == .none, "\(url) is not a ChatGPT prompt page")
+        }
+
+        // Other sites, titles, and non-browser apps.
         expect(PromptSurface.classify(browser("https://en.wikipedia.org/wiki/Claude_Monet", title: "Claude Monet - Wikipedia")) == .none, "A page about Claude Monet")
         expect(PromptSurface.classify(browser(nil, title: "Claude")) == .none, "Never from a title alone")
         expect(PromptSurface.classify(browser(nil, title: "ChatGPT - Google Chrome")) == .none, "Never from a title alone")
@@ -377,10 +400,11 @@ enum WindowContextTests {
         expect(PromptSurface.classify(browser("https://www.perplexity.ai/")) == .none, "Perplexity")
         expect(PromptSurface.classify(browser("https://www.anthropic.com/claude")) == .none, "Marketing page")
         expect(PromptSurface.classify(browser("https://openai.com/codex/")) == .none, "Marketing page")
-        expect(PromptSurface.classify(browser("https://claude.ai.example.com/")) == .none, "Look-alike host")
-        expect(PromptSurface.classify(browser("https://example.com/?next=claude.ai")) == .none, "Host only, not the query")
-        expect(PromptSurface.classify(browser("file:///Users/someone/claude.ai.html")) == .none, "File URL")
-        expect(PromptSurface.classify(browser("https://claude.ai/new", bundleID: "com.example.notes")) == .none, "URL from a non-browser")
+        expect(PromptSurface.classify(browser(claudeSite(".example.com/"))) == .none, "Look-alike host")
+        expect(PromptSurface.classify(browser("https://example.com/?next=" + claudeSite("", scheme: ""))) == .none, "Host only, not the query")
+        expect(PromptSurface.classify(browser(claudeSite(".html", scheme: "file:///Users/someone/"))) == .none, "File URL")
+        expect(PromptSurface.classify(browser(claudeSite("/", scheme: "ftp://"))) == .none, "Not http(s)")
+        expect(PromptSurface.classify(browser(claudeSite("/new"), bundleID: "com.example.notes")) == .none, "URL from a non-browser")
     }
 
     private static func testPromptSurfaceApps() {

@@ -40,6 +40,8 @@ enum PromptSurface: Equatable, Sendable {
 
     // MARK: Desktop apps
 
+    /// By bundle ID alone, so any text field in these apps counts (a
+    /// settings field or search box too, not only the prompt box).
     private static let appVendors: [String: Vendor] = [
         "com.anthropic.claudefordesktop": .claude,
         "com.openai.chat": .openAI,
@@ -48,8 +50,10 @@ enum PromptSurface: Equatable, Sendable {
 
     // MARK: Web
 
-    /// Exact hosts only. Never decided from a window title: "Claude Monet"
-    /// and a GitHub page about Codex are not prompt boxes.
+    /// Exact hosts, and on them only the pages that hold a prompt box.
+    /// Never decided from a window title: "Claude Monet" and a GitHub page
+    /// about Codex are not prompt boxes, and neither are shared
+    /// conversations, login or settings pages on the vendor's own host.
     private static let webVendors: [String: Vendor] = [
         "claude.ai": .claude,
         "chatgpt.com": .openAI,
@@ -63,8 +67,24 @@ enum PromptSurface: Equatable, Sendable {
         if lowered.contains("://"), !(lowered.hasPrefix("https://") || lowered.hasPrefix("http://")) {
             return .none
         }
-        guard let host = BrowserURL.host(of: documentURL), let vendor = webVendors[host] else { return .none }
+        guard let host = BrowserURL.host(of: documentURL), let vendor = webVendors[host],
+              let path = BrowserURL.path(of: documentURL),
+              isPromptPage(path: path, vendor: vendor) else { return .none }
         return surface(vendor, .web)
+    }
+
+    /// claude.ai: the root, `/new`, `/chat/<id>`, `/project/<id>`.
+    /// ChatGPT: the root, `/c/<id>`, `/g/<id>…`.
+    static func isPromptPage(path: String, vendor: Vendor) -> Bool {
+        let segments = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard let first = segments.first else { return true }
+        switch vendor {
+        case .claude:
+            if first == "new" { return segments.count == 1 }
+            return ["chat", "project"].contains(first) && segments.count >= 2
+        case .openAI:
+            return ["c", "g"].contains(first) && segments.count >= 2
+        }
     }
 
     // MARK: CLI
