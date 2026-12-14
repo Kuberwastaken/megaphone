@@ -13,6 +13,27 @@ enum PrecedingDictationTests {
         testSettingsCarryThePreviousPartSeparately()
         testAPartAfterAListOrColonStillBeginsASentence()
         testThePromptAlwaysSaysNewSentenceAfterThePreviousPart()
+        testATranslatedPartIsAccepted()
+    }
+
+    /// With an Output Language set, each part comes back translated and
+    /// shares almost no words with what was said; the word checks that
+    /// catch dropped or invented text must not reject it.
+    private static func testATranslatedPartIsAccepted() {
+        let part = "We should write down the rollback steps before the next database upgrade, and make sure the support team knows who to call if the migration goes wrong overnight."
+        let translated = "Nous devrions noter les étapes de retour arrière avant la prochaine mise à niveau de la base de données, et veiller à ce que l’équipe d’assistance sache qui appeler si la migration échoue pendant la nuit."
+        let accepted = try? AppleFoundationModelsPostProcessor.finishCleanup(
+            translated,
+            for: request(transcript: part, precedingDictation: "Here is the plan for the weekend.", outputLanguage: "French")
+        )
+        expectEqual(accepted, translated, "a translated part is accepted")
+        // Without an output language the same text is (rightly) rejected,
+        // so the test above is really exercising the translating path.
+        let rejected = try? AppleFoundationModelsPostProcessor.finishCleanup(
+            translated,
+            for: request(transcript: part, precedingDictation: "Here is the plan for the weekend.")
+        )
+        expectEqual(rejected, nil, "the same text without an output language is rejected")
     }
 
     /// The chunker only cuts at sentence ends, so a later part always begins
@@ -56,7 +77,12 @@ enum PrecedingDictationTests {
         }
     }
 
-    private static func request(transcript: String, textBeforeCaret: String? = nil, precedingDictation: String? = nil) -> SmartCleanupRequest {
+    private static func request(
+        transcript: String,
+        textBeforeCaret: String? = nil,
+        precedingDictation: String? = nil,
+        outputLanguage: String = ""
+    ) -> SmartCleanupRequest {
         SmartCleanupRequest(
             transcript: transcript,
             appName: "Notes",
@@ -68,7 +94,7 @@ enum PrecedingDictationTests {
             contextSummary: "",
             vocabulary: [],
             corrections: [],
-            outputLanguage: "",
+            outputLanguage: outputLanguage,
             customInstructions: ""
         )
     }
