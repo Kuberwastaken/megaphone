@@ -40,6 +40,81 @@ struct MeetingWindowDraft: Equatable, Sendable {
     var lineCount: Int { points.count + decisions.count + tasks.count + questions.count }
 }
 
+extension MeetingWindowDraft {
+    /// Reads the plain-text form of a window reply — one item per line, the
+    /// kind first and fields separated by vertical bars — used when the model
+    /// declines structured output for a stretch it would happily summarise in
+    /// plain text. Speakers and owners outside the given labels are dropped
+    /// (owner becomes unassigned), list sizes are capped like the schema's,
+    /// and anything that isn't an item line is ignored.
+    static func parse(
+        _ reply: String,
+        speakers: [String],
+        owners: [String],
+        maxPoints: Int = 5,
+        maxDecisions: Int = 3,
+        maxTasks: Int = 3,
+        maxQuestions: Int = 2
+    ) -> MeetingWindowDraft {
+        func match(_ value: String, in labels: [String]) -> String? {
+            labels.first { $0.caseInsensitiveCompare(value) == .orderedSame }
+        }
+        var draft = MeetingWindowDraft()
+        for raw in reply.split(whereSeparator: \.isNewline) {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            line = line.replacingOccurrences(of: #"^([-•]|\d+[.)])\s*"#, with: "", options: .regularExpression)
+            // "KIND | a | b", "KIND: a | b", or "**KIND**, a, b".
+            guard let kindRange = line.range(of: #"^\**(POINT|DECISION|TASK|QUESTION)\**\s*[:|,]\s*"#,
+                                             options: [.regularExpression, .caseInsensitive]) else { continue }
+            let kind = line[kindRange].filter(\.isLetter).uppercased()
+            let rest = String(line[kindRange.upperBound...])
+            let separator = rest.contains("|") ? "|" : ","
+            var fields = rest.components(separatedBy: separator)
+                .map { $0.trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: "*"))) }
+            // With commas the note itself may contain commas: the label
+            // and topic come first, everything after is the text. A leading
+            // field is a label only if it names one (or says unassigned),
+            // except in the bar format, where its slot is fixed.
+            func leadingLabel(_ labels: [String], fixedSlot: Bool) -> String? {
+                guard fields.count >= 2 else { return nil }
+                if let label = match(fields[0], in: labels) {
+                    fields.removeFirst()
+                    return label
+                }
+                if fixedSlot || ["unassigned", "none", "unknown", "nobody"].contains(fields[0].lowercased()) {
+                    fields.removeFirst()
+                }
+                return nil
+            }
+            func text() -> String {
+                fields.joined(separator: separator == "|" ? " " : ", ").trimmingCharacters(in: .whitespaces)
+            }
+            switch kind {
+            case "POINT" where draft.points.count < maxPoints:
+                let speaker = leadingLabel(speakers, fixedSlot: separator == "|" && fields.count >= 3)
+                let topic = fields.count >= 2 ? fields.removeFirst() : ""
+                let note = text()
+                if !note.isEmpty { draft.points.append(Point(topic: topic, speaker: speaker, text: note)) }
+            case "TASK" where draft.tasks.count < maxTasks:
+                let owner = leadingLabel(owners, fixedSlot: separator == "|")
+                let task = text()
+                if !task.isEmpty { draft.tasks.append(Item(text: task, speaker: owner)) }
+            case "DECISION" where draft.decisions.count < maxDecisions:
+                _ = leadingLabel(speakers, fixedSlot: false)
+                let decision = text()
+                if !decision.isEmpty { draft.decisions.append(Item(text: decision, speaker: nil)) }
+            case "QUESTION" where draft.questions.count < maxQuestions:
+                _ = leadingLabel(speakers, fixedSlot: false)
+                let question = text()
+                if !question.isEmpty { draft.questions.append(Item(text: question, speaker: nil)) }
+            default:
+                continue
+            }
+        }
+        return draft
+    }
+}
+
 /// Everything one window's model call needs.
 struct MeetingWindowRequest: Equatable, Sendable {
     var transcript: String
@@ -577,6 +652,28 @@ enum MeetingNotesPipeline {
         var title: String
         var summary: String
         var sections: [MeetingNotesSection]
+
+        /// Reads the plain-text form of the final notes ("TITLE:", "SUMMARY:",
+        /// "## heading", "- bullet"), the fallback when the model declines
+        /// structured output.
+        static func parse(_ reply: String) -> FinalDraft {
+            var draft = FinalDraft(title: "", summary: "", sections: [])
+            for raw in reply.split(whereSeparator: \.isNewline) {
+                let line = raw.trimmingCharacters(in: .whitespaces)
+                if line.uppercased().hasPrefix("TITLE:") {
+                    draft.title = line.dropFirst(6).trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: "*\"")))
+                } else if line.uppercased().hasPrefix("SUMMARY:") {
+                    draft.summary = line.dropFirst(8).trimmingCharacters(in: .whitespaces)
+                } else if line.hasPrefix("#") {
+                    let heading = line.drop { $0 == "#" }.trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: "*")))
+                    if !heading.isEmpty { draft.sections.append(MeetingNotesSection(heading: heading, bullets: [])) }
+                } else if let marker = line.first, "-*•".contains(marker), !draft.sections.isEmpty {
+                    let bullet = line.dropFirst().trimmingCharacters(in: .whitespaces)
+                    if !bullet.isEmpty { draft.sections[draft.sections.count - 1].bullets.append(bullet) }
+                }
+            }
+            return draft
+        }
     }
 
     /// The digest the final pass reads: key points in time order, one block

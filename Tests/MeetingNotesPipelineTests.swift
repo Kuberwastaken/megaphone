@@ -21,6 +21,8 @@ enum MeetingNotesPipelineTests {
         testPointRules()
         testAppNamesAreNeverTopics()
         testGroundedDraftUsesTranscriptTimesAndLabels()
+        testTextRepliesParse()
+        testTextFinalDraftParses()
         testFailedWindowIsRetriedAsHalvesThenStored()
         testInvalidReplyIsRetriedStrict()
         testShortWindowSkipsModel()
@@ -256,6 +258,66 @@ enum MeetingNotesPipelineTests {
         // Only the settled choice is a decision; the task echo is dropped.
         expectEqual(notes.decisions.map(\.text), ["Run exports weekly instead of nightly"])
         expectEqual(notes.questions.map(\.text), ["Should the archive move to the cheaper storage tier?"])
+    }
+
+    private static func testTextRepliesParse() {
+        let reply = """
+        POINT | Speaker 2 | Export job | Nightly export failed on the storage quota
+        - POINT | Somebody | Archive | Archive could move to a cheaper tier
+        POINT | You | Raised the quota already
+        TASK | you | Raise the storage quota
+        TASK | ops-alerts | Page the on-call engineer
+        DECISION | Run exports weekly
+        QUESTION | Should the archive move to the cheaper tier?
+        Here are the notes you asked for.
+        POINT | Speaker 3 | Hiring | One
+        POINT | Speaker 3 | Hiring | Two
+        POINT | Speaker 3 | Hiring | Three
+        POINT | Speaker 3 | Hiring | Four
+        """
+        let draft = MeetingWindowDraft.parse(reply, speakers: ["You", "Speaker 2", "Speaker 3"], owners: ["You", "Speaker 2", "Speaker 3"])
+        expectEqual(draft.points.count, 5)
+        expectEqual(draft.points[0], .init(topic: "Export job", speaker: "Speaker 2", text: "Nightly export failed on the storage quota"))
+        expectEqual(draft.points[1].speaker, nil)
+        expectEqual(draft.points[2], .init(topic: "", speaker: "You", text: "Raised the quota already"))
+        expectEqual(draft.tasks, [.init(text: "Raise the storage quota", speaker: "You"), .init(text: "Page the on-call engineer", speaker: nil)])
+        expectEqual(draft.decisions.map(\.text), ["Run exports weekly"])
+        expectEqual(draft.questions.map(\.text), ["Should the archive move to the cheaper tier?"])
+        // The model often writes "KIND: text" instead of bars.
+        let colons = MeetingWindowDraft.parse("DECISION: Run exports weekly\n\nTASK: Raise the storage quota\nPOINT: Speaker 2 | Export job | Export failed on quota",
+                                              speakers: ["Speaker 2"], owners: ["Speaker 2"])
+        expectEqual(colons.decisions.map(\.text), ["Run exports weekly"])
+        expectEqual(colons.tasks, [.init(text: "Raise the storage quota", speaker: nil)])
+        expectEqual(colons.points, [.init(topic: "Export job", speaker: "Speaker 2", text: "Export failed on quota")])
+        // ...or bold kinds with commas.
+        let commas = MeetingWindowDraft.parse("""
+        **POINT**, Speaker 2, Export job, The export failed, again, on quota
+        **DECISION**, Speaker 2, Run exports weekly
+        **TASK**, Speaker 2, Raise the storage quota
+        """, speakers: ["Speaker 2"], owners: ["Speaker 2"])
+        expectEqual(commas.points, [.init(topic: "Export job", speaker: "Speaker 2", text: "The export failed, again, on quota")])
+        expectEqual(commas.decisions.map(\.text), ["Run exports weekly"])
+        expectEqual(commas.tasks, [.init(text: "Raise the storage quota", speaker: "Speaker 2")])
+    }
+
+    private static func testTextFinalDraftParses() {
+        let reply = """
+        TITLE: Export quota review
+        SUMMARY: The team looked at the failing nightly export. They moved it to weekly.
+        ## Export job
+        - Nightly export failed on the storage quota
+        * Quota will be raised after lunch
+
+        ## Storage
+        - Archive may move to a cheaper tier
+        """
+        let draft = MeetingNotesPipeline.FinalDraft.parse(reply)
+        expectEqual(draft.title, "Export quota review")
+        expectEqual(draft.summary, "The team looked at the failing nightly export. They moved it to weekly.")
+        expectEqual(draft.sections, [
+            MeetingNotesSection(heading: "Export job", bullets: ["Nightly export failed on the storage quota", "Quota will be raised after lunch"]),
+            MeetingNotesSection(heading: "Storage", bullets: ["Archive may move to a cheaper tier"]),
+        ])
     }
 
     // MARK: Map with retries
