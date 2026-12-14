@@ -3217,8 +3217,24 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         pressEnterCommandEnabled: self.isPressEnterVoiceCommandEnabled
                     )
                     try Task.checkCancellation()
+                    let appContext: AppContext
+                    if let sessionContext {
+                        appContext = sessionContext
+                    } else if let inFlightContext = await inFlightContextTask?.value {
+                        appContext = inFlightContext
+                    } else {
+                        appContext = self.fallbackContextAtStop()
+                    }
+                    // An Edit-mode decision the hotkey could not make is made
+                    // now, before anything looks at the intent.
+                    let resolvedIntent = try await self.resolvedIntent(
+                        sessionIntent,
+                        transcript: parsedTranscript.transcript,
+                        context: appContext,
+                        cleanupSessionID: cleanupSessionID
+                    )
                     let isScratchCommand: Bool
-                    if case .dictation = sessionIntent {
+                    if case .dictation = resolvedIntent {
                         isScratchCommand = self.isScratchThatCommandEnabled
                             && ScratchCommandMatcher.matches(parsedTranscript.transcript)
                     } else {
@@ -3236,17 +3252,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             self?.lastTranscript = bootstrapTranscript
                         }
                     }
-                    let appContext: AppContext
-                    if let sessionContext {
-                        appContext = sessionContext
-                    } else if let inFlightContext = await inFlightContextTask?.value {
-                        appContext = inFlightContext
-                    } else {
-                        appContext = self.fallbackContextAtStop()
-                    }
-                    // An Edit-mode decision the hotkey could not make is made
-                    // from the session's capture; it throws rather than guess.
-                    let resolvedIntent = try Self.resolvedIntent(sessionIntent, context: appContext)
                     let previousText = await MainActor.run {
                         self.recentTextForWakeCommand(in: appContext, now: Date())
                     }
@@ -3405,6 +3410,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.endCriticalDictationActivity()
                     }
                 } catch {
+                    // An Edit-mode refusal keeps the words in history.
+                    let keptTranscript = (error as? EditSelectionError)?.rawTranscript ?? ""
                     let resolvedContext: AppContext
                     if let sessionContext {
                         resolvedContext = sessionContext
@@ -3424,14 +3431,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.statusText = "Error"
                         self.overlayManager.showError(userFacingErrorMessage)
                         self.lastPostProcessedTranscript = ""
-                        self.lastRawTranscript = ""
+                        self.lastRawTranscript = keptTranscript
                         self.lastContextSummary = ""
                         self.lastPostProcessingStatus = "Error: \(error.localizedDescription)"
                         self.lastPostProcessingPrompt = ""
                         self.lastContextScreenshotDataURL = nil
                         self.lastContextScreenshotStatus = "Not captured (local-only)"
                         self.recordPipelineHistoryEntry(
-                            rawTranscript: "",
+                            rawTranscript: keptTranscript,
                             postProcessedTranscript: "",
                             postProcessingPrompt: "",
                             systemPrompt: Self.resolvedSystemPrompt(self.customSystemPrompt),
@@ -3640,21 +3647,39 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Resolves `.selectionPending` from the session's context: Edit mode
-    /// when the selection is now known, dictation when nothing is selected
-    /// in automatic style, and an error (nothing pasted) when the manual
-    /// style has no selection or the selection still cannot be read.
-    private static func resolvedIntent(_ intent: SessionIntent, context: AppContext) throws -> SessionIntent {
+    /// Resolves `.selectionPending` once the transcript is in (see
+    /// `EditSelectionDecision.resolvePending`): Edit mode when the selection
+    /// is known, otherwise dictation, which is what the app would have done
+    /// without Edit mode. Throws only for manual style with nothing
+    /// selected, the refusal the hotkey gives, keeping the words.
+    private func resolvedIntent(
+        _ intent: SessionIntent,
+        transcript: String,
+        context: AppContext,
+        cleanupSessionID: UUID?
+    ) async throws -> SessionIntent {
         guard case .selectionPending(let invocation) = intent else { return intent }
-        switch EditSelectionDecision.resolvePending(automatic: invocation == .automatic, session: context.windowContext) {
+        let resolution = EditSelectionDecision.resolvePending(
+            automatic: invocation == .automatic,
+            transcriptIsEmpty: transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            session: context.windowContext.map { SelectionReading(text: $0.selectedText, known: $0.selectionKnown) },
+            stopReread: {
+                let snapshot = self.contextService.collectSelectionSnapshot(retry: true)
+                return SelectionReading(text: snapshot.selectedText, known: snapshot.complete)
+            }
+        )
+        if resolution.discardsPreparedEditSession, let cleanupSessionID {
+            // Prepared with the Edit instructions at the hotkey; without it
+            // cleanup starts a dictation session.
+            await AppleFoundationModelsPostProcessor.shared.cancel(sessionID: cleanupSessionID)
+        }
+        switch resolution {
         case .dictation:
             return .dictation
         case .command(let selectedText):
             return .command(invocation: invocation, selectedText: selectedText)
         case .needsSelection:
-            throw EditSelectionError.noSelection
-        case .unknown:
-            throw EditSelectionError.unreadable
+            throw EditSelectionError.noSelection(rawTranscript: transcript)
         }
     }
 

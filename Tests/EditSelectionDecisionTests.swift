@@ -55,26 +55,65 @@ enum EditSelectionDecisionTests {
         )
     }
 
-    private static func testPendingDecisionResolvedFromSessionContext() {
-        func session(_ text: String?, known: Bool) -> WindowContextSnapshot {
-            WindowContextSnapshot(appName: "Notes", bundleIdentifier: "com.example.notes", processIdentifier: 42,
-                                  selectedText: text, selectionKnown: known)
-        }
-        expect(EditSelectionDecision.resolvePending(automatic: true, session: session("draft", known: true)) == .command(selectedText: "draft"),
-               "The session capture found the selection")
-        expect(EditSelectionDecision.resolvePending(automatic: true, session: session(nil, known: true)) == .dictation,
-               "Automatic style with nothing selected is dictation")
-        expect(EditSelectionDecision.resolvePending(automatic: false, session: session(nil, known: true)) == .needsSelection,
-               "Manual style with nothing selected asks for a selection")
-        expect(EditSelectionDecision.resolvePending(automatic: true, session: session(nil, known: false)) == .unknown,
-               "Still unreadable stays unknown")
-        expect(EditSelectionDecision.resolvePending(automatic: false, session: nil) == .unknown, "No session capture")
+    /// Runs the pending decision, counting stop-time re-reads.
+    private static func resolve(
+        automatic: Bool = true,
+        transcript: String = "make this shorter",
+        session: SelectionReading?,
+        stop: SelectionReading? = nil,
+        rereads: inout Int
+    ) -> PendingEditResolution {
+        var count = 0
+        let result = EditSelectionDecision.resolvePending(
+            automatic: automatic,
+            transcriptIsEmpty: transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            session: session,
+            stopReread: { count += 1; return stop }
+        )
+        rereads = count
+        return result
+    }
 
-        // The messages must not read as network errors to the error formatter.
-        for error in [EditSelectionError.unreadable, EditSelectionError.noSelection] {
-            let text = error.localizedDescription.lowercased()
-            expect(!text.contains("timed out") && !text.contains("timeout") && !text.contains("network"), "Message: \(text)")
-        }
+    private static func testPendingDecisionResolvedFromSessionContext() {
+        var rereads = 0
+        let known = SelectionReading(text: "draft", known: true)
+        let empty = SelectionReading(text: nil, known: true)
+        let unknown = SelectionReading(text: nil, known: false)
+
+        // The session capture answered: no stop-time read.
+        expect(resolve(session: known, rereads: &rereads) == .command(selectedText: "draft") && rereads == 0, "Session found the selection")
+        expect(resolve(session: empty, rereads: &rereads) == .dictation && rereads == 0, "Automatic, nothing selected: dictation")
+        expect(resolve(automatic: false, session: empty, rereads: &rereads) == .needsSelection, "Manual, nothing selected: ask for a selection")
+
+        // The session capture didn't answer: one bounded read at stop.
+        expect(resolve(session: unknown, stop: known, rereads: &rereads) == .command(selectedText: "draft") && rereads == 1,
+               "A slow app that recovered while the user spoke is read again at stop")
+        expect(resolve(session: nil, stop: empty, rereads: &rereads) == .dictation && rereads == 1,
+               "No session capture (stop-time fallback): read at stop")
+
+        // Still unknown at the end: paste as dictation, exactly what main
+        // does with an app that cannot report a selection. Never dropped.
+        expect(resolve(session: unknown, stop: unknown, rereads: &rereads) == .dictation, "Unknown degrades to dictation")
+        expect(resolve(session: unknown, stop: nil, rereads: &rereads) == .dictation, "Unknown degrades to dictation")
+        expect(resolve(automatic: false, session: unknown, stop: unknown, rereads: &rereads) == .dictation,
+               "Manual style also pastes rather than dropping the dictation")
+
+        // Nothing was said (accidental tap, empty recording): no reads, and
+        // the quiet discard still runs because this is plain dictation.
+        expect(resolve(transcript: "  ", session: unknown, stop: known, rereads: &rereads) == .dictation && rereads == 0,
+               "Empty transcript resolves without reading")
+
+        // A pending session prepared for Edit mode must drop that session
+        // when it turns out to be dictation.
+        expect(PendingEditResolution.dictation.discardsPreparedEditSession, "Dictation discards the Edit session")
+        expect(!PendingEditResolution.command(selectedText: "x").discardsPreparedEditSession, "Edit keeps it")
+
+        // The one remaining error keeps the words for the history entry and
+        // must not read as a network error to the error formatter.
+        let error = EditSelectionError.noSelection(rawTranscript: "make this shorter")
+        expect(error.rawTranscript == "make this shorter", "The raw transcript travels with the error")
+        let text = error.localizedDescription.lowercased()
+        expect(!text.contains("timed out") && !text.contains("timeout") && !text.contains("network"), "Message: \(text)")
     }
 
     private static func expect(_ condition: Bool, _ message: String, file: StaticString = #file, line: UInt = #line) {
