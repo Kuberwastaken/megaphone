@@ -29,6 +29,13 @@ struct WindowContextSnapshot: Sendable, Equatable {
     /// Up to a few hundred characters before the caret in the focused
     /// editable element; never read from secure fields.
     var textBeforeCaret: String?
+    /// The focused element's Accessibility role ("AXTextArea" for a
+    /// multi-line text box). Read only for the paste-time check.
+    var focusedRole: String?
+    /// All the text in the focused text box: empty when the box is empty,
+    /// nil when it was not read, is not a text box, is a password field or
+    /// holds a whole document. Read only for the paste-time check.
+    var focusedText: String?
     /// False when the selection reads ran out of time, so a nil
     /// `selectedText` means "didn't get an answer" rather than nothing
     /// selected. An app that fails at once has no selection to report.

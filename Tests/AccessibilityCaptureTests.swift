@@ -22,6 +22,7 @@ enum AccessibilityCaptureTests {
         testSelectionChangeSkipsValueReadWithExistingSelection()
         testSelectionChangeToleratesSlowReads()
         testTimedOutSelectionChangeIsConfirmedByReading()
+        testFocusedFieldReportsRoleAndWholeText()
         testPendingWaits()
         testCommitGate()
     }
@@ -127,6 +128,43 @@ enum AccessibilityCaptureTests {
         expectEqual(result.documentURL, "https://example.com/plan")
         expectEqual(result.selectedText, "plan")
         expectEqual(result.textBeforeCaret, "Hello world. ")
+    }
+
+    /// The paste-time check needs to know what kind of element has focus
+    /// and, for a text box, everything in it, not just the last few lines.
+    private static func testFocusedFieldReportsRoleAndWholeText() {
+        var fake = responsiveBrowser()
+        let long = String(repeating: "word ", count: 200)
+        fake.answer(field, "AXValue", .string(long))
+        var result = capture(fake, .pasteCheck)
+        expectEqual(result.focusedRole, "AXTextArea")
+        expectEqual(result.focusedText, long)
+        // Only asked for by the paste-time check.
+        result = capture(fake, .full)
+        expectEqual(result.focusedRole, nil)
+        expectEqual(result.focusedText, nil)
+
+        // An empty box is readable and empty, which is not the same as unreadable.
+        fake = responsiveBrowser()
+        fake.answer(field, "AXValue", .string(""))
+        expectEqual(capture(fake, .pasteCheck).focusedText, "")
+
+        // Password fields are never read.
+        fake = responsiveBrowser()
+        fake.answer(field, "AXSubrole", .string("AXSecureTextField"))
+        expectEqual(capture(fake, .pasteCheck).focusedText, nil)
+
+        // Something that is not a text box (a web page, a list) is not read.
+        fake = responsiveBrowser()
+        fake.answer(field, "AXRole", .string("AXWebArea"))
+        result = capture(fake, .pasteCheck)
+        expectEqual(result.focusedRole, "AXWebArea")
+        expectEqual(result.focusedText, nil)
+
+        // A whole document is too much to hold on to.
+        fake = responsiveBrowser()
+        fake.answer(field, "AXValue", .string(String(repeating: "x", count: CaretText.fieldTextLimit + 1)))
+        expectEqual(capture(fake, .pasteCheck).focusedText, nil)
     }
 
     private static func testHungAppCostsOneTimeout() {

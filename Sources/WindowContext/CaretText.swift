@@ -57,6 +57,22 @@ enum CaretText {
         return (candidateRange.location, candidateRange.length + (selectionLocation - caret))
     }
 
+    /// A multi-line text box: a prompt box, a message box, a document.
+    static let textAreaRole = "AXTextArea"
+
+    static func isTextBox(role: String?) -> Bool {
+        role == textAreaRole || role == "AXTextField"
+    }
+
+    /// The most text kept from a focused text box. A prompt fits easily; a
+    /// whole document does not, and is not kept at all rather than cut,
+    /// since a cut text cannot say what the rest contains.
+    static let fieldTextLimit = 20_000
+
+    static func fieldText(_ value: String) -> String? {
+        (value as NSString).length <= fieldTextLimit ? value : nil
+    }
+
     /// Secure fields report "AXSecureTextField" as the subrole (native
     /// AppKit) or occasionally as the role itself (some web views).
     static func isSecure(role: String?, subrole: String?) -> Bool {

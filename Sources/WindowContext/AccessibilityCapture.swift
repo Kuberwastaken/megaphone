@@ -18,12 +18,17 @@ struct WindowContextFields: OptionSet, Sendable {
     /// Foreground jobs when the frontmost app is a terminal (sysctl, no
     /// Accessibility).
     static let terminal = WindowContextFields(rawValue: 1 << 4)
+    /// What kind of element has focus and, for a text box, all of its text.
+    static let focusedField = WindowContextFields(rawValue: 1 << 5)
 
     /// App identity, focused window title and a browser's page URL.
     static let window: WindowContextFields = [.document]
     /// What the hotkey needs right away: cheap reads only.
     static let hotkey: WindowContextFields = [.selection, .document]
     static let full: WindowContextFields = [.selection, .caretText, .document, .terminal]
+    /// What is about to receive a paste: where it is going and what is
+    /// already there.
+    static let pasteCheck: WindowContextFields = [.document, .terminal, .caretText, .focusedField]
 }
 
 /// A value read from an Accessibility attribute.
@@ -106,6 +111,8 @@ struct CaptureResult: Equatable {
     var documentURL: String?
     var selectedText: String?
     var textBeforeCaret: String?
+    var focusedRole: String?
+    var focusedText: String?
     /// False only when the selection reads ran out of time; a fast failure
     /// counts as known (no selection available).
     var selectionKnown = false
@@ -177,6 +184,13 @@ struct AccessibilityReader<Backend: AccessibilityBackend> {
         return nil
     }
 
+    /// Like `string`, but an empty answer stays an empty string: "the box
+    /// is empty" is an answer, where nil means there was none.
+    mutating func text(_ element: Backend.Element, _ attribute: String, budget: TimeInterval) -> String? {
+        if case .string(let value)? = copy(element, attribute, budget: budget) { return value }
+        return nil
+    }
+
     mutating func url(_ element: Backend.Element, _ attribute: String, budget: TimeInterval) -> String? {
         switch copy(element, attribute, budget: budget) {
         case .url(let value)?, .string(let value)?:
@@ -222,7 +236,7 @@ struct AccessibilityCapture<Backend: AccessibilityBackend> {
         // capture budget open to them: Edit mode decides on the selection,
         // and a first message to an app can take tens of milliseconds.
         var focusedElement: Backend.Element?
-        if !fields.isDisjoint(with: [.selection, .caretText]) {
+        if !fields.isDisjoint(with: [.selection, .caretText, .focusedField]) {
             focusedElement = reader.element(app, Self.focusedElement, budget: policy.deadline)
         }
         if fields.contains(.selection) {
@@ -251,6 +265,16 @@ struct AccessibilityCapture<Backend: AccessibilityBackend> {
         }
         if fields.contains(.caretText), let focusedElement {
             result.textBeforeCaret = textBeforeCaret(in: focusedElement, policy: policy, reader: &reader)
+        }
+        if fields.contains(.focusedField), let focusedElement {
+            let role = reader.string(focusedElement, Self.role, budget: policy.readBudget)
+            result.focusedRole = role
+            // Only text boxes are read, and never a password field.
+            if CaretText.isTextBox(role: role),
+               !CaretText.isSecure(role: role, subrole: reader.string(focusedElement, Self.subrole, budget: policy.readBudget)),
+               let value = reader.text(focusedElement, Self.value, budget: policy.valueReadBudget) {
+                result.focusedText = CaretText.fieldText(value)
+            }
         }
         result.complete = reader.complete
         return result
