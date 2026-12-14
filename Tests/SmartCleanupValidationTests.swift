@@ -10,6 +10,8 @@ enum SmartCleanupValidationTests {
         testSelectionTransformsAreUnaffected()
         testAssistantOpeningsThatWereDictated()
         testPartlyDroppedLongDictationIsRejected()
+        testInventedTextIsRejected()
+        testTranslationIsNotComparedWordForWord()
     }
 
     /// People dictate sentences that start like an assistant reply; those
@@ -64,6 +66,48 @@ enum SmartCleanupValidationTests {
         expectAccepted(source + " Let us meet on Wednesday after lunch to go through it.", source: corrected)
         // Short dictations keep the old, looser rule: "um yeah so ship it" -> "Ship it."
         expectAccepted("Ship it.", source: "yeah so ship it")
+    }
+
+    private static let spokenPlan = [
+        "First we should move the import job to the nightly window so it stops colliding with the report run.",
+        "Second the retry logic needs a ceiling because right now a failing partner endpoint is retried forever.",
+        "Third I want the dashboard to show queue depth per tenant instead of one global number.",
+    ].joined(separator: " ")
+
+    /// The model sometimes carries on writing: it answers a question in the
+    /// dictation or elaborates on it. Output up to twice the input used to
+    /// pass, so a passage with dozens of words nobody said was pasted.
+    private static func testInventedTextIsRejected() {
+        let elaborated = spokenPlan + " To implement this, consider adding an exponential backoff strategy with jitter, "
+            + "configuring alerting thresholds through a centralized observability platform, and documenting each "
+            + "migration step in a shared runbook for future maintainers."
+        expectRejected(elaborated, source: spokenPlan)
+        // Real cleanup adds almost nothing: punctuation, a list, a corrected name.
+        expectAccepted(spokenPlan.replacingOccurrences(of: "First we", with: "First, we"), source: spokenPlan)
+        expectAccepted("- " + spokenPlan.replacingOccurrences(of: ". ", with: ".\n- "), source: spokenPlan)
+        expectAccepted(spokenPlan.replacingOccurrences(of: "dashboard", with: "Grafana dashboard"), source: spokenPlan)
+    }
+
+    /// With an output language set the result shares no words with what was
+    /// said, so word-for-word checks would reject every translation.
+    private static func testTranslationIsNotComparedWordForWord() {
+        let translated = "Primero deberíamos mover el trabajo de importación a la ventana nocturna para que deje de "
+            + "chocar con la ejecución del informe. Segundo, la lógica de reintentos necesita un límite porque ahora "
+            + "un endpoint que falla se reintenta para siempre. Tercero, quiero que el panel muestre la profundidad "
+            + "de la cola por inquilino en lugar de un único número global."
+        expect(accepts(translated, source: spokenPlan, translating: true), "a translation is accepted")
+        expect(!accepts(translated, source: spokenPlan, translating: false), "the same text is not cleanup of the original")
+        // Length limits still apply to a translation.
+        expect(!accepts("Sí.", source: spokenPlan, translating: true), "a translation that drops nearly everything is rejected")
+    }
+
+    private static func accepts(_ output: String, source: String, translating: Bool) -> Bool {
+        do {
+            try AppleFoundationModelsPostProcessor.validate(output, source: source, translating: translating)
+            return true
+        } catch {
+            return false
+        }
     }
 
     private static func testSpokenProfanitySurvives() {
