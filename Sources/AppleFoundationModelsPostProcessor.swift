@@ -270,6 +270,13 @@ actor AppleFoundationModelsPostProcessor {
         guardrails: .permissiveContentTransformations
     )
     private var preparedSessions: [UUID: LanguageModelSession] = [:]
+    private var cleanupBudget = SmartCleanupBudget()
+
+    /// Whether a dictation of this length is worth sending to the model, and
+    /// for how long to wait if so.
+    func cleanupDecision(characters: Int) -> SmartCleanupBudget.Decision {
+        cleanupBudget.decision(characters: characters, now: Date())
+    }
 
     func availability() -> SmartCleanupAvailability {
         switch model.availability {
@@ -313,8 +320,15 @@ actor AppleFoundationModelsPostProcessor {
 
         let prompt = Self.cleanupPrompt(for: request)
         let started = ContinuousClock.now
-        let responseText = try await respond(session: session, prompt: prompt, timeout: timeout)
+        let responseText: String
+        do {
+            responseText = try await respond(session: session, prompt: prompt, timeout: timeout)
+        } catch SmartCleanupError.timedOut(let seconds) {
+            cleanupBudget.recordTimeout(now: Date())
+            throw SmartCleanupError.timedOut(seconds)
+        }
         let elapsed = started.duration(to: .now).timeInterval
+        cleanupBudget.recordSuccess(characters: request.transcript.count, elapsed: elapsed)
         var cleaned = Self.normalizeCommandOutput(responseText)
         if let before = request.textBeforeCaret {
             cleaned = Self.stripRepeatedCaretPrefix(cleaned, before: before)
