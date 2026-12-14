@@ -14,6 +14,7 @@ enum StreamingSmartCleanupTests {
         testCancellingStopsTheModelWork()
         testFinishWaitsOnlyBrieflyForAPartInFlight()
         testFinishWaitsForAPartThatIsAboutToComplete()
+        testFinishDoesNotWaitForAPartThatCannotFinishInTime()
         testIdentityCleanupThroughTheCoordinatorReassemblesTheTranscript()
         testASessionIsPrewarmedBeforeEachPartIsNeeded()
         testPartsKeepTheirOwnBudgetPerDictation()
@@ -299,18 +300,38 @@ enum StreamingSmartCleanupTests {
     }
 
     private static func testFinishWaitsOnlyBrieflyForAPartInFlight() {
+        // The part is expected to fit the wait (its estimate is under 2 s)
+        // but the model is slower: release waits no longer than the bound
+        // and uses the part's basic text.
         let recorder = Recorder()
         let coordinator = StreamingSmartCleanup(wakePhrases: nil, minimumToStream: 0, operations: operations(recorder: recorder, delay: .seconds(5)))
         coordinator.provide(context: context)
         feed(dictation(sentenceCount: 12), to: coordinator)
         expect(await_ { await eventually { await recorder.inputs.count == 1 } }, "a part is in flight")
         let started = Date()
-        let result = await_ { await coordinator.finish(waitingAtMost: 0.2) }
+        let result = await_ { await coordinator.finish(waitingAtMost: 2) }
         let waited = Date().timeIntervalSince(started)
-        expect(waited < 0.6, "finish waited \(waited)s, more than its bound")
+        expect(waited >= 1.9 && waited < 2.5, "finish waited \(waited)s, not its bound")
         expectEqual(result?.parts.count, 1, "the in-flight part is still used")
         expect(result?.parts.first?.cleanedByModel == false, "with its basic text")
         expect(await_ { await eventually { await recorder.cancellations == 1 } }, "and its model request is cancelled")
+    }
+
+    private static func testFinishDoesNotWaitForAPartThatCannotFinishInTime() {
+        // Just started, its estimate (well over a second for a few hundred
+        // characters) is longer than the wait: waiting would only make the
+        // release slower than cleaning that text with the tail.
+        let recorder = Recorder()
+        let coordinator = StreamingSmartCleanup(wakePhrases: nil, minimumToStream: 0, operations: operations(recorder: recorder, delay: .seconds(5)))
+        coordinator.provide(context: context)
+        feed(dictation(sentenceCount: 12), to: coordinator)
+        expect(await_ { await eventually { await recorder.inputs.count == 1 } }, "a part is in flight")
+        let started = Date()
+        let result = await_ { await coordinator.finish(waitingAtMost: 0.5) }
+        let waited = Date().timeIntervalSince(started)
+        expect(waited < 0.2, "finish waited \(waited)s for a part that could not finish")
+        expect(result == nil, "the part is dropped so its text joins the tail")
+        expect(await_ { await eventually { await recorder.cancellations == 1 } }, "and its model request is cancelled at once")
     }
 
     private static func testFinishWaitsForAPartThatIsAboutToComplete() {
@@ -319,7 +340,7 @@ enum StreamingSmartCleanupTests {
         coordinator.provide(context: context)
         feed(dictation(sentenceCount: 12), to: coordinator)
         expect(await_ { await eventually { await recorder.inputs.count == 1 } }, "a part is in flight")
-        let result = await_ { await coordinator.finish(waitingAtMost: 1.5) }
+        let result = await_ { await coordinator.finish(waitingAtMost: 2.5) }
         expectEqual(result?.parts.count, 1, "one part")
         expect(result?.parts.first?.cleanedByModel == true, "the part that finished inside the bound is the model's")
     }

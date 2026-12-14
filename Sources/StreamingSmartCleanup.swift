@@ -75,6 +75,8 @@ actor StreamingSmartCleanup {
         let id: Int
         let raw: String
         var basic: String?
+        /// When its model request started, if it has.
+        var modelStartedAt: Date?
         var task: Task<Void, Never>?
     }
 
@@ -144,16 +146,27 @@ actor StreamingSmartCleanup {
 
     // MARK: - Release
 
-    /// Stops cleaning new parts and returns what was cleaned, waiting at most
-    /// `limit` seconds for a part in flight; one still running after that is
-    /// used with its deterministic text. Nil when nothing was streamed or
-    /// streaming was cancelled or ruled out.
+    /// Stops cleaning new parts and returns what was cleaned. A part in
+    /// flight is waited for, at most `limit` seconds, only when the
+    /// dictation's budget expects it to finish in that time; one still
+    /// running after the wait is used with its deterministic text. A part
+    /// not expected to finish in time is cancelled at once and left out, so
+    /// its words join the tail rather than making release wait for nothing.
+    /// Nil when nothing was streamed or streaming was cancelled or ruled out.
     func finish(waitingAtMost limit: TimeInterval) async -> Result? {
         switch phase {
         case .cancelled, .stopped(.wakePhrase), .finishing, .finished:
             return nil
         case .streaming, .stopped:
             phase = .finishing
+        }
+        if let part = inFlight {
+            let characters = (part.basic ?? part.raw).count
+            let elapsed = part.modelStartedAt.map { Date().timeIntervalSince($0) } ?? 0
+            if partBudget.estimatedSeconds(characters: characters) - elapsed > limit {
+                part.task?.cancel()
+                inFlight = nil
+            }
         }
         if inFlight != nil {
             let timer = Task {
@@ -226,6 +239,7 @@ actor StreamingSmartCleanup {
             case .skip(let reason):
                 attempt = .skipped(reason)
             case .run(let timeout):
+                if self.inFlight?.id == id { self.inFlight?.modelStartedAt = Date() }
                 attempt = await operations.smartCleanup(basic, context, precedingPart, timeout)
                 self.record(attempt, characters: basic.count)
             }

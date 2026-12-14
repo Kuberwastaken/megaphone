@@ -46,9 +46,15 @@ struct SmartCleanupBudget {
     private var consecutiveTimeouts = 0
     private var coolingDownUntil: Date?
 
+    /// How long the model is expected to take for this many characters, at
+    /// the speed learned so far.
+    func estimatedSeconds(characters: Int) -> TimeInterval {
+        Self.overhead + Double(characters) * secondsPerCharacter
+    }
+
     func decision(characters: Int, now: Date) -> Decision {
         if let coolingDownUntil, now < coolingDownUntil { return .skip(.modelIsNotKeepingUp) }
-        let estimate = Self.overhead + Double(characters) * secondsPerCharacter
+        let estimate = estimatedSeconds(characters: characters)
         guard estimate <= Self.longestWait else { return .skip(.tooLongToFinishInTime) }
         return .run(timeout: Swift.min(Self.longestWait, Swift.max(Self.shortestWait, estimate * Self.headroom)))
     }
@@ -59,7 +65,7 @@ struct SmartCleanupBudget {
     /// the release ceiling and at most `longestWaitWhileSpeaking`.
     func decisionWhileSpeaking(characters: Int, now: Date) -> Decision {
         if let coolingDownUntil, now < coolingDownUntil { return .skip(.modelIsNotKeepingUp) }
-        let estimate = Self.overhead + Double(characters) * secondsPerCharacter
+        let estimate = estimatedSeconds(characters: characters)
         guard estimate <= Self.longestWaitWhileSpeaking else { return .skip(.tooLongToFinishInTime) }
         return .run(timeout: Swift.min(Self.longestWaitWhileSpeaking, Swift.max(Self.longestWait, estimate * 3)))
     }

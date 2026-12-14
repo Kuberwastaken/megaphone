@@ -13,6 +13,15 @@ enum SmartCleanupBudgetTests {
         testWhileSpeakingAPartGetsMoreTimeThanARelease()
         testWhileSpeakingTheCoolDownIsStillRespected()
         testWhileSpeakingAPartTooLongEvenForThatIsSkipped()
+        testTheEstimateFollowsTheLearnedSpeed()
+    }
+
+    private static func testTheEstimateFollowsTheLearnedSpeed() {
+        var budget = SmartCleanupBudget()
+        let fresh = budget.estimatedSeconds(characters: 350)
+        expect(fresh > 1 && fresh < 1.6, "about a second for 350 characters at the assumed speed (\(fresh))")
+        for _ in 0..<8 { budget.recordSuccess(characters: 350, elapsed: 3.0) }
+        expect(budget.estimatedSeconds(characters: 350) > fresh * 1.5, "a slow model raises the estimate")
     }
 
     private static func testWhileSpeakingAPartGetsMoreTimeThanARelease() {
