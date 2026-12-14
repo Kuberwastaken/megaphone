@@ -1412,6 +1412,11 @@ struct DictionarySettingsView: View {
                                 .help("Use this pack in every app, not only the ones it matches")
                             }
                         }
+                        Divider()
+                        Toggle("Fix misheard terms in dictation", isOn: $appState.misheardTermCorrectionEnabled)
+                        Text("Rewrites a word only when it is clearly one of your own Dictionary words or an active pack term \u{2014} \u{201C}fresh disk\u{201D} becomes \u{201C}Freshdesk\u{201D}. Correctly spelled words are never changed, words Megaphone learned by itself are never used as replacements, and Exact mode is left untouched.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
 
