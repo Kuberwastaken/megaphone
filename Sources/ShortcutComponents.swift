@@ -201,17 +201,17 @@ private struct ShortcutPresetRow: View {
         Button(action: action) {
             HStack {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(isSelected ? .blue : .secondary)
+                    .foregroundStyle(isSelected ? .primary : .secondary)
                 Text(title)
                     .foregroundStyle(.primary)
                 Spacer()
             }
             .padding(12)
-            .background(isSelected ? Color.blue.opacity(0.1) : Color(nsColor: .controlBackgroundColor))
-            .cornerRadius(8)
+            .background(Color.primary.opacity(isSelected ? 0.14 : 0.06))
+            .cornerRadius(12)
             .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(isSelected ? Color.blue : Color.clear, lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(Color.primary.opacity(isSelected ? 0.6 : 0), lineWidth: 1.5)
             )
         }
         .buttonStyle(.plain)
@@ -234,7 +234,7 @@ struct MouseDictationButtonRow: View {
             HStack(alignment: .center, spacing: 10) {
                 HStack(alignment: .center, spacing: 10) {
                     Image(systemName: "computermouse")
-                        .foregroundStyle(isCapturing ? .blue : .secondary)
+                        .foregroundStyle(isCapturing ? .primary : .secondary)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(MouseDictationButton.displayName(for: appState.mouseDictationButton))
@@ -248,11 +248,11 @@ struct MouseDictationButtonRow: View {
                     Spacer()
                 }
                 .padding(12)
-                .background(isCapturing ? Color.blue.opacity(0.1) : Color(nsColor: .controlBackgroundColor))
-                .cornerRadius(8)
+                .background(Color.primary.opacity(isCapturing ? 0.14 : 0.06))
+                .cornerRadius(12)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(isCapturing ? Color.blue : Color.clear, lineWidth: 1.5)
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(Color.primary.opacity(isCapturing ? 0.6 : 0), lineWidth: 1.5)
                 )
 
                 Button(isCapturing ? "Cancel" : "Change…") {
@@ -262,7 +262,6 @@ struct MouseDictationButtonRow: View {
                         startCapture()
                     }
                 }
-                .buttonStyle(.bordered)
             }
 
             if isCapturing {
@@ -271,7 +270,7 @@ struct MouseDictationButtonRow: View {
                     systemImage: "computermouse"
                 )
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.blue)
+                .foregroundStyle(.primary)
             }
         }
         .onChange(of: appState.isMouseDictationEnabled) { _, enabled in
@@ -330,7 +329,7 @@ private struct ShortcutCaptureRow: View {
                 } label: {
                     HStack(alignment: .center, spacing: 10) {
                         Image(systemName: isSelected ? "checkmark.circle.fill" : (savedBinding == nil ? "plus.circle" : "circle"))
-                            .foregroundStyle(isSelected ? .blue : .secondary)
+                            .foregroundStyle(isSelected ? .primary : .secondary)
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text(displayedBindingName)
@@ -344,11 +343,11 @@ private struct ShortcutCaptureRow: View {
                         Spacer()
                     }
                     .padding(12)
-                    .background(isSelected ? Color.blue.opacity(0.1) : Color(nsColor: .controlBackgroundColor))
-                    .cornerRadius(8)
+                    .background(Color.primary.opacity(isSelected ? 0.14 : 0.06))
+                    .cornerRadius(12)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(isSelected ? Color.blue : Color.clear, lineWidth: 1.5)
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(Color.primary.opacity(isSelected ? 0.6 : 0), lineWidth: 1.5)
                     )
                 }
                 .buttonStyle(.plain)
@@ -361,7 +360,6 @@ private struct ShortcutCaptureRow: View {
                         startCapture()
                     }
                 }
-                .buttonStyle(.bordered)
 
                 if isCapturing {
                     Button("Cancel") {
@@ -379,7 +377,7 @@ private struct ShortcutCaptureRow: View {
                     systemImage: "keyboard"
                 )
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.blue)
+                    .foregroundStyle(.primary)
             }
         }
         .onDisappear {
