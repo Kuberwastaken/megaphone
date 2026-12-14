@@ -137,7 +137,10 @@ TEST_APP_SOURCES = \
 	Sources/TermCorrector.swift \
 	Sources/SmartCleanupBudget.swift \
 	Sources/AccidentalTap.swift \
-	Sources/ContextPackStore.swift
+	Sources/ContextPackStore.swift \
+	Sources/Meetings/MeetingNoteWindows.swift \
+	Sources/Meetings/MeetingNoteGrounding.swift \
+	Sources/Meetings/MeetingNotesPipeline.swift
 TEST_SOURCES = $(shell find Tests -name '*.swift' -type f | LC_ALL=C sort)
 
 test: $(TEST_RUNNER)

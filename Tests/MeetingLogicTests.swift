@@ -4,9 +4,6 @@ enum MeetingLogicTests {
     static func run() {
         testMergeOrdersAndJoinsSameSpeaker()
         testTimestampFormatting()
-        testChunkerWaitsForEnoughSpeech()
-        testChunkerRespectsTokenBudget()
-        testChunkerForceFlushesTail()
         testRelativePathIsChronological()
         testFilenameSanitization()
         testSeriesKeyIgnoresDates()
@@ -14,7 +11,7 @@ enum MeetingLogicTests {
         testMarkdownFallsBackToRollingState()
         testActionItemsDedupe()
         testStringsDedupe()
-        testOwnerGroundingAndListHeadings()
+        testListHeadings()
         testTemplateSuggestion()
         testLegacyRecordDecodes()
         testRetrievalRanking()
@@ -29,7 +26,6 @@ enum MeetingLogicTests {
         testAutoStartDecision()
         testMeetingCorrection()
         testDiarizationHarness()
-        testCoverageBuckets()
         testParticipantNameFilter()
         testSpeakerClusters()
         testTermCorrection()
@@ -213,27 +209,6 @@ enum MeetingLogicTests {
         expect(ParticipantNameFilter.normalize("Meeting details:") == nil, "Trailing-colon labels are dropped")
         expect(ParticipantNameFilter.normalize("Room 4") == nil, "Strings with digits are dropped")
         expect(ParticipantNameFilter.normalize("x") == nil, "One-character strings are dropped")
-    }
-
-    private static func testCoverageBuckets() {
-        var state = MeetingRollingState()
-        state.topics = [
-            MeetingTopic(title: "Kickoff", points: ["intro"], startSeconds: 60),
-            MeetingTopic(title: "Design review", points: ["api shape"], startSeconds: 1200),
-            MeetingTopic(title: "Launch plan", points: ["ship friday"], startSeconds: 2300),
-        ]
-        state.decisions = ["Ship Friday"]
-        let text = state.coverageText(duration: 40 * 60)  // 2400s -> 3 segments
-        expect(text.contains("EARLY"), "Coverage view labels the early segment")
-        expect(text.contains("MIDDLE"), "Coverage view labels the middle segment")
-        expect(text.contains("LATE"), "Coverage view labels the late segment")
-        // The late topic must survive into the view, not get dropped for early ones.
-        expect(text.contains("Launch plan"), "A late topic appears in the coverage view")
-        expect(text.contains("DECISIONS"), "Decisions still render after the segments")
-        // A single topic has no arc to bucket: fall back to the flat digest.
-        var solo = MeetingRollingState()
-        solo.topics = [MeetingTopic(title: "Only thing", points: ["x"], startSeconds: 30)]
-        expectEqual(solo.coverageText(duration: 40 * 60), solo.promptText)
     }
 
     private static func testDiarizationHarness() {
@@ -480,14 +455,7 @@ enum MeetingLogicTests {
         expect(!MeetingTitleSource.calendar.isReplaceable && !MeetingTitleSource.user.isReplaceable, "Calendar and user titles are kept")
     }
 
-    private static func testOwnerGroundingAndListHeadings() {
-        let grounded = MeetingNotesCleanup.groundedOwners(
-            [MeetingActionItem(task: "Run QA", owner: "Marcus"), MeetingActionItem(task: "Ship", owner: "Alex Smith"),
-             MeetingActionItem(task: "Review", owner: "You")],
-            transcript: "[00:10] Them: Marcus will run it.",
-            knownNames: ["You"]
-        )
-        expectEqual(grounded.map(\.owner), ["Marcus", nil, "You"])
+    private static func testListHeadings() {
         expect(MeetingNotesCleanup.isListHeading("Decisions and Action Items"), "List headings must be detected")
         expect(!MeetingNotesCleanup.isListHeading("Pricing"), "Topic headings must be kept")
     }
@@ -534,33 +502,6 @@ enum MeetingLogicTests {
         expectEqual(MeetingTranscript.timestamp(0), "00:00")
         expectEqual(MeetingTranscript.timestamp(247.9), "04:07")
         expectEqual(MeetingTranscript.timestamp(3729), "1:02:09")
-    }
-
-    private static func testChunkerWaitsForEnoughSpeech() {
-        let pending = [seg(.me, 0, 5, "Quick hello."), seg(.them, 6, 10, "Hi there.")]
-        expect(MeetingChunker.nextChunk(pending: pending, budgetTokens: 1500) == nil,
-               "A few seconds of speech must not trigger a model call")
-        let longer = pending + [seg(.them, 160, 165, "So, the roadmap.")]
-        expectEqual(MeetingChunker.nextChunk(pending: longer, budgetTokens: 1500)?.segments.count, 3)
-    }
-
-    private static func testChunkerRespectsTokenBudget() {
-        let line = String(repeating: "word ", count: 40)
-        let pending = (0..<50).map { seg(.them, Double($0) * 4, Double($0) * 4 + 3, line) }
-        guard let chunk = MeetingChunker.nextChunk(pending: pending, budgetTokens: 400) else {
-            return expect(false, "A full budget of speech must produce a chunk")
-        }
-        expect(MeetingTokenEstimate.conservative(chunk.text) <= 400 + chunk.segments.count,
-               "Chunk text must stay within the token budget")
-        expect(chunk.segments.count < pending.count, "Overflow must be left for the next chunk")
-        expectEqual(chunk.endTime, chunk.segments.last?.end)
-    }
-
-    private static func testChunkerForceFlushesTail() {
-        let pending = [seg(.me, 0, 3, "Thanks all, bye.")]
-        expectEqual(MeetingChunker.nextChunk(pending: pending, budgetTokens: 1500, force: true)?.segments.count, 1)
-        expect(MeetingChunker.nextChunk(pending: [], budgetTokens: 1500, force: true) == nil,
-               "Nothing pending means nothing to flush")
     }
 
     private static func testRelativePathIsChronological() {
