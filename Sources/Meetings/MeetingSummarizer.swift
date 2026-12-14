@@ -106,10 +106,11 @@ actor MeetingSummarizer: MeetingWindowMapping, MeetingNotesReducing {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            // The model service is busy (it reports this as a bare system
-            // error after a burst of calls): wait briefly, try once more.
-            try await Task.sleep(for: .seconds(3))
-            return try await structuredWindow(prompt: prompt, instructions: instructions, schema: schema)
+            // A bare model-service error (ModelManagerError 1032) that
+            // repeats for the same stretch of transcript in structured mode
+            // but not in plain text: take the plain-text route.
+            os_log(.info, log: meetingSummaryLog, "window fell back to plain text after a service error")
+            return try await textWindow(prompt: prompt, instructions: instructions, request: request)
         }
     }
 
