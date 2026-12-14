@@ -1,0 +1,263 @@
+import Foundation
+
+/// Cleans the finished sentences of a long dictation while the user is still
+/// speaking, so only the last bit is left for the model on release.
+///
+/// Speech arrives at about 15 characters a second and the on-device model
+/// rewrites at roughly 300, so each completed chunk is usually cleaned long
+/// before the next one is ready. One dictation owns one instance. Finalized
+/// text from the recogniser goes in through `receive(_:)`; once the app
+/// context has arrived (`provide(context:)`), chunks from
+/// `SmartCleanupChunker` are cleaned strictly in order, one at a time, each
+/// in a fresh model session: the deterministic pass first, then the model.
+/// A part whose model cleanup fails, is rejected, or times out keeps its own
+/// deterministic text — never nothing.
+///
+/// On release, `finish(waitingAtMost:)` returns what was cleaned; the caller
+/// checks it against the final transcript and cleans the remaining tail the
+/// usual way. `cancel()` abandons everything, including model work in flight.
+actor StreamingSmartCleanup {
+    struct Operations: Sendable {
+        /// Whether the on-device model can be used at all right now.
+        var isAvailable: @Sendable () async -> Bool
+        /// The deterministic pass for one part's raw text.
+        var basicCleanup: @Sendable (_ raw: String, _ context: AppContext) async -> String
+        /// One model request, in a fresh session, within the cleanup budget.
+        var smartCleanup: @Sendable (_ input: String, _ context: AppContext, _ textBeforeCaret: String?) async -> SmartCleanupAttempt
+    }
+
+    struct WakePhrases: Sendable {
+        let plainMegaphoneEnabled: Bool
+    }
+
+    struct Part: Sendable, Equatable {
+        /// The recogniser's text for this part, exactly as received.
+        let raw: String
+        /// The model's cleanup, or the deterministic text when it fell back;
+        /// final enforcement has not been applied yet.
+        let output: String
+        let cleanedByModel: Bool
+        let prompt: String
+    }
+
+    struct Result: Sendable {
+        let parts: [Part]
+        /// What the text cleaned on release continues.
+        var textBeforeTail: String? { parts.last?.output }
+    }
+
+    enum StopReason: Equatable, Sendable {
+        /// The dictation opens with a wake phrase: it is a command.
+        case wakePhrase
+        case modelUnavailable
+        /// A timeout or a budget cool-down: stop adding to the model's load.
+        case modelNotKeepingUp
+    }
+
+    private enum Phase: Equatable {
+        case streaming
+        case stopped(StopReason)
+        case finishing
+        case finished
+        case cancelled
+    }
+
+    private struct InFlight {
+        let id: Int
+        let raw: String
+        var basic: String?
+        var task: Task<Void, Never>?
+    }
+
+    private let operations: Operations
+    private let wakePhrases: WakePhrases?
+    private let inbox = Inbox()
+    private var chunker = SmartCleanupChunker()
+    private var context: AppContext?
+    private var completed: [Part] = []
+    private var inFlight: InFlight?
+    private var nextPartID = 0
+    private var phase = Phase.streaming
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    /// - Parameter wakePhrases: nil when wake commands are off, so no
+    ///   opening counts as one.
+    init(wakePhrases: WakePhrases?, operations: Operations) {
+        self.wakePhrases = wakePhrases
+        self.operations = operations
+    }
+
+    // MARK: - Input (any thread)
+
+    /// The next finalized piece of transcript. Pieces must be passed in the
+    /// order the recogniser produced them; they are processed in that order.
+    nonisolated func receive(_ text: String) {
+        inbox.append(text)
+        Task { await self.drainInbox() }
+    }
+
+    /// The app context captured at recording start. Nothing is cleaned until
+    /// it arrives, so parts get the same context the release path uses.
+    nonisolated func provide(context: AppContext) {
+        inbox.setContext(context)
+        Task { await self.drainInbox() }
+    }
+
+    /// Abandons this dictation's streamed cleanup, cancelling model work.
+    nonisolated func cancel() {
+        Task { await self.cancelNow() }
+    }
+
+    // MARK: - Release
+
+    /// Stops cleaning new parts and returns what was cleaned, waiting at most
+    /// `limit` seconds for a part in flight; one still running after that is
+    /// used with its deterministic text. Nil when nothing was streamed or
+    /// streaming was cancelled or ruled out.
+    func finish(waitingAtMost limit: TimeInterval) async -> Result? {
+        switch phase {
+        case .cancelled, .stopped(.wakePhrase), .finishing, .finished:
+            return nil
+        case .streaming, .stopped:
+            phase = .finishing
+        }
+        if inFlight != nil {
+            let timer = Task {
+                try? await Task.sleep(for: .seconds(limit))
+                self.resumeWaiters()
+            }
+            await withCheckedContinuation { waiters.append($0) }
+            timer.cancel()
+        }
+        guard phase == .finishing else { return nil }
+        phase = .finished
+        var parts = completed
+        if let inFlight {
+            inFlight.task?.cancel()
+            if let basic = inFlight.basic {
+                parts.append(Part(raw: inFlight.raw, output: basic, cleanedByModel: false, prompt: ""))
+            }
+            // Without even its deterministic text the part is left out, and
+            // its words become part of the tail.
+            self.inFlight = nil
+        }
+        return parts.isEmpty ? nil : Result(parts: parts)
+    }
+
+    /// Parts completed so far, for observation.
+    var partsSoFar: [Part] { completed }
+
+    // MARK: - Work
+
+    private func drainInbox() {
+        let (texts, newContext) = inbox.takeAll()
+        for text in texts { chunker.append(text) }
+        if context == nil, let newContext { context = newContext }
+        startNextPartIfReady()
+    }
+
+    private func startNextPartIfReady() {
+        guard phase == .streaming, inFlight == nil, let context else { return }
+        if chunker.handedOut.isEmpty, let wakePhrases, WakePhraseMatcher.detect(
+            in: chunker.pending,
+            plainMegaphoneEnabled: wakePhrases.plainMegaphoneEnabled
+        ) != nil {
+            phase = .stopped(.wakePhrase)
+            return
+        }
+        guard let raw = chunker.nextChunk() else { return }
+        let id = nextPartID
+        nextPartID += 1
+        let textBeforeCaret = completed.last?.output ?? context.textBeforeCaret
+        let operations = operations
+        inFlight = InFlight(id: id, raw: raw)
+        inFlight?.task = Task {
+            guard await operations.isAvailable() else {
+                self.abandonPart(id, because: .modelUnavailable)
+                return
+            }
+            let basic = await operations.basicCleanup(raw, context)
+            guard self.recordBasic(basic, forPart: id) else { return }
+            let attempt = await operations.smartCleanup(basic, context, textBeforeCaret)
+            self.completePart(id, with: attempt)
+        }
+    }
+
+    private func recordBasic(_ basic: String, forPart id: Int) -> Bool {
+        guard inFlight?.id == id, phase == .streaming || phase == .finishing else { return false }
+        inFlight?.basic = basic
+        return true
+    }
+
+    private func completePart(_ id: Int, with attempt: SmartCleanupAttempt) {
+        guard let part = inFlight, part.id == id, let basic = part.basic,
+              phase == .streaming || phase == .finishing else { return }
+        inFlight = nil
+        switch attempt {
+        case .cleaned(let text, let prompt, _):
+            completed.append(Part(raw: part.raw, output: text, cleanedByModel: true, prompt: prompt))
+        case .skipped(let reason):
+            completed.append(Part(raw: part.raw, output: basic, cleanedByModel: false, prompt: ""))
+            if reason == .modelIsNotKeepingUp { stop(.modelNotKeepingUp) }
+        case .failed(_, let modelIsStruggling):
+            completed.append(Part(raw: part.raw, output: basic, cleanedByModel: false, prompt: ""))
+            if modelIsStruggling { stop(.modelNotKeepingUp) }
+        }
+        resumeWaiters()
+        startNextPartIfReady()
+    }
+
+    /// Drops the part in flight entirely — its text goes to the tail.
+    private func abandonPart(_ id: Int, because reason: StopReason) {
+        guard inFlight?.id == id else { return }
+        inFlight = nil
+        stop(reason)
+        resumeWaiters()
+    }
+
+    private func stop(_ reason: StopReason) {
+        if phase == .streaming { phase = .stopped(reason) }
+    }
+
+    private func cancelNow() {
+        phase = .cancelled
+        inFlight?.task?.cancel()
+        inFlight = nil
+        resumeWaiters()
+    }
+
+    private func resumeWaiters() {
+        let waiting = waiters
+        waiters.removeAll()
+        for waiter in waiting { waiter.resume() }
+    }
+}
+
+/// Hands text and context from any thread to the actor in arrival order:
+/// whichever drain runs first takes everything queued so far.
+private final class Inbox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var texts: [String] = []
+    private var context: AppContext?
+
+    func append(_ text: String) {
+        lock.lock()
+        texts.append(text)
+        lock.unlock()
+    }
+
+    func setContext(_ context: AppContext) {
+        lock.lock()
+        self.context = context
+        lock.unlock()
+    }
+
+    func takeAll() -> ([String], AppContext?) {
+        lock.lock()
+        defer { lock.unlock() }
+        let taken = (texts, context)
+        texts.removeAll()
+        context = nil
+        return taken
+    }
+}
