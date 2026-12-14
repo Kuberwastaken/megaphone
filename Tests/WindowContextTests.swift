@@ -23,6 +23,7 @@ enum WindowContextTests {
         testWindowTitleFlattening()
         testCaptureBudget()
         testAppContextFromSnapshot()
+        testDocumentURLForContextPacks()
     }
 
     // MARK: BrowserTitle
@@ -458,6 +459,29 @@ enum WindowContextTests {
         expect(fallback.selectedText == nil && fallback.textBeforeCaret == nil, "Fallback carries no text")
         expectEqual(fallback.currentActivity, "fallback")
         expectEqual(AppContextService.windowOnlyContext(from: untitled, currentActivity: "x").windowTitle, nil)
+    }
+
+    // MARK: URL-scoped context packs
+
+    private static func testDocumentURLForContextPacks() {
+        let snapshot = WindowContextSnapshot(
+            capturedAt: Date(timeIntervalSince1970: 1_000),
+            bundleIdentifier: "org.mozilla.firefox",
+            processIdentifier: 7,
+            documentURL: "tracker.example.com/team/issue-1"
+        )
+        let now = Date(timeIntervalSince1970: 1_060)
+        expectEqual(AppContextService.documentURL(from: snapshot, forBundleID: "org.mozilla.firefox", now: now), "tracker.example.com/team/issue-1")
+        expect(AppContextService.documentURL(from: snapshot, forBundleID: "com.google.Chrome", now: now) == nil, "Another app's URL never applies")
+        expect(AppContextService.documentURL(from: snapshot, forBundleID: nil, now: now) == nil, "Unknown app")
+        expect(AppContextService.documentURL(from: nil, forBundleID: "org.mozilla.firefox", now: now) == nil, "No capture yet")
+        let stale = Date(timeIntervalSince1970: 1_000 + AppContextService.documentURLMaxAge + 1)
+        expect(AppContextService.documentURL(from: snapshot, forBundleID: "org.mozilla.firefox", now: stale) == nil, "Stale capture")
+
+        // A scheme-less address-bar URL still activates a URL-scoped pack.
+        let tracker = ContextPack(id: "tracker", name: "Tracker", terms: ["backlog"], urlPatterns: ["*.example.com"])
+        let packs = PackResolver.packs(forApp: "org.mozilla.firefox", url: "tracker.example.com/team/issue-1", enabledPacks: [tracker])
+        expectEqual(packs.map(\.id), ["tracker"])
     }
 
     // MARK: Helpers

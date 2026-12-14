@@ -89,6 +89,18 @@ final class AppContextService {
         )
     }
 
+    /// How long a page URL from an earlier capture stays usable for the
+    /// same app: long enough to cover one dictation session.
+    static let documentURLMaxAge: TimeInterval = 600
+
+    /// The page URL from `snapshot` when it was captured from the app with
+    /// `bundleID` recently enough; never another app's URL.
+    static func documentURL(from snapshot: WindowContextSnapshot?, forBundleID bundleID: String?, now: Date = Date()) -> String? {
+        guard let bundleID, let snapshot, snapshot.bundleIdentifier == bundleID,
+              now.timeIntervalSince(snapshot.capturedAt) <= documentURLMaxAge else { return nil }
+        return snapshot.documentURL
+    }
+
     static func localActivity(
         appName: String?,
         bundleIdentifier: String?,

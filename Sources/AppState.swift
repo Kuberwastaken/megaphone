@@ -396,8 +396,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
         // packs active for whatever app they're dictating into (software pack
         // in VS Code, design in Figma…), so jargon is right before it's
         // misheard — not only in meetings.
+        // The page URL comes from the latest capture (the hotkey's, just
+        // before recording starts) rather than a blocking read here.
         let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        let packs = ContextPackStore.shared.resolved(forApp: bundleID)
+        let packs = ContextPackStore.shared.resolved(forApp: bundleID, url: AppContextService.recentDocumentURL(forBundleID: bundleID))
         let dictionary = DictionaryStore.shared
         var terms = PackResolver.biasingTerms(
             manual: dictionary.activeManualTerms,
@@ -440,7 +442,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let (aliased, userTerms, packTerms, unknown, everydayTerms) = await MainActor.run {
             () -> (String, [String], [String], Set<String>, Set<String>) in
             let userTerms = DictionaryStore.shared.activeManualTerms
-            let packs = ContextPackStore.shared.resolved(forApp: bundleID)
+            let packs = ContextPackStore.shared.resolved(forApp: bundleID, url: AppContextService.recentDocumentURL(forBundleID: bundleID))
             let aliased = TranscriptTidier.apply(
                 corrections: PackResolver.aliasCorrections(
                     packs: packs,

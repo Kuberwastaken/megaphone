@@ -3,10 +3,6 @@ import Foundation
 /// Capture entry points, all served by `WindowContextProvider`: the
 /// Accessibility reads run on its queue, never on the caller's thread.
 extension AppContextService {
-    /// How long a page URL from an earlier capture stays usable for the
-    /// same app: long enough to cover one dictation session.
-    static let documentURLMaxAge: TimeInterval = 600
-
     /// Selection and window for the hotkey. Waits at most ~180 ms for the
     /// provider and otherwise returns the app's identity alone.
     func collectSelectionSnapshot() -> AppSelectionSnapshot {
@@ -36,9 +32,6 @@ extension AppContextService {
     /// The page URL from the most recent capture of the app with
     /// `bundleID`, without reading the screen again.
     static func recentDocumentURL(forBundleID bundleID: String?) -> String? {
-        guard let bundleID,
-              let snapshot = WindowContextProvider.shared.latestSnapshot(maxAge: documentURLMaxAge),
-              snapshot.bundleIdentifier == bundleID else { return nil }
-        return snapshot.documentURL
+        documentURL(from: WindowContextProvider.shared.latestSnapshot(maxAge: documentURLMaxAge), forBundleID: bundleID)
     }
 }
