@@ -11,6 +11,49 @@ enum PrecedingDictationTests {
         testCasingFollowsThePreviousPart()
         testThePromptHintsAtThePreviousPartWithoutForbiddingRepetition()
         testSettingsCarryThePreviousPartSeparately()
+        testAPartAfterAListOrColonStillBeginsASentence()
+        testThePromptAlwaysSaysNewSentenceAfterThePreviousPart()
+    }
+
+    /// The chunker only cuts at sentence ends, so a later part always begins
+    /// a sentence — even when the previous part was cleaned into a list, or
+    /// ends in a colon or without its final period.
+    private static let previousPartsNotEndingInAPeriod = [
+        "Here is what we need before we leave on Friday.\n\n- Oat milk\n- Coffee beans\n- Paper towels",
+        "The steps for the release are:\n1. Freeze the branch\n2. Tag the build",
+        "There are two things to sort out first:",
+        "We spent the morning on the import job and it is finally running",
+    ]
+
+    private static func testAPartAfterAListOrColonStillBeginsASentence() {
+        for previous in previousPartsNotEndingInAPeriod {
+            let part = "It would also be good if it fits in one bag."
+            let kept = try? AppleFoundationModelsPostProcessor.finishCleanup(
+                part, for: request(transcript: part, precedingDictation: previous)
+            )
+            expectEqual(kept, part, "the capital the model kept stays after: \(previous.suffix(20).debugDescription)")
+            let restored = try? AppleFoundationModelsPostProcessor.finishCleanup(
+                "it would also be good if it fits in one bag.",
+                for: request(transcript: "It would also be good if it fits in one bag", precedingDictation: previous)
+            )
+            expectEqual(restored, part, "a capital the model dropped is restored after: \(previous.suffix(20).debugDescription)")
+        }
+        // Real caret text that continues a sentence keeps its behaviour.
+        let midSentence = try? AppleFoundationModelsPostProcessor.finishCleanup(
+            "Definitely ship it.",
+            for: request(transcript: "definitely ship it", textBeforeCaret: "I think we should")
+        )
+        expectEqual(midSentence, "definitely ship it.", "after caret text mid-sentence the first word is lowercased")
+    }
+
+    private static func testThePromptAlwaysSaysNewSentenceAfterThePreviousPart() {
+        for previous in previousPartsNotEndingInAPeriod {
+            let prompt = AppleFoundationModelsPostProcessor.cleanupPrompt(
+                for: request(transcript: "It would also be good.", precedingDictation: previous)
+            )
+            expect(prompt.contains("capitalize its first word"), "new-sentence directive after: \(previous.suffix(20).debugDescription)")
+            expect(!prompt.contains("start lowercase"), "never the mid-sentence directive after: \(previous.suffix(20).debugDescription)")
+        }
     }
 
     private static func request(transcript: String, textBeforeCaret: String? = nil, precedingDictation: String? = nil) -> SmartCleanupRequest {

@@ -854,10 +854,11 @@ actor AppleFoundationModelsPostProcessor {
         } else if let rawPreceding = request.precedingDictation {
             let preceding = Self.singleLine(rawPreceding).suffix(240)
             if !preceding.isEmpty {
-                let directive = caretContinuesSentence(rawPreceding)
-                    ? "the transcript continues it mid-sentence: start lowercase, no leading period, match its flow"
-                    : "it ends a sentence, so the transcript begins a new sentence: capitalize its first word (“the deploy failed” becomes “The deploy failed”)"
-                hints.append("The transcript continues this earlier text of the same dictation, already written: \"\(preceding)\" — \(directive).")
+                // Parts are cut only at sentence ends, so the transcript always
+                // begins a sentence — even when the earlier part was cleaned
+                // into a list or ends in a colon, where the caret test above
+                // would read "mid-sentence".
+                hints.append("The transcript continues this earlier text of the same dictation, already written: \"\(preceding)\" — the transcript begins a new sentence: capitalize its first word (“the deploy failed” becomes “The deploy failed”).")
             }
         }
         if !request.contextSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -953,9 +954,17 @@ actor AppleFoundationModelsPostProcessor {
     /// own transcript used the word in lowercase, so proper nouns and "I"
     /// keep their capitals.
     static func harmonizeCaseWithCaretContext(_ text: String, request: SmartCleanupRequest) -> String {
-        guard let before = request.textBeforeCaret ?? request.precedingDictation,
-              !before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let first = text.first else {
+        guard let first = text.first else { return text }
+        let before: String
+        if let caret = request.textBeforeCaret, !caret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            before = caret
+        } else if let preceding = request.precedingDictation,
+                  !preceding.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // A later part of a long dictation always begins a sentence, so
+            // it is only ever capitalized, never lowercased, whatever the
+            // previous part ends with (a list, a colon, a dropped period).
+            return capitalizingFirstWord(text)
+        } else {
             return text
         }
 
@@ -970,7 +979,11 @@ actor AppleFoundationModelsPostProcessor {
             return first.lowercased() + text.dropFirst()
         }
 
-        guard first.isLowercase else { return text }
+        return capitalizingFirstWord(text)
+    }
+
+    private static func capitalizingFirstWord(_ text: String) -> String {
+        guard let first = text.first, first.isLowercase else { return text }
         // A mixed-case first word ("iPhone") is deliberate; leave it alone.
         let firstWord = text.prefix(while: { $0.isLetter || $0 == "'" || $0 == "’" })
         guard firstWord.dropFirst().allSatisfy({ !$0.isUppercase }) else { return text }
