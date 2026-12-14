@@ -14,6 +14,8 @@ enum AccessibilityCaptureTests {
         testSlowSelectionGetsTheWholeBudget()
         testSlowLaterReadKeepsTheSelection()
         testHungSelectionIsUnknown()
+        testFastFailureMeansNoSelectionNotUnknown()
+        testLiveErrorMapping()
         testBackgroundPolicyWaitsForSlowReads()
         testSelectionChangeWhenTextIsStillBeforeCaret()
         testSelectionChangeSkippedWhenGateCancelled()
@@ -195,6 +197,49 @@ enum AccessibilityCaptureTests {
         empty.answers["\(field).AXSelectedText"] = nil
         let none = capture(empty, .hotkey)
         expect(none.selectedText == nil && none.selectionKnown, "An answered empty selection is known")
+    }
+
+    private static func testFastFailureMeansNoSelectionNotUnknown() {
+        // Apps that fail Accessibility reads at once (still launching, no
+        // Accessibility server, many Electron and Java apps) cannot report a
+        // selection: that is "nothing selected", the way main treated it.
+        let failing = responsiveBrowser()
+        failing.fail(app, "AXFocusedUIElement", cost: 0.001)
+        failing.fail(app, "AXSelectedText", cost: 0.001)
+        let result = capture(failing, .hotkey)
+        expect(result.selectedText == nil && result.selectionKnown, "A fast failure is a known empty selection")
+        expect(!result.complete, "The capture still reports the failure")
+
+        let disabled = responsiveBrowser()
+        disabled.answers["\(app).AXFocusedUIElement"] = FakeAX.Answer(outcome: .disabled, cost: 0.001)
+        let off = capture(disabled, .hotkey)
+        expect(off.selectedText == nil && off.selectionKnown, "Accessibility not implemented is a known empty selection")
+
+        let selectionFails = responsiveBrowser()
+        selectionFails.fail(field, "AXSelectedText", cost: 0.001)
+        selectionFails.fail(app, "AXSelectedText", cost: 0.001)
+        expect(capture(selectionFails, .hotkey).selectionKnown, "A selected-text read that fails fast is known")
+
+        // Only running out of time makes it unknown.
+        let slow = responsiveBrowser()
+        slow.fail(field, "AXSelectedText", cost: 30)
+        expect(!capture(slow, .hotkey).selectionKnown, "A selection read that times out is unknown")
+    }
+
+    private static func testLiveErrorMapping() {
+        expect(AXErrorMapping.readOutcomeKind(.noValue) == .absent, "No value is an answer")
+        expect(AXErrorMapping.readOutcomeKind(.attributeUnsupported) == .absent, "Unsupported is an answer")
+        expect(AXErrorMapping.readOutcomeKind(.parameterizedAttributeUnsupported) == .absent, "Unsupported is an answer")
+        expect(AXErrorMapping.readOutcomeKind(.apiDisabled) == .disabled, "API disabled")
+        expect(AXErrorMapping.readOutcomeKind(.notImplemented) == .disabled, "Not implemented")
+        // Timed out and failed-fast share one code; the reader tells them
+        // apart by elapsed time (see the fake-backend tests).
+        expect(AXErrorMapping.readOutcomeKind(.cannotComplete) == .failed, "Cannot complete")
+        expect(AXErrorMapping.readOutcomeKind(.invalidUIElement) == .failed, "Element gone")
+        expect(AXErrorMapping.readOutcomeKind(.failure) == .failed, "Generic failure")
+        expect(AXErrorMapping.writeOutcome(.success) == .success, "Write success")
+        expect(AXErrorMapping.writeOutcome(.apiDisabled) == .disabled, "Write disabled")
+        expect(AXErrorMapping.writeOutcome(.cannotComplete) == .failed, "Write timed out")
     }
 
     private static func testBackgroundPolicyWaitsForSlowReads() {

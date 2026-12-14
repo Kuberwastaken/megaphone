@@ -293,15 +293,12 @@ struct LiveAccessibility: AccessibilityBackend {
     func read(_ attribute: String, of element: AXUIElement, timeout: Float) -> AXReadOutcome<AXUIElement> {
         AXUIElementSetMessagingTimeout(element, timeout)
         var value: CFTypeRef?
-        switch AXUIElementCopyAttributeValue(element, attribute as CFString, &value) {
-        case .success:
-            return .value(Self.convert(value))
-        case .noValue, .attributeUnsupported, .parameterizedAttributeUnsupported:
-            return .absent
-        case .apiDisabled, .notImplemented:
-            return .disabled
-        default:
-            return .failed
+        let error = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
+        guard error != .success else { return .value(Self.convert(value)) }
+        switch AXErrorMapping.readOutcomeKind(error) {
+        case .absent: return .absent
+        case .failed: return .failed
+        case .disabled: return .disabled
         }
     }
 
@@ -309,11 +306,7 @@ struct LiveAccessibility: AccessibilityBackend {
         var range = CFRange(location: location, length: length)
         guard let value = AXValueCreate(.cfRange, &range) else { return .failed }
         AXUIElementSetMessagingTimeout(element, timeout)
-        switch AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, value) {
-        case .success: return .success
-        case .apiDisabled, .notImplemented: return .disabled
-        default: return .failed
-        }
+        return AXErrorMapping.writeOutcome(AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, value))
     }
 
     func isSame(_ lhs: AXUIElement, _ rhs: AXUIElement) -> Bool { CFEqual(lhs, rhs) }

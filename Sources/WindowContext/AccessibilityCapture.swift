@@ -106,8 +106,8 @@ struct CaptureResult: Equatable {
     var documentURL: String?
     var selectedText: String?
     var textBeforeCaret: String?
-    /// True when the selection reads were answered, so a nil
-    /// `selectedText` means "nothing selected" rather than "unknown".
+    /// False only when the selection reads ran out of time; a fast failure
+    /// counts as known (no selection available).
     var selectionKnown = false
     /// False when any read failed or timed out, or the deadline passed.
     var complete = true
@@ -120,6 +120,9 @@ struct AccessibilityReader<Backend: AccessibilityBackend> {
     let deadline: TimeInterval
     var complete = true
     var aborted = false
+    /// A read timed out or the deadline passed: some answer is missing for
+    /// lack of time, as opposed to the app saying no.
+    var timedOut = false
 
     init(backend: Backend, deadline: TimeInterval) {
         self.backend = backend
@@ -135,6 +138,7 @@ struct AccessibilityReader<Backend: AccessibilityBackend> {
         guard let timeout = CaptureBudget.timeout(remaining: deadline - start, perCall: budget) else {
             complete = false
             aborted = true
+            timedOut = true
             return nil
         }
         switch backend.read(attribute, of: element, timeout: timeout) {
@@ -152,6 +156,7 @@ struct AccessibilityReader<Backend: AccessibilityBackend> {
             complete = false
             if CaptureBudget.looksLikeTimeout(elapsed: backend.now() - start, timeout: timeout) {
                 aborted = true
+                timedOut = true
             }
             return nil
         }
@@ -223,7 +228,10 @@ struct AccessibilityCapture<Backend: AccessibilityBackend> {
         if fields.contains(.selection) {
             result.selectedText = focusedElement.flatMap { reader.string($0, Self.selectedText, budget: policy.deadline) }
                 ?? reader.string(app, Self.selectedText, budget: policy.deadline)
-            result.selectionKnown = reader.complete
+            // Unknown only when time ran out. An app that fails at once or
+            // has no Accessibility cannot report a selection, so it has none
+            // to edit, which is how the hotkey always treated it.
+            result.selectionKnown = !reader.timedOut
         }
 
         // AXWindows can be empty for an app on another Space while the
