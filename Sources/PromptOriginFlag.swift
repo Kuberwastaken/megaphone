@@ -71,7 +71,8 @@ struct PromptOriginFlag {
     /// multi-line text box whose text could be read, which rules out the
     /// address bar, a find bar, and search and rename fields; on a web page
     /// it must carry the site's own label for its prompt box as well, which
-    /// rules out a document or code editor beside the chat.
+    /// rules out a document editor beside the chat and the feedback and
+    /// instruction boxes in its dialogs.
     static func target(
         start: WindowContextSnapshot?,
         atPaste: WindowContextSnapshot?,
@@ -111,15 +112,21 @@ struct PromptOriginFlag {
         }
     }
 
+    /// The label each site gives its prompt box (its `aria-label`).
+    private static let promptBoxLabels: [Vendor: Set<String>] = [
+        .claude: ["write your prompt to claude"],
+        .openAI: ["ask chatgpt"],
+    ]
+
     /// Whether a web page's focused box is the one the site labels as its
-    /// prompt ("Write your prompt to Claude", "Ask ChatGPT"). The product's
-    /// name is the part that survives rewording and translation.
+    /// prompt. The whole label must match: other boxes on the same pages
+    /// name the product too (feedback, custom instructions), and a flag
+    /// there could be saved into standing instructions. A reworded or
+    /// translated page therefore goes without a flag until its label is
+    /// added here.
     static func isPromptBoxLabel(_ label: String?, vendor: Vendor) -> Bool {
-        guard let label = label?.lowercased() else { return false }
-        switch vendor {
-        case .claude: return label.contains("claude")
-        case .openAI: return label.contains("chatgpt")
-        }
+        guard let label = label?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        return promptBoxLabels[vendor]?.contains(label) ?? false
     }
 
     /// What to paste once the moment comes, which can be later than the

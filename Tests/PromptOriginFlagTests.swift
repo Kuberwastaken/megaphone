@@ -152,9 +152,16 @@ enum PromptOriginFlagTests {
         // multi-line text box too.
         expectEqual(target(browser(url: page), browser(url: page, label: "Document editor")), nil)
         expectEqual(target(browser(url: page), browser(url: page, label: nil)), nil)
-        expectEqual(target(browser(url: page), browser(url: page, label: "Répondre à Claude"))?.vendor, .claude)
+        expectEqual(target(browser(url: page), browser(url: page, label: "write your prompt to claude "))?.vendor, .claude)
+        // Other boxes name the product too; only the prompt box's own
+        // label counts. A reworded or translated page goes without a flag.
+        expectEqual(target(browser(url: page), browser(url: page, label: "Tell Claude what went wrong")), nil)
+        expectEqual(target(browser(url: page), browser(url: page, label: "Répondre à Claude")), nil)
         let chat = "https://chatgpt.com/c/abc"
         expectEqual(target(browser(url: chat), browser(url: chat, label: "Canvas"))?.vendor, nil)
+        expectEqual(target(browser(url: chat), browser(url: chat, label: "What traits should ChatGPT have?")), nil)
+        // One site's label on the other's page proves nothing.
+        expectEqual(target(browser(url: chat), browser(url: chat, label: "Write your prompt to Claude")), nil)
         expectEqual(target(browser(url: chat), browser(url: chat, label: "Ask ChatGPT"))?.vendor, .openAI)
         // A box whose text could not be read cannot say whether the prompt
         // is already flagged: leave it alone.
