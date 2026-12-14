@@ -3025,10 +3025,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
             return (safeFallback, .deterministicCleanup, "", nil)
         }
 
+        // The model gets the tidied text, so fillers are gone whatever it
+        // does; validation compares its output against this same text.
+        let smartInput = TranscriptTidier.smartCleanupInput(correctedTranscript, corrections: corrections)
+
         // Waiting on the model only to fall back anyway is the worst outcome:
         // decide up front whether it can finish in time.
         let smartTimeout: TimeInterval
-        switch await AppleFoundationModelsPostProcessor.shared.cleanupDecision(characters: correctedTranscript.count) {
+        switch await AppleFoundationModelsPostProcessor.shared.cleanupDecision(characters: smartInput.count) {
         case .skip(let reason):
             return (safeFallback, .smartCleanupSkipped(reason), "", nil)
         case .run(let timeout):
@@ -3037,7 +3041,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
         do {
             let request = SmartCleanupRequest(
-                transcript: correctedTranscript,
+                transcript: smartInput,
                 appName: context.appName,
                 bundleIdentifier: context.bundleIdentifier,
                 windowTitle: context.windowTitle,
@@ -3104,6 +3108,26 @@ final class AppState: ObservableObject, @unchecked Sendable {
             }
         }
         return try await transcribeAudioFile(fileURL)
+    }
+
+    /// A hotkey tap too short to hold speech: no history entry, no saved
+    /// audio, and the overlay goes away quietly.
+    @MainActor
+    private func discardAccidentalTap(audioFileName: String?) {
+        os_log(.info, log: recordingLog, "Discarded accidental hotkey tap: no speech in a very short recording")
+        if let audioFileName {
+            Self.deleteAudioFile(audioFileName)
+        }
+        transcriptionTask = nil
+        transcribingAudioFileName = nil
+        isTranscribing = false
+        endCriticalDictationActivity()
+        debugStatusMessage = "Ignored accidental tap"
+        statusText = "Ready"
+        clearPendingOverlayDismissToken()
+        overlayManager.dismiss()
+        audioRecorder.cleanup()
+        refreshAvailableMicrophonesIfNeeded()
     }
 
     private func stopAndTranscribe() {
@@ -3260,9 +3284,20 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         smartSessionID: cleanupSessionID
                     )
                     try Task.checkCancellation()
+                    let recordedDuration = parsedTranscript.transcript.isEmpty
+                        ? AccidentalTap.recordedDuration(of: transcriptionFileURL)
+                        : nil
 
                     await MainActor.run {
                         guard self.isTranscribing else { return }
+                        if AccidentalTap.shouldDiscard(
+                            rawTranscript: parsedTranscript.transcript,
+                            pressesEnter: parsedTranscript.shouldPressEnterAfterPaste,
+                            recordedDuration: recordedDuration
+                        ) {
+                            self.discardAccidentalTap(audioFileName: savedAudioFile?.fileName)
+                            return
+                        }
                         self.lastContextSummary = appContext.contextSummary
                         self.lastContextScreenshotDataURL = nil
                         self.lastContextScreenshotStatus = "Not captured (local-only)"

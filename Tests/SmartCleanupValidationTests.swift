@@ -8,6 +8,27 @@ enum SmartCleanupValidationTests {
         testListFormattingIsAllowed()
         testBlockMarkdownIsRejected()
         testSelectionTransformsAreUnaffected()
+        testAssistantOpeningsThatWereDictated()
+    }
+
+    /// People dictate sentences that start like an assistant reply; those
+    /// were downgraded to Basic as "the model replied instead of transcribing".
+    private static func testAssistantOpeningsThatWereDictated() {
+        expectAccepted("Here's the plan for tomorrow.", source: "here's the plan for tomorrow")
+        expectAccepted("Here\u{2019}s the plan for tomorrow.", source: "Here's the plan for tomorrow")
+        expectAccepted("Here is the plan for tomorrow.", source: "here's the plan for tomorrow")
+        expectAccepted("I can't make it on Friday.", source: "I cannot make it on Friday")
+        expectAccepted("I'm sorry I missed your call.", source: "I'm sorry I missed your call")
+        expectAccepted("Sure, I'll send it over.", source: "sure I'll send it over")
+        expectAccepted("Certainly not before lunch.", source: "Certainly, not before lunch.")
+
+        // Still suspicious when the speaker did not open that way.
+        expectRejected("Here's the cleaned-up text: ship it today.", source: "ship it today")
+        expectRejected("Here\u{2019}s the cleaned-up text: ship it today.", source: "ship it today")
+        expectRejected("I'm sorry, but I can't help with that.", source: "tell them the deal is off")
+        expectRejected("Sure, ship it today.", source: "ship it today")
+        // The source must open with the phrase, not merely contain it.
+        expectRejected("I can't do that.", source: "tell them I can't do that")
     }
 
     /// The on-device model sometimes truncates at, or paraphrases around, profanity even

@@ -54,7 +54,12 @@ struct TranscriptTidier {
         }
     }
 
-    private static let fillerWords: Set<String> = ["uh", "uhh", "uhhh", "uhm", "um", "umm", "ummm", "erm"]
+    /// Hesitation sounds only. Deliberately absent: "mm" (millimetres),
+    /// "ah", "eh", "oh", and real words such as "like", "so" or "well".
+    private static let fillerWords: Set<String> = [
+        "uh", "uhh", "uhhh", "uhm", "um", "umm", "ummm", "erm",
+        "hmm", "hm", "mmm", "ehm", "ahm"
+    ]
     private static let safelyCollapsibleWords: Set<String> = [
         "a", "an", "and", "are", "at", "but", "for", "he", "i", "in", "is", "it", "of", "or", "she",
         "that", "the", "they", "this", "to", "we", "was", "were", "will", "with", "you"
@@ -70,6 +75,14 @@ struct TranscriptTidier {
         result = apply(corrections: corrections, to: result)
         result = normalizePunctuationSpacing(result)
         return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The text Smart cleanup is given. It has already been tidied, so
+    /// fillers are gone even when the on-device model would have kept them.
+    /// When tidying leaves nothing, the model still sees what was said.
+    static func smartCleanupInput(_ transcript: String, corrections: [CorrectionMapping] = []) -> String {
+        let tidied = tidy(transcript, corrections: corrections)
+        return tidied.isEmpty ? transcript.trimmingCharacters(in: .whitespacesAndNewlines) : tidied
     }
 
     static func apply(corrections: [CorrectionMapping], to transcript: String) -> String {
@@ -291,14 +304,59 @@ struct TranscriptTidier {
         return tag == .personalName || tag == .placeName || tag == .organizationName
     }
 
-    private static func removeFillers(from text: String) -> String {
+    private static let fillerRegex: NSRegularExpression? = {
         let fillers = fillerWords.sorted { $0.count > $1.count }.map(NSRegularExpression.escapedPattern).joined(separator: "|")
-        guard let regex = try? NSRegularExpression(
-            pattern: #"(?<![\p{L}\p{M}\p{N}_])(?:"# + fillers + #")(?![\p{L}\p{M}\p{N}_])"#,
+        return try? NSRegularExpression(
+            pattern: #"(?<![\p{L}\p{M}\p{N}_])("# + fillers + #")(?![\p{L}\p{M}\p{N}_])(?:[ \t]*,)?"#,
             options: [.caseInsensitive]
-        ) else { return text }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: "")
+        )
+    }()
+
+    /// Removes each filler together with the comma that follows it, so its
+    /// pause mark does not linger ("because uh, it" -> "because it"). A
+    /// filler between two commas takes both ("I, uh, think" -> "I think").
+    /// A capitalised filler that opened a sentence hands its capital to the
+    /// next word ("fast. Um, without" -> "fast. Without").
+    private static func removeFillers(from text: String) -> String {
+        guard let regex = fillerRegex else { return text }
+        let result = NSMutableString(string: text)
+        var searchLocation = 0
+        while searchLocation < result.length,
+              let match = regex.firstMatch(
+                  in: result as String,
+                  range: NSRange(location: searchLocation, length: result.length - searchLocation)
+              ) {
+            let filler = result.substring(with: match.range(at: 1))
+            let takesComma = match.range.length > match.range(at: 1).length
+            var start = match.range.location
+            while start > 0, result.character(at: start - 1) == 0x20 { start -= 1 }
+            let previous = start > 0 ? result.substring(with: NSRange(location: start - 1, length: 1)) : ""
+            let opensSentence = previous.isEmpty || ".!?".contains(previous)
+            var removal = match.range
+            if takesComma, previous == "," {
+                removal = NSRange(location: start - 1, length: match.range.upperBound - (start - 1))
+            }
+            result.replaceCharacters(in: removal, with: "")
+            if opensSentence, filler.first?.isUppercase == true {
+                capitalizeWord(in: result, from: removal.location)
+            }
+            searchLocation = removal.location
+        }
+        return result as String
+    }
+
+    /// Uppercases the first letter of the word starting at or after
+    /// `location`, skipping spaces. Mixed-case words ("iPhone") are left as is.
+    private static func capitalizeWord(in text: NSMutableString, from location: Int) {
+        var index = location
+        while index < text.length, text.character(at: index) == 0x20 { index += 1 }
+        guard index < text.length else { return }
+        let rest = text.substring(from: index)
+        let word = rest.prefix { $0.isLetter }
+        guard let first = word.first, first.isLowercase,
+              !word.dropFirst().contains(where: \.isUppercase) else { return }
+        let firstLength = (String(first) as NSString).length
+        text.replaceCharacters(in: NSRange(location: index, length: firstLength), with: String(first).uppercased())
     }
 
     private static func collapseSafeRepeatedWords(in text: String) -> String {

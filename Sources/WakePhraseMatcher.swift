@@ -73,14 +73,13 @@ struct WakePhraseMatcher {
         return match(pattern: plainPattern, phrase: .megaphone, in: transcript)
     }
 
+    /// Custom-vocabulary hints bias the recogniser toward what they spell,
+    /// so they only spell the product name. Hints such as "Hey Make a Phone"
+    /// would steer it toward sentences that are not a wake phrase.
     static let recognitionHints = [
         "Hey Megaphone",
         "Megaphone",
-        "Hey Mega Phone",
-        "Hey Make a Phone",
-        "Hey Made a Phone",
-        "Hey Mega Foam",
-        "Hey Mega Form"
+        "Hey Mega Phone"
     ]
 
     private func cooldownHasElapsed(at date: Date) -> Bool {
@@ -115,6 +114,11 @@ struct WakePhraseMatcher {
     // these hidden aliases only recover common acoustic substitutions after
     // transcription. Fuzzy forms require the leading “Hey” phrase so enabling
     // the optional plain trigger cannot turn “make a phone call” into a command.
+    //
+    // Every alias keeps the "mega" sound. "Hey, make a form for…" and "He
+    // made a phone call…" are ordinary dictation, and a missed wake command
+    // costs far less than a dictation swallowed by the command model, so
+    // make/made forms are deliberately not aliases.
     private static let strictMegaphoneVariants = "(?:megaphone|mega" + phraseSeparator + "phone)"
     private static let fuzzyMegaphoneVariants = "(?:" + [
         strictMegaphoneVariants,
@@ -128,19 +132,7 @@ struct WakePhraseMatcher {
         "megha" + phraseSeparator + "phone",
         "mecca" + phraseSeparator + "phone",
         "mecha" + phraseSeparator + "phone",
-        "meg" + phraseSeparator + "a" + phraseSeparator + "phone",
-        "make" + phraseSeparator + "a" + phraseSeparator + "phone",
-        "made" + phraseSeparator + "a" + phraseSeparator + "phone",
-        "make" + phraseSeparator + "the" + phraseSeparator + "phone",
-        "made" + phraseSeparator + "the" + phraseSeparator + "phone",
-        "make" + phraseSeparator + "phone",
-        "made" + phraseSeparator + "phone",
-        "make" + phraseSeparator + "a" + phraseSeparator + "foam",
-        "made" + phraseSeparator + "a" + phraseSeparator + "foam",
-        "make" + phraseSeparator + "a" + phraseSeparator + "form",
-        "made" + phraseSeparator + "a" + phraseSeparator + "form",
-        "make" + phraseSeparator + "up" + phraseSeparator + "phone",
-        "made" + phraseSeparator + "up" + phraseSeparator + "phone"
+        "meg" + phraseSeparator + "a" + phraseSeparator + "phone"
     ].joined(separator: "|") + ")"
     private static let heyVariants = "(?:hey|he|hay|hi)"
 

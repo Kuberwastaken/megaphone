@@ -932,12 +932,7 @@ actor AppleFoundationModelsPostProcessor {
 
     static func validate(_ output: String, source: String, allowsExpansion: Bool = false) throws {
         guard !output.isEmpty else { throw SmartCleanupError.emptyOutput }
-        let lower = output.lowercased()
-        let rejectedPrefixes = [
-            "here is", "here's", "certainly", "sure,", "i'm sorry", "i am sorry",
-            "as an ai", "i can't", "i cannot"
-        ]
-        if rejectedPrefixes.contains(where: { lower.hasPrefix($0) }) {
+        if repliesInsteadOfTranscribing(output, source: source) {
             throw SmartCleanupError.invalidOutput("assistant-style response")
         }
         let sourceCount = max(source.count, 1)
@@ -971,6 +966,45 @@ actor AppleFoundationModelsPostProcessor {
                 }
             }
         }
+    }
+
+    /// Openings that suggest the model answered the transcript instead of
+    /// cleaning it. Each group lists spellings of the same opening, so a
+    /// speaker who said "here's" still covers output that reads "Here is".
+    private static let assistantOpenings: [[String]] = [
+        ["here is", "here's"],
+        ["certainly"],
+        ["sure,"],
+        ["i'm sorry", "i am sorry"],
+        ["as an ai"],
+        ["i can't", "i cannot", "i can not"]
+    ]
+
+    /// Such an opening is only suspicious when the speaker did not begin
+    /// the same way: people dictate "Here's the plan" or "I can't make it".
+    private static func repliesInsteadOfTranscribing(_ output: String, source: String) -> Bool {
+        let lowerOutput = normalizedApostrophes(output.lowercased())
+        guard let group = assistantOpenings.first(where: { group in
+            group.contains { lowerOutput.hasPrefix($0) }
+        }) else { return false }
+        let sourceWords = openingWords(source)
+        return !group.contains { phrase in
+            let phraseWords = openingWords(phrase)
+            return sourceWords.starts(with: phraseWords)
+        }
+    }
+
+    /// Lowercased words with curly apostrophes straightened and all other
+    /// punctuation dropped, so "Sure, I'll" and "sure I’ll" compare equal.
+    private static func openingWords(_ text: String) -> [String] {
+        normalizedApostrophes(text.lowercased())
+            .split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "'") })
+            .map(String.init)
+    }
+
+    private static func normalizedApostrophes(_ text: String) -> String {
+        text.replacingOccurrences(of: "\u{2019}", with: "'")
+            .replacingOccurrences(of: "\u{2018}", with: "'")
     }
 
     /// Words the model must never silently delete. The system prompt already tells it to
