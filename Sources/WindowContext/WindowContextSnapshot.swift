@@ -54,6 +54,14 @@ struct TerminalJob: Sendable, Equatable {
     var arguments: [String]
     /// The job's current directory, when it could be read cheaply.
     var workingDirectory: String?
+    /// How many arguments the process has (argc), when known. More than
+    /// `arguments` holds means argv was cut short.
+    var argumentCount: Int? = nil
+
+    /// Whether every argument was read.
+    var argumentsComplete: Bool {
+        !arguments.isEmpty && (argumentCount.map { $0 <= arguments.count } ?? true)
+    }
 
     var argv0: String? { arguments.first }
 

@@ -47,7 +47,9 @@ enum TerminalProcessTable {
 /// path, NUL padding, then argc NUL-terminated arguments (the environment
 /// follows and is never read).
 enum ProcessArguments {
-    static func parse(_ bytes: [UInt8], maxArguments: Int = 8, maxArgumentLength: Int = 160) -> (executablePath: String, arguments: [String])? {
+    /// `argumentCount` is argc as the kernel reports it; it exceeds
+    /// `arguments.count` when argv was cut at `maxArguments` or the buffer.
+    static func parse(_ bytes: [UInt8], maxArguments: Int = 64, maxArgumentLength: Int = 160) -> (executablePath: String, arguments: [String], argumentCount: Int)? {
         let countSize = MemoryLayout<Int32>.size
         guard bytes.count > countSize else { return nil }
         let argc = bytes.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) }
@@ -69,7 +71,7 @@ enum ProcessArguments {
             arguments.append(String(argument.prefix(maxArgumentLength)))
             index += 1
         }
-        return (executablePath, arguments)
+        return (executablePath, arguments, Int(argc))
     }
 }
 
@@ -87,11 +89,13 @@ enum TerminalProcessReader {
 
     static func job(for pid: pid_t) -> TerminalJob {
         let parsed = processArguments(of: pid)
+        let path = executablePath(of: pid) ?? parsed?.executablePath
         return TerminalJob(
             pid: pid,
-            executablePath: executablePath(of: pid) ?? parsed?.executablePath,
+            executablePath: path.map { ($0 as NSString).resolvingSymlinksInPath },
             arguments: parsed?.arguments ?? [],
-            workingDirectory: workingDirectory(of: pid)
+            workingDirectory: workingDirectory(of: pid),
+            argumentCount: parsed?.argumentCount
         )
     }
 
@@ -115,7 +119,7 @@ enum TerminalProcessReader {
         }
     }
 
-    static func processArguments(of pid: pid_t) -> (executablePath: String, arguments: [String])? {
+    static func processArguments(of pid: pid_t) -> (executablePath: String, arguments: [String], argumentCount: Int)? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
         guard sysctl(&mib, u_int(mib.count), nil, &size, nil, 0) == 0, size > 0 else { return nil }
