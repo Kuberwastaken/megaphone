@@ -9,6 +9,7 @@ enum MeetingSpeakerLabelTests {
         testSecondMicVoiceNeedsSubstanceToBeInRoom()
         testPhantomRemoteSpeakersAreAbsorbed()
         testNoLabelFlipsInsideATurn()
+        testNamesApplyOnlyOnUnambiguousEvidence()
     }
 
     // MARK: Rule 1 — one known remote attendee means one remote speaker
@@ -162,6 +163,39 @@ enum MeetingSpeakerLabelTests {
         let local = MeetingDiarizer.labelSpeakers(micLines, system: .empty, mic: micResult, context: MeetingSpeakerContext())
         expectEqual(label(local, at: 503.3), "You")
         expectEqual(label(local, at: 602.3), "In-room 1")
+    }
+
+    // MARK: Rule 5 — name what can be named, never guess
+
+    private static func testNamesApplyOnlyOnUnambiguousEvidence() {
+        func remoteLabels(_ turns: [Turn], names: [String]) -> [String?] {
+            let (lines, system) = track(.them, turns.sorted { $0.start < $1.start })
+            return MeetingDiarizer.labelSpeakers(lines, system: system, mic: .empty,
+                                                 context: MeetingSpeakerContext(remoteNames: names))
+                .map(\.speakerLabel)
+        }
+        // Four raw clusters, two of them phantoms, two attendees: once the
+        // phantoms are merged the counts match and the names apply.
+        let busy = run(6, from: 0, speaker: "S0")                  // 60 s, the busiest voice
+        let quiet = run(3, from: 100, speaker: "S1")               // 30 s
+        let phantoms: [Turn] = [(66, 67, "S4", "Direct."), (134, 135, "S6", "Right.")]
+        let named = remoteLabels(busy + quiet + phantoms, names: ["Priya", "Sam"])
+        expectEqual(named.filter { $0 == "Priya" }.count, 7)      // S0's six lines plus the phantom beside them
+        expectEqual(named.filter { $0 == "Sam" }.count, 4)
+        expect(!named.contains { $0?.hasPrefix("Speaker") == true }, "Matched counts leave no Speaker N")
+
+        // Three real voices, two attendees: no way to tell who is who, so no
+        // names at all rather than a guess.
+        let third = run(3, from: 200, speaker: "S2")
+        let unmatched = remoteLabels(busy + quiet + third, names: ["Priya", "Sam"])
+        expectEqual(Set(unmatched.compactMap { $0 }), ["Speaker 1", "Speaker 2", "Speaker 3"])
+
+        // Merging leaves a single remote voice on a call with several
+        // attendees: it could be any of them, and "Speaker 1" alone says
+        // nothing, so the lines keep the plain remote label.
+        let single = run(6, from: 0, speaker: "S0") + [(66, 67, "S1", "Direct."), (68, 69, "S1", "Right.")]
+        let lone = remoteLabels(single + run(2, from: 300, speaker: "S2", length: 3), names: ["Priya", "Sam", "Lee"])
+        expect(lone.allSatisfy { $0 == nil }, "One surviving remote voice on a group call is not named or numbered")
     }
 
     // MARK: Helpers

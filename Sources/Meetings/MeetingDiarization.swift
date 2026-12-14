@@ -238,8 +238,14 @@ enum MeetingDiarizer {
         guard isMultiSpeaker(system.speakingTimes) else { return withLabel(nil, lines) }
         let ordered = lines.sorted { $0.start < $1.start }
         let keyed = smoothFlips(absorbPhantomSpeakers(assign(ordered, diarization: prefixed(system, track: .system))))
-        // Name and number only the voices that survived the merge.
+        // Name and number only the voices that survived the merge. Names
+        // need unambiguous evidence: one known person is handled above, and
+        // several are matched only when the surviving voice count equals the
+        // attendee count (`preMatchRoster`'s gate); otherwise "Speaker N".
         let remoteKeys = firstAppearanceOrder(keyed)
+        // A single surviving voice on a group call could be any attendee, and
+        // a lone "Speaker 1" says nothing: keep the plain remote label.
+        guard remoteKeys.count > 1 else { return withLabel(nil, lines) }
         let remoteTimes = lineStats(keyed).mapValues(\.speech)
         let matched = preMatchRoster(
             mapping: Dictionary(uniqueKeysWithValues: remoteKeys.map { ($0, $0) }),
