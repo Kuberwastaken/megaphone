@@ -411,6 +411,8 @@ private struct MeetingRow: View {
             Text("Writing notes…").font(.caption).foregroundStyle(.secondary)
         } else if meeting.status == .transcriptOnly {
             Text("Transcript only").font(.caption).foregroundStyle(.secondary)
+        } else if meeting.notesIssue != nil, meeting.notes != nil {
+            Text("Notes incomplete").font(.caption).foregroundStyle(.secondary)
         } else if hovering {
             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
         }
@@ -764,7 +766,10 @@ private struct MeetingDetailView: View {
         Menu {
             Button("Copy Notes as Markdown") {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(MeetingMarkdown.render(meeting), forType: .string)
+                NSPasteboard.general.setString(
+                    MeetingMarkdown.render(meeting, punctuation: MeetingTranscript.savedPunctuationStyle),
+                    forType: .string
+                )
                 banner = "Copied"
             }
             Button("Fix a Word…") { wordFix = WordFix(heard: "") }
@@ -858,8 +863,21 @@ private struct MeetingDetailView: View {
         meeting.notes?.actionItems ?? meeting.rollingState.actionItems
     }
 
-    @ViewBuilder
     private var notesBody: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Part of the call couldn't be summarised, or the summary pass
+            // failed: say so instead of quietly showing less.
+            if let issue = meeting.notesIssue, !isLive, meeting.notes != nil {
+                Label(issue, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            notesContent
+        }
+    }
+
+    @ViewBuilder
+    private var notesContent: some View {
         let writing = isLive && recorder.isWritingNotes
         if let notes = meeting.notes, !(writing && notes.summary.isEmpty && notes.sections.isEmpty) {
             VStack(alignment: .leading, spacing: 22) {
@@ -899,6 +917,7 @@ private struct MeetingDetailView: View {
     }
 
     private var emptyNotesMessage: String {
+        if let issue = meeting.notesIssue, !isLive { return issue }
         switch meeting.status {
         case .live: return "Notes start appearing a few minutes in. Keep talking — or type in the notepad."
         case .processing: return "Writing notes…"
@@ -1330,7 +1349,7 @@ private struct MeetingSettingsView: View {
     }
 }
 
-/// The merged, echo-free transcript. Equatable on its segments so it isn't
+/// The echo-free transcript, built into turns. Equatable on its segments so it isn't
 /// recomputed on every unrelated update of the meeting page.
 private struct TranscriptLines: View, Equatable {
     let segments: [MeetingSegment]
@@ -1345,7 +1364,7 @@ private struct TranscriptLines: View, Equatable {
     }
 
     var body: some View {
-        let lines = MeetingTranscript.readable(segments)
+        let lines = MeetingTranscript.readable(segments, punctuation: MeetingTranscript.savedPunctuationStyle)
         if lines.isEmpty {
             Text(isLive ? "Listening…" : "No speech was captured.").foregroundStyle(.secondary)
         } else {
@@ -1438,7 +1457,11 @@ private struct SelectableTranscript: NSViewRepresentable {
         for (index, line) in lines.enumerated() {
             if index > 0 { result.append(NSAttributedString(string: "\n")) }
             result.append(NSAttributedString(string: MeetingTranscript.timestamp(line.start) + "  ", attributes: stamp))
-            let speaker = line.speakerLabel ?? (line.speaker == .me ? "You" : remoteLabel)
+            // A paragraph continuing the same speaker's turn shows only its
+            // timestamp.
+            let continues = index > 0 && lines[index - 1].speaker == line.speaker
+                && lines[index - 1].speakerLabel == line.speakerLabel
+            let speaker = continues ? "" : line.speakerLabel ?? (line.speaker == .me ? "You" : remoteLabel)
             result.append(NSAttributedString(string: speaker + "\n", attributes: header))
             result.append(NSAttributedString(string: line.text, attributes: body))
         }

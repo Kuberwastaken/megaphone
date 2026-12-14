@@ -13,6 +13,46 @@ The guiding finding: Megaphone already shares Hyprnote's architecture, so the
 wins are mostly harness/prompt work plus one optional model download — not a
 rewrite.
 
+## State as of 1.4.2 (Dec 2026)
+
+What a study of real output showed, and what was done about it:
+
+| Problem | Cause | Status |
+|---|---|---|
+| Ordinary words rewritten into attendee names and terms, sometimes by a term said later in the call | The fuzzy corrector ran over every line against a vocabulary harvested from the transcript itself | Fixed: meetings use `TermCorrector`; harvested terms are never replacement targets |
+| The user's own lines missing | A lexical "echo" filter dropped any line sharing a few everyday words with the other side | Fixed: only a near-verbatim repeat of a long line counts as echo |
+| Notes cover only the start of a call; some calls produce none | One running digest re-emitted by the model, capped by reply length; a failed fold dropped its chunk | Fixed: map → store → reduce with retries and grounding |
+| Fragmented transcript, sentences cut by "Yeah", 500-word paragraphs | Every recogniser result was its own line | Fixed: `MeetingTurnBuilder` |
+| One remote person shown as several speakers; the user split into "You" and "In-room 1"; phantom speakers | Diarizer output used as-is | Fixed with labelling rules in `MeetingDiarization.labelSpeakers` |
+| Calendar title and attendees discarded | A window title sharing no word with the event overrode it | Fixed in `MeetingTitleResolver` |
+| Browser name in meeting titles | Window-title cleaning missed profile suffixes | Fixed in the window-context PR (#41), not yet merged |
+| No real names on group calls | Nothing reads who is in the call or who is speaking while it happens | **Open** — see below |
+| Later lines shift after a gap in delivered audio | A track's clock counts samples fed | **Open** — re-anchoring must move the diarizer onto the same clock |
+
+Still open, most valuable first:
+
+1. **Know who is in the call, continuously.** Per-app Accessibility adapters
+   (Meet in a browser tab, Zoom, Teams, Slack huddles) sampled about once a
+   second during a call: roster, and call controls for start/end detection.
+   hyprnote's adapters (MIT) are the reference; they need the window-context
+   provider (#41) for scoped, time-boxed tree reads and Chromium/Electron
+   accessibility enabled once per call. No desktop app exposes the active
+   speaker through Accessibility; names then come from binding roster changes
+   and one-other-person cases to diarized voices by vote.
+2. **Let the user name a speaker once** and remember the voice (opt-in,
+   inspectable, deletable). Every tool that names speakers without a bot does
+   this; nobody identifies remote speakers from audio alone.
+3. **Capture health**: record device changes, dropped buffers and levels, and
+   show a warning while recording, so a silent track is noticed during the
+   call rather than after it.
+4. **Keep what is needed to re-run**: raw recogniser text beside corrected
+   text, the app version, which passes ran, and diarizer output. Today a bad
+   note cannot be diagnosed or regenerated from the saved record.
+5. **Use the turn builder for the notes input too** (rolling notes and
+   catch-me-up still read the older segment rendering).
+6. Echo and room audio: gate the microphone against the system track, or use
+   voice processing, and tap only the call app's audio.
+
 ## Known limits today
 
 - **Speakers are only You / Them.** We capture two tracks (mic = you + anyone in
@@ -173,13 +213,20 @@ source — it's a clean-room reimpl of Char, GPL-3.0; the thresholds are facts):
 
 ## Notes quality
 
-- **Map-reduce the final summary** over even-sized transcript windows (Meetily's
-  `rough_token_count = ceil(chars*0.35)`, chunk at `context−300`, ~100 overlap,
-  snap to sentence then word), map each window to structured notes, then reduce.
-  Fixes the start-bias better than the rolling digest alone, and beats Hyprnote,
-  which sends the whole transcript in one shot and breaks past ~15 min on a 4k
-  model. Scale output section budget by transcript length (Hyprnote
-  `summary_length_policy`: ~6k chars → 2–4 sections, 30k → 5–8).
+- **Map → store → reduce** (done; `MeetingNotesPipeline`). The rolling digest
+  the model re-emitted every few minutes is gone: it plateaued at the reply-token
+  cap, so late topics never made it in, and a failed fold silently dropped its
+  chunk. Now every ~3 minutes of conversation (cut at speaker turns) is
+  summarised on its own into a stored record; a failed window is retried as
+  smaller, stricter halves, then stored as failed and retried after the call
+  ("notes incomplete" if it still fails). After speaker labelling and
+  corrections, changed or failed windows are re-summarised, the records are
+  reduced (hierarchically when they don't fit) into the final notes, and every
+  line is grounded against the transcript by content-word overlap. Speakers and
+  owners are constrained to the labels in the window. Structured output runs
+  under stricter safety checks than plain text and refuses ordinary work talk
+  as "sensitive", so a refused window falls back to a plain-text item format.
+  Open: scale the section budget with length (Hyprnote `summary_length_policy`).
 - **Fixed-section templates** as the anti-recency lever (Hyprnote): force
   Decisions / Action Items / Next Steps sections so the model must cover the
   whole meeting. We already have `MeetingTemplate.sections`; use them in the

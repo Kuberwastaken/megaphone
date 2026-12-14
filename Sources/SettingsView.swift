@@ -214,7 +214,9 @@ private struct SettingsSidebarRow: View {
 
 /// The desktop shows through the settings pane, blurred, so the glass cards
 /// on top of it have something to catch.
-private struct TranslucentWindowBackground: NSViewRepresentable {
+/// The blurred desktop behind a window's content, shared by Settings and
+/// onboarding so glass surfaces have something to refract.
+struct TranslucentWindowBackground: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.material = .underWindowBackground

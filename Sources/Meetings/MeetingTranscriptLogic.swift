@@ -6,6 +6,8 @@ import Foundation
 enum MeetingTranscript {
     /// Orders segments from both sources by time and joins consecutive lines
     /// from the same speaker that are less than `joinGap` seconds apart.
+    /// The older, segment-level assembly: what a person reads goes through
+    /// `readable`, which builds turns instead.
     static func merged(_ segments: [MeetingSegment], joinGap: TimeInterval = 2.0) -> [MeetingSegment] {
         let ordered = segments
             .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -31,10 +33,44 @@ enum MeetingTranscript {
         return lhs.speaker == .me && rhs.speaker == .them
     }
 
-    /// The transcript as the reader sees it, in the app and in the Markdown
-    /// export: echoes removed, then consecutive lines merged.
-    static func readable(_ segments: [MeetingSegment]) -> [MeetingSegment] {
-        merged(removingEchoes(segments))
+    /// The transcript as the reader sees it, in the app, the Markdown export
+    /// and search context: echoes removed, then built into turns (see
+    /// `MeetingTurnBuilder.turns`), with the user's pause-punctuation style
+    /// applied to each turn as dictation applies it.
+    static func readable(
+        _ segments: [MeetingSegment],
+        punctuation: TranscriptTidier.PunctuationStyle = .standard
+    ) -> [MeetingSegment] {
+        let turns = MeetingTurnBuilder.turns(removingEchoes(segments))
+        guard punctuation != .standard else { return turns }
+        return turns.map { turn in
+            var turn = turn
+            turn.text = restrained(turn.text, style: punctuation)
+            return turn
+        }
+    }
+
+    /// The pause-punctuation style the user chose for dictation, which the
+    /// meeting transcript follows too. Same key AppState stores it under.
+    static var savedPunctuationStyle: TranscriptTidier.PunctuationStyle {
+        TranscriptTidier.PunctuationStyle(rawValue: UserDefaults.standard.string(forKey: "punctuation_style") ?? "") ?? .standard
+    }
+
+    /// Turns are rebuilt on every transcript update while a meeting is live,
+    /// but only the newest ones change; earlier turns' restrained text is
+    /// reused rather than re-tagged.
+    private static let restrainedCache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 4_000
+        return cache
+    }()
+
+    private static func restrained(_ text: String, style: TranscriptTidier.PunctuationStyle) -> String {
+        let key = "\(style.rawValue)\u{1}\(text)" as NSString
+        if let hit = restrainedCache.object(forKey: key) { return hit as String }
+        let result = TranscriptTidier.restrainPunctuation(text, style: style)
+        restrainedCache.setObject(result as NSString, forKey: key)
+        return result
     }
 
     /// A mic line shorter than this is never treated as an echo: short
@@ -117,55 +153,6 @@ enum MeetingTokenEstimate {
     }
 }
 
-/// Decides when enough new transcript has accumulated to fold into the
-/// rolling notes, and how much of it fits in one model call.
-enum MeetingChunker {
-    struct Chunk: Equatable {
-        var segments: [MeetingSegment]
-        var text: String
-        var endTime: TimeInterval
-    }
-
-    /// Takes the raw (unmerged, time-ordered) segments newer than the rolling
-    /// state and returns the largest prefix whose rendered text fits
-    /// `budgetTokens`. Raw segments are sentence-sized, so a long monologue
-    /// still splits cleanly across chunks. Returns nil while the pending speech is still too
-    /// short to be worth a model call, unless `force` is set (meeting ended).
-    static func nextChunk(
-        pending: [MeetingSegment],
-        budgetTokens: Int,
-        minimumSeconds: TimeInterval = 150,
-        force: Bool = false,
-        estimate: (String) -> Int = MeetingTokenEstimate.conservative
-    ) -> Chunk? {
-        guard let first = pending.first else { return nil }
-        var taken: [MeetingSegment] = []
-        var lines: [String] = []
-        var tokens = 0
-        for segment in pending {
-            var line = MeetingTranscript.line(segment)
-            var lineTokens = estimate(line) + 1
-            if lineTokens > budgetTokens {
-                // A single monologue longer than the whole budget: keep its
-                // tail end out of this chunk by truncating it to fit.
-                let keep = max(1, Int(Double(line.count) * Double(budgetTokens - tokens) / Double(lineTokens)))
-                line = String(line.prefix(keep))
-                lineTokens = budgetTokens - tokens
-            }
-            if tokens + lineTokens > budgetTokens, !taken.isEmpty { break }
-            taken.append(segment)
-            lines.append(line)
-            tokens += lineTokens
-            if tokens >= budgetTokens { break }
-        }
-        guard let last = taken.last else { return nil }
-        let reachedBudget = tokens >= Int(Double(budgetTokens) * 0.8) || taken.count < pending.count
-        let longEnough = last.end - first.start >= minimumSeconds
-        guard force || reachedBudget || longEnough else { return nil }
-        return Chunk(segments: taken, text: lines.joined(separator: "\n"), endTime: last.end)
-    }
-}
-
 /// Where meetings land on disk, and how recurring meetings are grouped.
 enum MeetingOrganizer {
     /// "2026/12 December/2026-12-01 1430 Weekly Sync.md", relative to the
@@ -213,7 +200,11 @@ enum MeetingOrganizer {
 }
 
 enum MeetingMarkdown {
-    static func render(_ record: MeetingRecord, includeTranscript: Bool = true) -> String {
+    static func render(
+        _ record: MeetingRecord,
+        includeTranscript: Bool = true,
+        punctuation: TranscriptTidier.PunctuationStyle = .standard
+    ) -> String {
         var out: [String] = []
         let dateFormatter = ISO8601DateFormatter()
         dateFormatter.formatOptions = [.withInternetDateTime]
@@ -250,6 +241,10 @@ enum MeetingMarkdown {
         out.append("")
         out.append("# \(record.title)")
         out.append("")
+        if let issue = record.notesIssue {
+            out.append("> \(issue)")
+            out.append("")
+        }
 
         if let notes = record.notes {
             if !notes.summary.isEmpty {
@@ -295,7 +290,7 @@ enum MeetingMarkdown {
         if includeTranscript, !record.segments.isEmpty {
             out.append("## Transcript")
             out.append("")
-            for segment in MeetingTranscript.readable(record.segments) {
+            for segment in MeetingTranscript.readable(record.segments, punctuation: punctuation) {
                 out.append("**[\(MeetingTranscript.timestamp(segment.start))] \(segment.speakerLabel ?? record.label(for: segment.speaker)):** \(segment.text)")
                 out.append("")
             }
@@ -503,50 +498,6 @@ extension MeetingRollingState {
         }
         if !openQuestions.isEmpty { lines.append("OPEN QUESTIONS"); lines.append(contentsOf: openQuestions.map { "  - \($0)" }) }
         return lines.isEmpty ? "(nothing yet)" : lines.joined(separator: "\n")
-    }
-
-    /// The digest for the final pass, with topics grouped into even time
-    /// segments across the meeting (EARLY / MIDDLE / LATE…). The rolling digest
-    /// accretes early topics first, so a flat list makes the model's summary
-    /// lean on how the meeting opened; bucketing by start time gives the whole
-    /// arc equal weight. Decisions, action items and open questions follow
-    /// unchanged. Falls back to `promptText` for short meetings or when topics
-    /// lack a usable time spread.
-    func coverageText(duration: TimeInterval) -> String {
-        let span = max(duration, topics.map(\.startSeconds).max() ?? 0)
-        let segmentCount = span <= 0 ? 1 : min(4, max(2, Int((span / (15 * 60)).rounded(.up))))
-        guard topics.count > 1, segmentCount > 1, span > 0 else { return promptText }
-
-        let segLength = span / Double(segmentCount)
-        var lines: [String] = []
-        for i in 0..<segmentCount {
-            let lo = segLength * Double(i)
-            let hi = (i == segmentCount - 1) ? span + 1 : segLength * Double(i + 1)
-            let inSegment = topics
-                .filter { $0.startSeconds >= lo && $0.startSeconds < hi }
-                .sorted { $0.startSeconds < $1.startSeconds }
-            guard !inSegment.isEmpty else { continue }
-            lines.append("== \(Self.segmentLabel(index: i, count: segmentCount)) "
-                + "(\(MeetingTranscript.timestamp(lo))–\(MeetingTranscript.timestamp(min(hi, span))))")
-            for topic in inSegment {
-                lines.append("TOPIC [\(MeetingTranscript.timestamp(topic.startSeconds))] \(topic.title)")
-                lines.append(contentsOf: topic.points.map { "  - \($0)" })
-            }
-        }
-        if !decisions.isEmpty { lines.append("DECISIONS"); lines.append(contentsOf: decisions.map { "  - \($0)" }) }
-        if !actionItems.isEmpty {
-            lines.append("ACTION ITEMS")
-            lines.append(contentsOf: actionItems.map { "  - \($0.task)" + ($0.owner.map { " (owner: \($0))" } ?? "") })
-        }
-        if !openQuestions.isEmpty { lines.append("OPEN QUESTIONS"); lines.append(contentsOf: openQuestions.map { "  - \($0)" }) }
-        return lines.isEmpty ? promptText : lines.joined(separator: "\n")
-    }
-
-    static func segmentLabel(index: Int, count: Int) -> String {
-        if count == 2 { return index == 0 ? "FIRST HALF" : "SECOND HALF" }
-        if index == 0 { return "EARLY" }
-        if index == count - 1 { return "LATE" }
-        return count == 3 ? "MIDDLE" : "MIDDLE \(index)"
     }
 }
 
@@ -759,20 +710,6 @@ enum MeetingNotesCleanup {
             .contains { lower.contains($0) }
     }
 
-    /// Drops owners the model made up: an owner must appear in the transcript
-    /// chunk or among names already known for this meeting.
-    static func groundedOwners(_ items: [MeetingActionItem], transcript: String, knownNames: [String]) -> [MeetingActionItem] {
-        let haystack = transcript.lowercased()
-        let known = Set(knownNames.map { $0.lowercased() })
-        return items.map { item in
-            guard let owner = item.owner, !owner.isEmpty else { return item }
-            let lower = owner.lowercased()
-            let firstName = lower.split(separator: " ").first.map(String.init) ?? lower
-            if known.contains(lower) || known.contains(firstName) || haystack.contains(firstName) { return item }
-            return MeetingActionItem(task: item.task, owner: nil)
-        }
-    }
-
     private static let stopWords: Set<String> = [
         "the", "a", "an", "to", "of", "for", "and", "on", "in", "by", "with", "is", "are", "be", "will", "next", "week",
     ]
@@ -876,7 +813,12 @@ enum MeetingRetrieval {
 
     /// One meeting as compact context: its notes, then transcript lines that
     /// mention the question's words, cut to `maxCharacters`.
-    static func contextBlock(for record: MeetingRecord, terms: Set<String>, maxCharacters: Int) -> String {
+    static func contextBlock(
+        for record: MeetingRecord,
+        terms: Set<String>,
+        maxCharacters: Int,
+        punctuation: TranscriptTidier.PunctuationStyle = .standard
+    ) -> String {
         var lines: [String] = []
         let date = record.startedAt.formatted(date: .abbreviated, time: .shortened)
         lines.append("MEETING: \(record.title) — \(date)\(record.sourceApp.map { " (\($0))" } ?? "")")
@@ -893,7 +835,7 @@ enum MeetingRetrieval {
         }
         if !record.userNotes.isEmpty { lines.append("MY NOTES: " + record.userNotes.replacingOccurrences(of: "\n", with: "; ")) }
 
-        let merged = MeetingTranscript.readable(record.segments)
+        let merged = MeetingTranscript.readable(record.segments, punctuation: punctuation)
         let relevant = terms.isEmpty ? [] : merged.filter { !MeetingNotesCleanup.significantWords($0.text).isDisjoint(with: terms) }
         if !relevant.isEmpty {
             lines.append("RELEVANT TRANSCRIPT:")
@@ -1186,6 +1128,20 @@ enum MeetingCorrection {
         record.rollingState.decisions = record.rollingState.decisions.map(fix)
         record.rollingState.actionItems = record.rollingState.actionItems.map(fix)
         record.rollingState.openQuestions = record.rollingState.openQuestions.map(fix)
+        // Window notes too: live notes are rebuilt from them, and the final
+        // pass grounds lines against their (now corrected) source text.
+        func fix(_ line: MeetingNoteLine) -> MeetingNoteLine {
+            MeetingNoteLine(text: fix(line.text), speaker: line.speaker.map(fix), seconds: line.seconds, topic: line.topic.map(fix))
+        }
+        record.noteWindows = record.noteWindows.map { window in
+            var window = window
+            window.sourceText = fix(window.sourceText)
+            window.points = window.points.map(fix)
+            window.decisions = window.decisions.map(fix)
+            window.tasks = window.tasks.map(fix)
+            window.questions = window.questions.map(fix)
+            return window
+        }
         if var notes = record.notes {
             notes.title = fix(notes.title)
             notes.summary = fix(notes.summary)
