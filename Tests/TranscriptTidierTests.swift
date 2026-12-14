@@ -121,10 +121,58 @@ enum TranscriptTidierTests {
             ("I, uh, think this works", "I think this works"),
             ("I—uh—think this works", "I think this works"),
             ("uh uhm erm", ""),
-            ("UH, hello", "hello"),
+            // A capitalised filler opened the sentence; its capital moves on.
+            ("UH, hello", "Hello"),
             ("That was yummy and the umbra moved.", "That was yummy and the umbra moved.")
         ]
         expectCases(cases)
+        testFillerPunctuationAndCapitals()
+        testHesitationSounds()
+    }
+
+    /// Removing a filler used to leave its comma behind for later regexes,
+    /// which turned "fast. Um, without" into "fast., without" -> "fast, without".
+    private static func testFillerPunctuationAndCapitals() {
+        let cases = [
+            ("That was fast. Um, without sacrificing quality", "That was fast. Without sacrificing quality"),
+            ("Uh, hello there", "Hello there"),
+            ("because uh, it is like uh, independent", "because it is like independent"),
+            ("I, uh, think", "I think"),
+            ("Is it ready? Uh, maybe tomorrow.", "Is it ready? Maybe tomorrow."),
+            ("Um, uh, so the plan is set.", "So the plan is set."),
+            // Lowercase fillers carry no capital to hand on.
+            ("um, hello", "hello"),
+            ("we shipped it. um, then we rested", "we shipped it. then we rested"),
+            // A filler mid-sentence never capitalises the next word.
+            ("I think, um, we should go", "I think we should go"),
+            ("Ready. Uh.", "Ready.")
+        ]
+        expectCases(cases)
+        for (input, _) in cases {
+            let once = TranscriptTidier.tidy(input)
+            expectEqual(TranscriptTidier.tidy(once), once)
+        }
+    }
+
+    private static func testHesitationSounds() {
+        let cases = [
+            ("Hmm, let me check.", "Let me check."),
+            ("hm I am not sure", "I am not sure"),
+            ("Mmm, that works", "That works"),
+            ("Ehm, the build is green", "The build is green"),
+            ("ahm we can try", "we can try")
+        ]
+        expectCases(cases)
+        // Real words and units are never fillers.
+        let unchanged = [
+            "Cut it to 5 mm.",
+            "Ah, I see.",
+            "Eh, maybe.",
+            "Oh, right.",
+            "Okay, like I said, well, so be it.",
+            "The hmmm sound is fine."
+        ]
+        for input in unchanged { expectEqual(TranscriptTidier.tidy(input), input) }
     }
 
     private static func testSafeRepeatedWordsAndStutters() {
