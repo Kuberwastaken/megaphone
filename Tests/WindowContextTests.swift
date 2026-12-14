@@ -22,6 +22,7 @@ enum WindowContextTests {
         testCaretTextSelectionRange()
         testWindowTitleFlattening()
         testCaptureBudget()
+        testAppContextFromSnapshot()
     }
 
     // MARK: BrowserTitle
@@ -409,6 +410,54 @@ enum WindowContextTests {
         expect(CaptureBudget.timeout(remaining: -1, perCall: 0.05) == nil, "Deadline passed")
         expect(CaptureBudget.looksLikeTimeout(elapsed: 0.049, timeout: 0.05), "Took the whole timeout")
         expect(!CaptureBudget.looksLikeTimeout(elapsed: 0.001, timeout: 0.05), "Fast failure is not a hang")
+    }
+
+    // MARK: AppContext adapter
+
+    private static func testAppContextFromSnapshot() {
+        let snapshot = WindowContextSnapshot(
+            complete: true,
+            appName: "Browser",
+            bundleIdentifier: "com.google.Chrome",
+            processIdentifier: 42,
+            windowTitle: "Quarterly plan - Google Chrome",
+            documentURL: "https://example.com/plan",
+            pageTitle: "Quarterly plan",
+            selectedText: "  some\nselected text ",
+            textBeforeCaret: "I think we should"
+        )
+        let context = AppContextService.appContext(from: snapshot)
+        expectEqual(context.appName, "Browser")
+        expectEqual(context.bundleIdentifier, "com.google.Chrome")
+        expectEqual(context.windowTitle, "Quarterly plan - Google Chrome")
+        expectEqual(context.selectedText, "some selected text")
+        expectEqual(context.textBeforeCaret, "I think we should")
+        expectEqual(context.documentURL, "https://example.com/plan")
+        expect(context.windowContext == snapshot, "AppContext must carry the snapshot for PromptSurface")
+        expect(context.currentActivity.contains("Browser"), "Activity names the app")
+
+        let selection = AppContextService.selectionSnapshot(from: snapshot)
+        expectEqual(selection.selectedText, "  some\nselected text ")
+        expectEqual(selection.windowTitle, "Quarterly plan - Google Chrome")
+
+        // No window title: fall back to the app name, as before.
+        var untitled = snapshot
+        untitled.windowTitle = nil
+        expectEqual(AppContextService.appContext(from: untitled).windowTitle, "Browser")
+        expectEqual(AppContextService.selectionSnapshot(from: untitled).windowTitle, "Browser")
+
+        // No frontmost app at all.
+        let unknown = AppContextService.appContext(from: WindowContextSnapshot())
+        expect(unknown.appName == nil && unknown.windowTitle == nil, "Unknown app has no identity")
+        expectEqual(unknown.currentActivity, "You are dictating in an unrecognized context.")
+
+        // The stop-time fallback keeps identity, title and URL but never text.
+        let fallback = AppContextService.windowOnlyContext(from: snapshot, currentActivity: "fallback")
+        expectEqual(fallback.windowTitle, "Quarterly plan - Google Chrome")
+        expectEqual(fallback.documentURL, "https://example.com/plan")
+        expect(fallback.selectedText == nil && fallback.textBeforeCaret == nil, "Fallback carries no text")
+        expectEqual(fallback.currentActivity, "fallback")
+        expectEqual(AppContextService.windowOnlyContext(from: untitled, currentActivity: "x").windowTitle, nil)
     }
 
     // MARK: Helpers

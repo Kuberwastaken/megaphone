@@ -35,8 +35,8 @@ final class WindowContextProvider: @unchecked Sendable {
         /// no Accessibility).
         static let terminal = Fields(rawValue: 1 << 4)
 
-        /// App identity and focused window title only.
-        static let window: Fields = []
+        /// App identity, focused window title and a browser's page URL.
+        static let window: Fields = [.document]
         /// What the hotkey needs right away: cheap reads only.
         static let hotkey: Fields = [.selection, .document]
         static let full: Fields = [.selection, .caretText, .document, .addressBar, .terminal]
@@ -109,14 +109,19 @@ final class WindowContextProvider: @unchecked Sendable {
 
     // MARK: Snapshots
 
-    /// The most recent snapshot of any kind, if it is for `pid` and younger
-    /// than `maxAge`. Never blocks.
-    func latestSnapshot(forProcess pid: pid_t?, maxAge: TimeInterval) -> WindowContextSnapshot? {
+    /// The most recent completed capture, if younger than `maxAge`. Never
+    /// blocks.
+    func latestSnapshot(maxAge: TimeInterval) -> WindowContextSnapshot? {
         lock.lock()
         let snapshot = latest
         lock.unlock()
-        guard let snapshot, let pid, snapshot.processIdentifier == pid,
-              Date().timeIntervalSince(snapshot.capturedAt) <= maxAge else { return nil }
+        guard let snapshot, Date().timeIntervalSince(snapshot.capturedAt) <= maxAge else { return nil }
+        return snapshot
+    }
+
+    /// The same, only if it is for `pid`.
+    func latestSnapshot(forProcess pid: pid_t?, maxAge: TimeInterval) -> WindowContextSnapshot? {
+        guard let pid, let snapshot = latestSnapshot(maxAge: maxAge), snapshot.processIdentifier == pid else { return nil }
         return snapshot
     }
 
