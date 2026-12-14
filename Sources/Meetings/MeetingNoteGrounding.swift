@@ -103,6 +103,7 @@ enum MeetingGrounding {
     /// not grounded.
     static func unsupportedNames(_ claim: String, in lines: [Line], allowed: [String]) -> [String] {
         let haystack = (lines.map { $0.speaker + " " + $0.text } + allowed).joined(separator: " ").lowercased()
+        let spoken = Set(contentWords(haystack))
         let ordinary: Set<String> = [
             "I", "You", "Them", "Speaker", "In-room", "OK", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
             "Saturday", "Sunday", "January", "February", "March", "April", "May", "June", "July", "August",
@@ -116,7 +117,10 @@ enum MeetingGrounding {
                 let word = raw.trimmingCharacters(in: CharacterSet.alphanumerics.inverted.subtracting(CharacterSet(charactersIn: "-")))
                 guard word.count >= 2, let first = word.first, first.isUppercase, word.contains(where: \.isLetter),
                       !ordinary.contains(word) else { continue }
-                if !haystack.contains(word.lowercased()) { unsupported.append(word) }
+                let lower = word.lowercased()
+                // Title Case on an ordinary spoken word ("Weekly Exports") is
+                // fine; only words the speakers never used are flagged.
+                if !haystack.contains(lower), !spoken.contains(where: { sameWord(lower, $0) }) { unsupported.append(word) }
             }
         }
         return unsupported
@@ -177,17 +181,39 @@ enum MeetingNoteRules {
     }
 
     /// A follow-up must be a specific open question: a full sentence with real
-    /// content, not generic process filler, and raised as a question (or an
+    /// content, not generic process filler or a speculative question the model
+    /// made up ("how will X affect Y"), and raised as a question (or an
     /// explicit unknown) in the transcript.
     static func isOpenQuestion(_ text: String, support lines: [MeetingGrounding.Line]) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let speculative = #"^(how will|how would|how might|how could|how does|what will|what would|what is the (impact|effect|outcome|purpose|goal)|what are the (impacts|effects|outcomes|risks))\b|\b(affect|impact|be managed|be handled|be ensured)\b"#
         guard trimmed.split(separator: " ").count >= 4,
               MeetingGrounding.contentWords(trimmed).count >= 2,
-              !MeetingNotesCleanup.isGenericItem(trimmed) else { return false }
+              !MeetingNotesCleanup.isGenericItem(trimmed),
+              trimmed.lowercased().range(of: speculative, options: .regularExpression) == nil else { return false }
         let cue = #"\?|\b(not sure|unsure|don't know|do not know|unclear|figure out|find out|wondering|whether|open question|tbd|to be decided|need to check|have to check|need to confirm)\b"#
         return lines.contains { line in
             line.text.lowercased().replacingOccurrences(of: "’", with: "'").range(of: cue, options: .regularExpression) != nil
         }
+    }
+
+    /// A task needs its source lines to show someone taking it on or being
+    /// asked: the model otherwise recasts status updates ("the export is
+    /// slow") as work items.
+    static func isTask(support lines: [MeetingGrounding.Line]) -> Bool {
+        let cue = #"\b(i'll|i will|i'm going to|i am going to|i can|we'll|we will|we're going to|we are going to|going to|gonna|will|can you|could you|would you|will you|please|need to|needs to|have to|has to|should|let's|let me (?!know)|action item|follow up|take care of|look into|by (monday|tuesday|wednesday|thursday|friday|tomorrow|tonight|today|eod|end of|next))\b"#
+        return lines.contains { line in
+            line.text.lowercased().replacingOccurrences(of: "’", with: "'").range(of: cue, options: .regularExpression) != nil
+        }
+    }
+
+    /// A key point is a short note in the third person. A long line or one
+    /// in the first person ("I'll…", "my…") is the model copying the
+    /// transcript, usually a garbled stretch, rather than taking a note.
+    static func isNotePoint(_ text: String) -> Bool {
+        guard text.split(separator: " ").count <= 28 else { return false }
+        let firstPerson = #"(^|[^\w'])(i|i'm|i'll|i've|i'd|me|my|mine)([^\w']|$)"#
+        return text.lowercased().replacingOccurrences(of: "’", with: "'").range(of: firstPerson, options: .regularExpression) == nil
     }
 
     /// The owner of a task, checked against the line that supports it. The

@@ -11,12 +11,29 @@ enum MeetingNotesPipelineTests {
         testWindowsCoverEverything()
         testHalvesCoverWindow()
         testMembershipAssignsLateLines()
+        testChangeRatioIgnoresLabels()
         testGroundingFindsSupportingLine()
         testGroundingRejectsUnsupportedAndInventedNames()
         testDecisionRules()
         testQuestionRules()
         testOwnerRules()
+        testTaskRules()
+        testPointRules()
         testAppNamesAreNeverTopics()
+        testGroundedDraftUsesTranscriptTimesAndLabels()
+        testFailedWindowIsRetriedAsHalvesThenStored()
+        testInvalidReplyIsRetriedStrict()
+        testShortWindowSkipsModel()
+        testEmptyReplyForLongWindowIsRetried()
+        testPendingNeverSkipsSpeech()
+        testCompleteRemapsFailedAndChangedWindows()
+        testCompleteRelabelsUnchangedWindows()
+        testLiveNotesGroupByTopic()
+        testIssueReportsFailedWindows()
+        testReduceShrinksEvenlyAndTerminates()
+        testFinalNotesGroundAndDedupe()
+        testBuildNotesFallsBackWhenFinalPassFails()
+        testBuildNotesWithNothingNotable()
         testWindowRecordsDecodeTolerantly()
         testCorrectionFixesWindowNotes()
     }
@@ -101,6 +118,16 @@ enum MeetingNotesPipelineTests {
         expectEqual(tail.map(\.text), ["tail"])
     }
 
+    private static func testChangeRatioIgnoresLabels() {
+        let old = "[00:01] Them: The export job is slow on large files.\n[00:09] You: Let's retry it tonight."
+        let relabelled = "[00:01] Speaker 2: The export job is slow on large files.\n[00:09] You: Let's retry it tonight."
+        expectEqual(MeetingWindowPlanner.changeRatio(old: old, new: relabelled), 0)
+        let corrected = "[00:01] Them: The export job is slow on large files.\n[00:09] You: Let's retry the cache tonight."
+        expect(MeetingWindowPlanner.changeRatio(old: old, new: corrected) < MeetingNotesPipeline.materialChange, "One fixed word is not material")
+        let rewritten = "[00:01] Them: Totally different words appear here now.\n[00:09] You: Nothing in common whatsoever."
+        expect(MeetingWindowPlanner.changeRatio(old: old, new: rewritten) > MeetingNotesPipeline.materialChange, "New words are material")
+    }
+
     // MARK: Grounding
 
     private static let sampleLines = MeetingGrounding.parse("""
@@ -127,6 +154,7 @@ enum MeetingNotesPipelineTests {
         expectEqual(MeetingGrounding.unsupportedNames("The quota issue blocks the Falcon project", in: sampleLines, allowed: []), ["Falcon"])
         expectEqual(MeetingGrounding.unsupportedNames("Speaker 2 reported the export failure", in: sampleLines, allowed: []), [])
         expectEqual(MeetingGrounding.unsupportedNames("Dana owns the quota change", in: sampleLines, allowed: ["Dana"]), [])
+        expectEqual(MeetingGrounding.unsupportedNames("Weekly Exports replace Nightly runs", in: sampleLines, allowed: []), [])
     }
 
     private static func testDecisionRules() {
@@ -146,6 +174,8 @@ enum MeetingNotesPipelineTests {
         expect(!MeetingNoteRules.isOpenQuestion("What is the plan for the export job?", support: [sampleLines[1]]), "Generic process question goes")
         expect(!MeetingNoteRules.isOpenQuestion("Will the quota be raised after lunch today", support: [sampleLines[2]]),
                "Not raised as a question in the transcript")
+        expect(!MeetingNoteRules.isOpenQuestion("How will the cheaper storage tier affect the archive?", support: raised),
+               "A speculative question the model made up goes")
     }
 
     private static func testOwnerRules() {
@@ -167,6 +197,18 @@ enum MeetingNotesPipelineTests {
         expectEqual(MeetingNoteRules.owner(modelOwner: nil, supportLine: ask, speakers: ["You", "Dana"], allowed: ["You", "Dana"]), nil)
     }
 
+    private static func testTaskRules() {
+        expect(MeetingNoteRules.isTask(support: [sampleLines[2]]), "A commitment supports a task")
+        expect(MeetingNoteRules.isTask(support: [MeetingGrounding.Line(seconds: 1, speaker: "You", text: "Could you send the contract?")]), "A request supports a task")
+        expect(!MeetingNoteRules.isTask(support: [sampleLines[1]]), "A status report is not a task")
+    }
+
+    private static func testPointRules() {
+        expect(MeetingNoteRules.isNotePoint("Speaker 2 reported the nightly export failed on quota."), "A short third-person note")
+        expect(!MeetingNoteRules.isNotePoint("Okay, I'll raise the quota and rerun the export after lunch."), "A copied first-person line")
+        expect(!MeetingNoteRules.isNotePoint(String(repeating: "export quota ", count: 16)), "A run-on copy")
+    }
+
     private static func testAppNamesAreNeverTopics() {
         expectEqual(MeetingNoteRules.unspokenAppNames(in: "Chrome team sync", lines: sampleLines, sourceApp: "Google Chrome"), ["Chrome", "Google Chrome"].filter { MeetingNoteRules.containsWord("Chrome team sync", $0) })
         expectEqual(MeetingNoteRules.unspokenAppNames(in: "Export quota", lines: sampleLines, sourceApp: "Zoom"), [])
@@ -175,6 +217,304 @@ enum MeetingNotesPipelineTests {
         // A browser the speakers actually talk about is fine.
         let spoken = MeetingGrounding.parse("[00:01] You: The page breaks in Safari but not elsewhere.")
         expectEqual(MeetingNoteRules.unspokenAppNames(in: "Page breaks in Safari", lines: spoken, sourceApp: nil), [])
+    }
+
+    private static func testGroundedDraftUsesTranscriptTimesAndLabels() {
+        let source = sampleLines.map { "[\(MeetingTranscript.timestamp($0.seconds))] \($0.speaker): \($0.text)" }.joined(separator: "\n")
+        let window = MeetingWindowNotes(start: 5, end: 190, state: .failed, attempts: 1, sourceText: source)
+        let request = MeetingWindowRequest(transcript: source, start: 5, end: 190, speakers: ["You", "Speaker 2", "Speaker 3"],
+                                           owners: ["You", "Speaker 2", "Speaker 3"], earlierTopics: [], strict: false)
+        let draft = MeetingWindowDraft(
+            points: [
+                .init(topic: "Export failures", speaker: "You", text: "The nightly export failed because the storage quota ran out."),
+                .init(topic: "Export failures", speaker: "You", text: "The nightly export failed because the storage quota ran out."),
+                .init(topic: "Chrome", speaker: "Speaker 3", text: "The archive could move to the cheaper storage tier."),
+                .init(topic: "Pricing", speaker: "Speaker 2", text: "Marketing launched a new pricing campaign."),
+                .init(topic: "Quota", speaker: "You", text: "Okay, I'll raise the quota and rerun the export after lunch."),
+            ],
+            decisions: [.init(text: "Run exports weekly instead of nightly", speaker: nil),
+                        .init(text: "Raise the storage quota", speaker: nil)],
+            tasks: [.init(text: "Raise the storage quota and rerun the export", speaker: "Speaker 2"),
+                    .init(text: "Fix the nightly export storage quota", speaker: "Speaker 2")],
+            questions: [.init(text: "Should the archive move to the cheaper storage tier?", speaker: nil),
+                        .init(text: "How to prioritize tasks.", speaker: nil)]
+        )
+        let notes = MeetingNotesPipeline.grounded(draft, window: window, request: request, context: MeetingNotesContext())
+        expectEqual(notes.state, .mapped)
+        // The invented point and the copied first-person line are gone; the
+        // misattributed one moves to the person who said it; the app-name
+        // topic is replaced.
+        expectEqual(notes.points.map(\.text), ["The nightly export failed because the storage quota ran out.",
+                                               "The archive could move to the cheaper storage tier."])
+        expectEqual(notes.points.map(\.speaker), ["Speaker 2", "Speaker 3"])
+        expectEqual(notes.points.map(\.seconds), [20, 125])
+        expectEqual(notes.points.map(\.topic), ["Export failures", "Export failures"])
+        // The task goes to the person who committed to it, at their line; a
+        // status report recast as a task is dropped.
+        expectEqual(notes.tasks.map(\.speaker), ["You"])
+        expectEqual(notes.tasks.map(\.seconds), [70])
+        // Only the settled choice is a decision; the task echo is dropped.
+        expectEqual(notes.decisions.map(\.text), ["Run exports weekly instead of nightly"])
+        expectEqual(notes.questions.map(\.text), ["Should the archive move to the cheaper storage tier?"])
+    }
+
+    // MARK: Map with retries
+
+    private static func testFailedWindowIsRetriedAsHalvesThenStored() {
+        let segments = conversation(count: 30)
+        let window = MeetingWindowPlanner.Window(segments: segments)
+        // The first call fails; the left half works; the right half fails,
+        // and so do both of its quarters.
+        let mapper = ScriptedMapper([.fail, .echo, .fail, .fail, .fail])
+        let notes = blocking { await MeetingNotesPipeline.summarize(window, context: MeetingNotesContext(), earlierTopics: [], mapper: mapper) }
+        expectEqual(notes.map(\.state), [.mapped, .failed, .failed])
+        expectEqual(mapper.requests.map(\.strict), [false, true, true, true, true])
+        expectEqual(notes.first?.start, segments.first?.start)
+        expectEqual(notes.last?.end, segments.last?.end)
+        expect(!(notes.first?.points.isEmpty ?? true), "The half that worked keeps its points")
+        expectEqual(notes.last?.attempts, 3)
+        expect(!(notes.last?.sourceText.isEmpty ?? true), "A failed window keeps its text for the retry")
+        // Together the records cover the window line for line.
+        let covered = notes.flatMap { MeetingGrounding.parse($0.sourceText) }.count
+        expectEqual(covered, MeetingGrounding.parse(MeetingWindowPlanner.render(segments, label: label)).count)
+
+        // A stretch that fails whole but works in quarters is fully recovered.
+        let recovering = ScriptedMapper([.fail, .fail, .echo, .echo, .echo])
+        let recovered = blocking { await MeetingNotesPipeline.summarize(window, context: MeetingNotesContext(), earlierTopics: [], mapper: recovering) }
+        expectEqual(recovered.map(\.state), [.mapped, .mapped, .mapped])
+    }
+
+    private static func testInvalidReplyIsRetriedStrict() {
+        let window = MeetingWindowPlanner.Window(segments: [seg(.them, 0, 30, "The vendor contract renews in March and the price goes up by ten percent.")])
+        // Two lines, none supported: a misread, not an empty window.
+        let mapper = ScriptedMapper([.invented, .echo])
+        let notes = blocking { await MeetingNotesPipeline.summarize(window, context: MeetingNotesContext(), earlierTopics: [], mapper: mapper) }
+        expectEqual(notes.map(\.state), [.mapped])
+        expectEqual(mapper.requests.map(\.strict), [false, true])
+    }
+
+    private static func testEmptyReplyForLongWindowIsRetried() {
+        let window = MeetingWindowPlanner.Window(segments: conversation(count: 30))
+        // Nothing at all from a stretch full of speech is a misread: split
+        // and retry. Empty strict replies are then believed.
+        let mapper = ScriptedMapper([.empty, .echo, .empty])
+        let notes = blocking { await MeetingNotesPipeline.summarize(window, context: MeetingNotesContext(), earlierTopics: [], mapper: mapper) }
+        expectEqual(notes.map(\.state), [.mapped, .mapped])
+        expectEqual(mapper.requests.map(\.strict), [false, true, true])
+    }
+
+    private static func testShortWindowSkipsModel() {
+        let window = MeetingWindowPlanner.Window(segments: [seg(.me, 0, 3, "Thanks all, bye.")])
+        let mapper = ScriptedMapper([.fail])
+        let notes = blocking { await MeetingNotesPipeline.summarize(window, context: MeetingNotesContext(), earlierTopics: [], mapper: mapper) }
+        expectEqual(notes.map(\.state), [.mapped])
+        expect(mapper.requests.isEmpty, "A sign-off doesn't cost a model call")
+    }
+
+    private static func testPendingNeverSkipsSpeech() {
+        var record = MeetingRecord(title: "Sync", startedAt: Date(timeIntervalSince1970: 0))
+        record.segments = conversation(count: 40)
+        let first = MeetingWindowPlanner.nextWindow(pending: MeetingNotesPipeline.pendingSegments(record, elapsed: 1_000),
+                                                    budgetTokens: 1_500, force: false, label: label)!
+        // Even a failed window advances the cursor only past what it stores.
+        record.noteWindows = [MeetingWindowNotes(start: first.start, end: first.end, state: .failed, attempts: 2, sourceText: "x")]
+        let pending = MeetingNotesPipeline.pendingSegments(record, elapsed: 1_000)
+        expectEqual(pending.first?.id, record.segments[first.segments.count].id)
+        // Live, the newest seconds are held back.
+        let live = MeetingNotesPipeline.pendingSegments(record, elapsed: record.segments.last!.end + 5)
+        expect(live.last!.end < record.segments.last!.end, "The newest lines wait for the other track")
+    }
+
+    // MARK: Completing after the call
+
+    private static func testCompleteRemapsFailedAndChangedWindows() {
+        var record = MeetingRecord(title: "Sync", startedAt: Date(timeIntervalSince1970: 0))
+        record.segments = conversation(count: 60)
+        let windows = MeetingWindowPlanner.windows(record.segments, budgetTokens: 1_500, label: label)
+        expect(windows.count >= 2, "Six minutes make at least two windows")
+        let context = MeetingNotesContext()
+        record.noteWindows = windows.enumerated().map { index, window in
+            let text = MeetingWindowPlanner.render(window.segments, label: context.label)
+            return MeetingWindowNotes(start: window.start, end: window.end, state: index == 0 ? .failed : .mapped, attempts: 1, sourceText: text)
+        }
+        // A correction rewrites most of the second window's words.
+        let secondIDs = Set(windows[1].segments.map(\.id))
+        record.segments = record.segments.map { segment in
+            var segment = segment
+            if secondIDs.contains(segment.id) { segment.text = "Completely rewritten sentence with novel vocabulary \(segment.start)." }
+            return segment
+        }
+        // And more speech arrived after the last window.
+        let tailStart = (record.segments.last?.end ?? 0) + 5
+        record.segments += (0..<6).map { seg(.them, tailStart + Double($0) * 4, tailStart + Double($0) * 4 + 3, "Closing remarks about the release checklist and owners.") }
+        let mapper = ScriptedMapper(Array(repeating: .echo, count: 10))
+        let completed = blocking { await MeetingNotesPipeline.complete(record, budgetTokens: 1_500, mapper: mapper) }
+        expect(completed.allSatisfy { $0.state == .mapped }, "Failed and changed windows are summarised again")
+        expect(mapper.requests.count >= 3, "Failed, changed and tail windows each cost a call")
+        expectEqual(completed.first?.start, record.segments.first?.start)
+        expectEqual(completed.last?.end, record.segments.last?.end)
+        expect(completed.contains { $0.sourceText.contains("novel vocabulary") }, "The remap reads the corrected text")
+    }
+
+    private static func testCompleteRelabelsUnchangedWindows() {
+        var record = MeetingRecord(title: "Sync", startedAt: Date(timeIntervalSince1970: 0))
+        record.segments = [
+            seg(.me, 0, 8, "Can you send the updated pricing sheet to finance?"),
+            seg(.them, 10, 18, "Sure, I'll send the pricing sheet this afternoon."),
+            seg(.them, 30, 38, "The pricing sheet has the new regional discounts."),
+        ]
+        let context = MeetingNotesContext()
+        let source = MeetingWindowPlanner.render(record.segments, label: context.label)
+        record.noteWindows = [MeetingWindowNotes(
+            start: 0, end: 38, state: .mapped, attempts: 1, sourceText: source,
+            points: [MeetingNoteLine(text: "Them added regional discounts to the pricing sheet.", speaker: "Them", seconds: 30, topic: "Pricing")],
+            tasks: [MeetingNoteLine(text: "Send the pricing sheet to finance", speaker: "Them", seconds: 0)]
+        )]
+        // Speaker detection splits the remote side after the call.
+        record.segments[1].speakerLabel = "Speaker 2"
+        record.segments[2].speakerLabel = "Speaker 3"
+        let mapper = ScriptedMapper([])
+        let completed = blocking { await MeetingNotesPipeline.complete(record, budgetTokens: 1_500, mapper: mapper) }
+        expect(mapper.requests.isEmpty, "Relabelling alone needs no model call")
+        expectEqual(completed.first?.points.first?.speaker, "Speaker 3")
+        expectEqual(completed.first?.points.first?.text, "Speaker 3 added regional discounts to the pricing sheet.")
+        // The task supported by the request goes to whoever answered it.
+        expectEqual(completed.first?.tasks.first?.speaker, "Speaker 2")
+        expect(completed.first?.sourceText.contains("Speaker 2:") ?? false, "The stored text carries the new labels")
+    }
+
+    // MARK: Live notes and issues
+
+    private static func testLiveNotesGroupByTopic() {
+        let windows = [
+            MeetingWindowNotes(start: 0, end: 180, state: .mapped, attempts: 1, sourceText: "",
+                               points: [MeetingNoteLine(text: "Export failed overnight", speaker: "Them", seconds: 20, topic: "Export job"),
+                                        MeetingNoteLine(text: "Quota is the cause", speaker: "Them", seconds: 50, topic: "Export job")],
+                               tasks: [MeetingNoteLine(text: "Raise the storage quota", speaker: "You", seconds: 70)]),
+            MeetingWindowNotes(start: 185, end: 360, state: .mapped, attempts: 1, sourceText: "",
+                               points: [MeetingNoteLine(text: "Hiring plan needs two roles", speaker: "You", seconds: 200, topic: "Hiring"),
+                                        MeetingNoteLine(text: "Retry is scheduled", speaker: nil, seconds: 300, topic: "export job")],
+                               decisions: [MeetingNoteLine(text: "Run exports weekly instead", speaker: "You", seconds: 320)],
+                               tasks: [MeetingNoteLine(text: "Raise storage quota", speaker: "You", seconds: 330)]),
+            MeetingWindowNotes(start: 365, end: 400, state: .failed, attempts: 2, sourceText: "x"),
+        ]
+        let state = MeetingNotesPipeline.rollingState(from: windows)
+        expectEqual(state.topics.map(\.title), ["Export job", "Hiring"])
+        expectEqual(state.topics.first?.points, ["Them: Export failed overnight", "Them: Quota is the cause", "Retry is scheduled"])
+        expectEqual(state.topics.map(\.startSeconds), [20, 200])
+        expectEqual(state.actionItems, [MeetingActionItem(task: "Raise the storage quota", owner: "You")])
+        expectEqual(state.decisions, ["Run exports weekly instead"])
+        expectEqual(state.coveredUntil, 400)
+    }
+
+    private static func testIssueReportsFailedWindows() {
+        expect(MeetingNotesPipeline.issue(for: [MeetingWindowNotes(start: 0, end: 10, state: .mapped, attempts: 1, sourceText: "")]) == nil,
+               "No failures, no issue")
+        let issue = MeetingNotesPipeline.issue(for: [MeetingWindowNotes(start: 600, end: 790, state: .failed, attempts: 3, sourceText: "")])
+        expect(issue?.contains("10:00–13:10") ?? false, "The issue names the missing stretch")
+    }
+
+    // MARK: Reduce
+
+    private static func testReduceShrinksEvenlyAndTerminates() {
+        var blocks: [MeetingNotesPipeline.DigestBlock] = []
+        for index in 0..<12 {
+            let base = Double(index) * 180
+            var points: [MeetingNoteLine] = []
+            for n in 0..<5 {
+                points.append(MeetingNoteLine(text: "Point \(n) of part \(index) about the platform migration timeline",
+                                              speaker: "You", seconds: base + Double(n) * 30, topic: "Migration"))
+            }
+            blocks.append(MeetingNotesPipeline.DigestBlock(start: base, end: base + 175, points: points))
+        }
+        let calls = ResultBox<Int>()
+        calls.value = 0
+        let reduced: [MeetingNotesPipeline.DigestBlock] = blocking {
+            await MeetingNotesPipeline.reduce(blocks, budgetTokens: 900) { group in
+                calls.value! += 1
+                // Keep the first point of each block in the batch.
+                let firsts = group.compactMap { $0.points.first }
+                return MeetingNotesPipeline.DigestBlock(start: group.first!.start, end: group.last!.end, points: firsts)
+            }
+        }
+        let text = reduced.map { $0.text }.joined(separator: "\n")
+        expect(MeetingTokenEstimate.conservative(text) + 12 * reduced.count <= 900, "The reduced digest fits the budget")
+        expect(calls.value! > 0, "Batches are condensed by the model")
+        expectEqual(reduced.first?.start, 0)
+        expectEqual(reduced.last?.end, 11 * 180 + 175)
+        // Every part of the call is still represented.
+        let parts = Set(reduced.flatMap { $0.points }.map { Int($0.seconds / 180) })
+        expectEqual(parts.count, 12)
+
+        // A condenser that never helps still ends.
+        let stubborn: [MeetingNotesPipeline.DigestBlock] = blocking {
+            await MeetingNotesPipeline.reduce(blocks, budgetTokens: 400) { _ in nil }
+        }
+        let stubbornPoints = stubborn.reduce(0) { $0 + $1.points.count }
+        expect(stubbornPoints < blocks.count * 5, "Thinning shrinks the digest")
+        expect(stubbornPoints >= 1, "Thinning never empties the digest")
+    }
+
+    private static func testFinalNotesGroundAndDedupe() {
+        let source = sampleLines.map { "[\(MeetingTranscript.timestamp($0.seconds))] \($0.speaker): \($0.text)" }.joined(separator: "\n")
+        let window = MeetingWindowNotes(
+            start: 5, end: 190, state: .mapped, attempts: 1, sourceText: source,
+            decisions: [MeetingNoteLine(text: "Run exports weekly instead of nightly", speaker: "You", seconds: 180)],
+            tasks: [MeetingNoteLine(text: "Raise the storage quota", speaker: "You", seconds: 70)],
+            questions: [MeetingNoteLine(text: "Should the archive move to the cheaper storage tier?", speaker: "Speaker 3", seconds: 125)]
+        )
+        let draft = MeetingNotesPipeline.FinalDraft(
+            title: "Chrome export quota review",
+            summary: "The nightly export failed because the storage quota ran out. Marketing launched a pricing campaign.",
+            sections: [
+                MeetingNotesSection(heading: "Export job", bullets: ["The nightly export failed because the storage quota ran out",
+                                                                     "The design team shipped a new logo"]),
+                MeetingNotesSection(heading: "Action items", bullets: ["Raise the storage quota"]),
+            ]
+        )
+        let notes = MeetingNotesPipeline.notes(from: draft, windows: [window], fallbackTitle: "Call", context: MeetingNotesContext(sourceApp: "Google Chrome"))
+        expectEqual(notes.title, "Export quota review")
+        expectEqual(notes.summary, "The nightly export failed because the storage quota ran out.")
+        expectEqual(notes.sections.map(\.heading), ["Export job"])
+        expectEqual(notes.sections.first?.bullets, ["The nightly export failed because the storage quota ran out"])
+        expectEqual(notes.decisions, ["Run exports weekly instead of nightly"])
+        expectEqual(notes.actionItems, [MeetingActionItem(task: "Raise the storage quota", owner: "You")])
+        expectEqual(notes.followUps, ["Should the archive move to the cheaper storage tier?"])
+    }
+
+    private static func testBuildNotesFallsBackWhenFinalPassFails() {
+        var record = MeetingRecord(title: "Sync", startedAt: Date(timeIntervalSince1970: 0))
+        record.endedAt = Date(timeIntervalSince1970: 400)
+        record.segments = conversation(count: 60)
+        let mapper = ScriptedMapper(Array(repeating: .echo, count: 10))
+        let built = blocking {
+            await MeetingNotesPipeline.buildNotes(record, mapper: mapper, reducer: ScriptedReducer(final: nil),
+                                                  windowBudget: 1_500, digestBudget: 1_800)
+        }
+        expectEqual(built.status, .ready)
+        expect(!(built.notes?.sections.isEmpty ?? true), "Notes taken during the call survive a failed final pass")
+        expect(built.notesIssue?.contains("couldn't be written") ?? false, "The failure is reported")
+        expect(!built.noteWindows.isEmpty, "Window records are stored on the meeting")
+
+        let good = blocking {
+            await MeetingNotesPipeline.buildNotes(record, mapper: ScriptedMapper(Array(repeating: .echo, count: 10)),
+                                                  reducer: ScriptedReducer(final: .init(title: "Release checklist", summary: "", sections: [])),
+                                                  windowBudget: 1_500, digestBudget: 1_800)
+        }
+        expectEqual(good.notes?.title, "Release checklist")
+        expect(good.notesIssue == nil, "A clean run has no issue")
+    }
+
+    private static func testBuildNotesWithNothingNotable() {
+        var record = MeetingRecord(title: "Sync", startedAt: Date(timeIntervalSince1970: 0))
+        record.segments = [seg(.me, 0, 3, "Hello?"), seg(.them, 4, 6, "Hi, bye.")]
+        let built = blocking {
+            await MeetingNotesPipeline.buildNotes(record, mapper: ScriptedMapper([]), reducer: ScriptedReducer(final: nil),
+                                                  windowBudget: 1_500, digestBudget: 1_800)
+        }
+        expectEqual(built.status, .ready)
+        expect(built.notes == nil, "No notes are made up for an empty call")
+        expect(built.notesIssue != nil, "The reader is told why there are no notes")
     }
 
     // MARK: Storage
@@ -210,7 +550,6 @@ enum MeetingNotesPipelineTests {
         expectEqual(fixed.noteWindows.first?.points.first?.topic, "helpdesk")
         expect(fixed.noteWindows.first?.sourceText.contains("helpdesk") ?? false, "The source text is corrected too")
     }
-
     // MARK: Helpers
 
     private static func label(_ segment: MeetingSegment) -> String {
@@ -221,7 +560,35 @@ enum MeetingNotesPipelineTests {
         MeetingSegment(speaker: speaker, start: start, end: end, text: text)
     }
 
+    /// Alternating speakers talking about ordinary project topics.
+    private static func conversation(count: Int) -> [MeetingSegment] {
+        let lines = [
+            "The release checklist still has three open items for the billing service.",
+            "I'll update the checklist and send it around this afternoon.",
+            "We should double check the database migration before the release.",
+            "The migration ran fine on staging yesterday with no errors.",
+            "Customers asked for the export button on the reports page.",
+        ]
+        return (0..<count).map { index in
+            seg(index % 2 == 0 ? .me : .them, Double(index) * 6, Double(index) * 6 + 5, lines[index % lines.count])
+        }
+    }
 
+    /// Runs async pipeline code from the synchronous test runner.
+    private static func blocking<T>(_ body: @escaping () async -> T) -> T {
+        let box = ResultBox<T>()
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            box.value = await body()
+            done.signal()
+        }
+        done.wait()
+        return box.value!
+    }
+
+    private final class ResultBox<T>: @unchecked Sendable {
+        var value: T?
+    }
 
     private static func expect(_ condition: Bool, _ message: String, line: UInt = #line) {
         if !condition {
@@ -238,3 +605,60 @@ enum MeetingNotesPipelineTests {
     }
 }
 
+/// A model stand-in that follows a script, one step per call.
+private final class ScriptedMapper: MeetingWindowMapping, @unchecked Sendable {
+    enum Step {
+        /// Throws, like a refusal or a decoding failure.
+        case fail
+        /// Returns one point quoting the window's first line (always grounded).
+        case echo
+        /// Returns lines nothing in the transcript supports.
+        case invented
+        /// Returns nothing at all.
+        case empty
+    }
+
+    private let lock = NSLock()
+    private var steps: [Step]
+    private(set) var requests: [MeetingWindowRequest] = []
+
+    init(_ steps: [Step]) { self.steps = steps }
+
+    func mapWindow(_ request: MeetingWindowRequest) async throws -> MeetingWindowDraft {
+        let step: Step = lock.withLock {
+            requests.append(request)
+            return steps.isEmpty ? Step.fail : steps.removeFirst()
+        }
+        switch step {
+        case .fail:
+            throw CocoaError(.featureUnsupported)
+        case .echo:
+            let first = MeetingGrounding.parse(request.transcript).first
+            return MeetingWindowDraft(points: [.init(topic: "Release", speaker: first?.speaker, text: first?.text ?? "")])
+        case .empty:
+            return MeetingWindowDraft()
+        case .invented:
+            return MeetingWindowDraft(points: [.init(topic: "Pricing", speaker: nil, text: "Marketing launched a pricing campaign"),
+                                               .init(topic: "Hiring", speaker: nil, text: "Recruiters opened three engineering roles")])
+        }
+    }
+}
+
+private struct ScriptedReducer: MeetingNotesReducing {
+    var final: MeetingNotesPipeline.FinalDraft?
+
+    func condense(_ digest: String, speakers: [String], maxPoints: Int) async throws -> [MeetingWindowDraft.Point] { [] }
+
+    func streamFinal(digest: String, userNotes: String, context: MeetingContextInfo) async throws
+        -> AsyncThrowingStream<MeetingNotesPipeline.FinalDraft, Error> {
+        let final = self.final
+        return AsyncThrowingStream { continuation in
+            if let final {
+                continuation.yield(final)
+                continuation.finish()
+            } else {
+                continuation.finish(throwing: CocoaError(.featureUnsupported))
+            }
+        }
+    }
+}
