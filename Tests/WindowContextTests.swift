@@ -24,6 +24,7 @@ enum WindowContextTests {
         testCaptureBudget()
         testAppContextFromSnapshot()
         testDocumentURLForContextPacks()
+        testManualAccessibilityLimiter()
     }
 
     // MARK: BrowserTitle
@@ -482,6 +483,26 @@ enum WindowContextTests {
         let tracker = ContextPack(id: "tracker", name: "Tracker", terms: ["backlog"], urlPatterns: ["*.example.com"])
         let packs = PackResolver.packs(forApp: "org.mozilla.firefox", url: "tracker.example.com/team/issue-1", enabledPacks: [tracker])
         expectEqual(packs.map(\.id), ["tracker"])
+    }
+
+    // MARK: Screen text
+
+    private static func testManualAccessibilityLimiter() {
+        var limiter = ManualAccessibilityLimiter(interval: 60)
+        let start = Date(timeIntervalSince1970: 10_000)
+        expect(limiter.shouldEnable(pid: 10, now: start), "First request enables")
+        expect(!limiter.shouldEnable(pid: 10, now: start.addingTimeInterval(1)), "Not again within the interval")
+        expect(!limiter.shouldEnable(pid: 10, now: start.addingTimeInterval(59)), "Not again within the interval")
+        expect(limiter.shouldEnable(pid: 11, now: start.addingTimeInterval(1)), "Other apps are independent")
+        expect(limiter.shouldEnable(pid: 10, now: start.addingTimeInterval(60)), "Again once the interval passed")
+        expect(!limiter.shouldEnable(pid: 10, now: start.addingTimeInterval(61)), "Interval restarts")
+        // A clock that moved backwards does not lock an app out for good.
+        expect(limiter.shouldEnable(pid: 11, now: start.addingTimeInterval(-3_600)), "Backwards clock re-enables")
+        // Old entries are forgotten instead of growing without bound.
+        for pid in Int32(100)..<Int32(400) {
+            _ = limiter.shouldEnable(pid: pid, now: start.addingTimeInterval(Double(pid) * 61))
+        }
+        expect(limiter.trackedProcessCount <= 2, "Expired pids are pruned; tracking \(limiter.trackedProcessCount)")
     }
 
     // MARK: Helpers
