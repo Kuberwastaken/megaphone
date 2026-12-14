@@ -201,6 +201,8 @@ final class MeetingRecorder: ObservableObject {
     /// Exact corrections applied to every transcript line of the current
     /// meeting as it arrives.
     private var corrections: [TranscriptTidier.CorrectionMapping] = []
+    /// What the spell checker knows, asked the same way dictation asks.
+    private let spellCheck = SpellCheckLookup()
     /// Distinct technical markers heard so far, and whether enough have appeared
     /// to treat the call as technical (so "cash" becomes "cache" only then).
     private var technicalMarkers = Set<String>()
@@ -592,10 +594,8 @@ final class MeetingRecorder: ObservableObject {
             }
         }
 
-        // Fuzzy/phonetic correction of misheard names and terms against THIS
-        // meeting's own vocabulary — no hand-written rules, and safe because a
-        // word is only rewritten to something that belongs to this meeting.
-        applyPhoneticCorrection(to: &record)
+        // Misheard names and terms, fixed toward curated vocabulary only.
+        applyTermCorrection(to: &record)
 
         // Acoustic speaker detection on the recorded tracks (if installed),
         // before notes so the summarizer sees the labelled transcript.
@@ -617,35 +617,41 @@ final class MeetingRecorder: ObservableObject {
         os_log(.info, log: meetingRecorderLog, "meeting saved: %{public}@ (%{public}@)", record.title, record.status.rawValue)
     }
 
-    /// Corrects misheard names and terms across the transcript by matching them
-    /// to this meeting's own vocabulary (attendees, title, learned corrections,
-    /// and the distinctive terms actually spoken), using macOS's dictionary to
-    /// leave ordinary words alone. This is the general form of the homophone
-    /// fix — no per-word rules — and stays safe because the target must belong
-    /// to this meeting (a finance call has no "cache" to map "cash" onto).
-    private func applyPhoneticCorrection(to record: inout MeetingRecord) {
-        let checker = NSSpellChecker.shared
-        var ordinaryCache: [String: Bool] = [:]
-        let isOrdinary: (String) -> Bool = { word in
-            if let cached = ordinaryCache[word] { return cached }
-            let known = checker.checkSpelling(of: word, startingAt: 0, language: nil,
-                                              wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
-            ordinaryCache[word] = known
-            return known
+    /// Corrects misheard names and terms with `TermCorrector`, the matcher
+    /// dictation uses. The targets are the attendees' names, the user's own
+    /// Dictionary terms, and the glossary plus any context packs active for
+    /// the call app; nothing harvested from the transcript is ever a target,
+    /// so a word said late in the call can't rewrite an earlier line. What
+    /// counts as an ordinary word comes from one spell-check pass over the
+    /// whole transcript, judged exactly as dictation judges it.
+    private func applyTermCorrection(to record: inout MeetingRecord) {
+        let userTerms = MeetingTermCorrector.userTerms(
+            attendees: record.attendees,
+            dictionaryTerms: DictionaryStore.shared.activeManualTerms
+        )
+        let packTerms = PackResolver.mergedTerms(
+            dictionary: MeetingVocabulary.glossary,
+            packs: ContextPackStore.shared.resolved(forApp: record.sourceBundleID),
+            limit: 600
+        )
+        guard !record.segments.isEmpty, !userTerms.isEmpty || !packTerms.isEmpty else { return }
+        let language = speechConfiguration().language
+        let transcript = record.segments.map(\.text).joined(separator: "\n")
+        var unknown = spellCheck.unknownWords(in: transcript, languagePreference: language)
+        let words = Set(transcript.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
+        if !TermCorrector.spellCheckIsInformative(unknownWords: unknown.count, totalWords: words.count) {
+            // A meeting in a language the spell checker isn't set up for:
+            // nothing in it counts as misheard.
+            unknown = []
         }
-        let fullText = record.segments.map(\.text).joined(separator: " ")
-        var vocab = Set<String>()
-        vocab.formUnion(record.attendees.map(MeetingPerson.shortName))
-        vocab.formUnion(record.title.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count >= 3 })
-        vocab.formUnion(corrections.map(\.replacement))
-        vocab.formUnion(MeetingTerms.distinctive(in: fullText, isOrdinary: isOrdinary))
-        let vocabulary = vocab.filter { $0.count >= 2 }
-        guard !vocabulary.isEmpty else { return }
-        record.segments = record.segments.map {
-            var segment = $0
-            segment.text = MeetingPhoneticCorrector.correct(segment.text, vocabulary: Array(vocabulary), isOrdinary: isOrdinary)
-            return segment
-        }
+        let everydayTerms = spellCheck.everydayPackTerms(in: packTerms, languagePreference: language)
+        record.segments = MeetingTermCorrector.correct(
+            record.segments,
+            userTerms: userTerms,
+            packTerms: packTerms,
+            isOrdinary: { !unknown.contains($0) },
+            isEverydayTerm: { everydayTerms.contains($0) }
+        )
     }
 
     /// Closes and deletes the recorded track files without diarizing (the

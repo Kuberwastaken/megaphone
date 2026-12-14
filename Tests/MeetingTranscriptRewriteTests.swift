@@ -1,0 +1,109 @@
+import Foundation
+
+/// Meeting transcripts are post-processed after recognition. These tests pin
+/// down that the post-processing never damages text the recogniser got
+/// right: ordinary words, contractions, numbers, and the user's own lines.
+enum MeetingTranscriptRewriteTests {
+    static func run() {
+        testAttendeeAndDictionaryTermsAreTheOnlyUserTerms()
+        testNamesAndTermsNeverOverwriteOrdinaryWords()
+        testContractionsAndNumbersSurvive()
+        testTermsSaidLaterNeverRewriteEarlierLines()
+        testMisheardNamesAndTermsAreStillFixed()
+        if !failures.isEmpty {
+            fatalError("MeetingTranscriptRewriteTests: \(failures.count) failed\n" + failures.joined(separator: "\n"))
+        }
+    }
+
+    // MARK: - Term correction
+
+    /// A stand-in for the system spell checker: these words are ordinary.
+    private static let everyday: Set<String> = Set("""
+    i we you it is a an the to of and in on at as that this what so should could would will can do did \
+    mean main ship branch green take queue moved checkout improved well one picked bill ask about it \
+    upload open ticket said she yesterday last week pick up for me the deploy review there need with \
+    fresh disk format
+    """.split(whereSeparator: \.isWhitespace).map(String.init))
+
+    private static func knowsWord(_ word: String) -> Bool { everyday.contains(word.lowercased()) }
+
+    private static func corrected(
+        _ lines: [String],
+        attendees: [String] = [],
+        dictionary: [String] = [],
+        packTerms: [String] = [],
+        isOrdinary: (String) -> Bool = knowsWord
+    ) -> [String] {
+        let segments = lines.enumerated().map { index, text in
+            MeetingSegment(speaker: .them, start: Double(index) * 60, end: Double(index) * 60 + 5, text: text)
+        }
+        let userTerms = MeetingTermCorrector.userTerms(attendees: attendees, dictionaryTerms: dictionary)
+        return MeetingTermCorrector.correct(
+            segments, userTerms: userTerms, packTerms: packTerms,
+            isOrdinary: isOrdinary, isEverydayTerm: knowsWord
+        ).map(\.text)
+    }
+
+    private static func testAttendeeAndDictionaryTermsAreTheOnlyUserTerms() {
+        expectEqual(
+            MeetingTermCorrector.userTerms(attendees: ["Meena Rao", "sam@acme.com", "Meena Rao"], dictionaryTerms: ["Acme", "Kaggle"]),
+            ["Meena Rao", "Meena", "Sam", "Acme", "Kaggle"]
+        )
+    }
+
+    private static func testNamesAndTermsNeverOverwriteOrdinaryWords() {
+        let lines = [
+            "I mean we should ship.",
+            "The main branch is green.",
+            "We improved that as well.",
+        ]
+        expectEqual(corrected(lines, attendees: ["Meena Rao"], packTerms: ["AWS"]), lines)
+    }
+
+    private static func testContractionsAndNumbersSurvive() {
+        // Terms that end in digits are exactly what used to land inside a
+        // contraction ("we'll" -> "we'L1").
+        let lines = [
+            "We'll take the L1 queue.",
+            "We've moved to checkout V2.",
+            "The one we picked.",
+        ]
+        expectEqual(corrected(lines, packTerms: ["L1", "V2", "4.one"]), lines)
+        // Even when the spell checker cannot vouch for a short word.
+        let shaky: (String) -> Bool = { !["as", "ll", "ve", "one"].contains($0.lowercased()) }
+        expectEqual(corrected(lines, packTerms: ["L1", "V2", "4.one"], isOrdinary: shaky), lines)
+    }
+
+    private static func testTermsSaidLaterNeverRewriteEarlierLines() {
+        // A term said once late in the call, and words the spell checker can
+        // not vouch for earlier on: the earlier lines must stay as spoken.
+        let shaky: (String) -> Bool = { !["as", "ll", "ve", "one"].contains($0.lowercased()) }
+        let lines = [
+            "I mean we improved that as well.",
+            "We'll pick the one with the L1 cache.",
+            "The AWS bill came in.",
+        ]
+        expectEqual(corrected(lines, attendees: ["Meena Rao"], isOrdinary: shaky), lines)
+    }
+
+    private static func testMisheardNamesAndTermsAreStillFixed() {
+        expectEqual(corrected(["Ask Priyanca about it."], attendees: ["Priyanka Shah"]), ["Ask Priyanka about it."])
+        expectEqual(corrected(["Upload it to Cagle."], dictionary: ["Kaggle"]), ["Upload it to Kaggle."])
+        // A glossary term is reached from a word that isn't a real one...
+        expectEqual(corrected(["Deploy it on cuber netes."], packTerms: MeetingVocabulary.glossary),
+                    ["Deploy it on Kubernetes."])
+        // ...but two real words only join into a term the user added.
+        expectEqual(corrected(["Format a fresh disk."], packTerms: MeetingVocabulary.glossary),
+                    ["Format a fresh disk."])
+        expectEqual(corrected(["Open the fresh disk ticket."], dictionary: ["Freshdesk"]),
+                    ["Open the Freshdesk ticket."])
+    }
+
+    // MARK: - Helpers
+
+    private static var failures: [String] = []
+
+    private static func expectEqual<T: Equatable>(_ actual: T, _ expected: T, line: UInt = #line) {
+        if actual != expected { failures.append("  line \(line): expected \(expected), got \(actual)") }
+    }
+}

@@ -392,8 +392,8 @@ enum MeetingTranscriptCleanup {
         for pattern in [#"\[[^\]]*\]"#, #"\([^)]*\)"#, #"<[^>]*>"#] {
             stripped = stripped.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
         }
-        var kept: [MeetingPhoneticCorrector.Token] = []
-        for token in MeetingPhoneticCorrector.tokenize(stripped) {
+        var kept: [Token] = []
+        for token in tokenize(stripped) {
             if token.isWord {
                 let lower = token.letters.lowercased()
                 if fillers.contains(lower) { continue }                                  // drop filler + its trailing sep
@@ -412,6 +412,24 @@ enum MeetingTranscriptCleanup {
         }
         return result
     }
+
+    private struct Token { let text: String; let letters: String; var isWord: Bool { !letters.isEmpty } }
+
+    /// Splits into word tokens (letters/digits) each carrying its trailing
+    /// whitespace/punctuation, so the text can be rebuilt exactly.
+    private static func tokenize(_ text: String) -> [Token] {
+        var tokens: [Token] = []
+        let chars = Array(text)
+        var i = 0
+        while i < chars.count {
+            var word = ""
+            while i < chars.count, chars[i].isLetter || chars[i].isNumber { word.append(chars[i]); i += 1 }
+            var trailing = ""
+            while i < chars.count, !(chars[i].isLetter || chars[i].isNumber) { trailing.append(chars[i]); i += 1 }
+            tokens.append(Token(text: word + trailing, letters: word))
+        }
+        return tokens
+    }
 }
 
 /// Domain vocabulary fed to the recognizer so it leans toward the right words
@@ -421,12 +439,16 @@ enum MeetingVocabulary {
     /// Common technical proper nouns and terms worth biasing toward for a
     /// technical user. Kept moderate: too many contextual strings dilute the
     /// bias.
-    static let technical = ([
+    static let technical = glossary.joined(separator: "\n")
+
+    /// The same terms as a list: the meeting's shipped glossary, which is
+    /// also what misheard terms may be corrected toward.
+    static let glossary = [
         "cache", "backend", "frontend", "endpoint", "API", "MCP", "OAuth", "webhook",
         "Kubernetes", "Docker", "Redis", "Postgres", "MySQL", "NoSQL", "GitHub", "GitLab",
         "JSON", "SQL", "nginx", "Kafka", "GraphQL", "latency", "async", "middleware",
         "Freshdesk", "Trino", "Slack", "schema", "throughput", "rate limit", "proxy",
-    ] + ai).joined(separator: "\n")
+    ] + ai
 
     /// AI / ML proper nouns the recogniser mangles badly ("DeepSeek" → "deep
     /// sea", "Sarvam" → "serve them", "Hugging Face" → "rugging face"). Biasing
