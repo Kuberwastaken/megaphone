@@ -96,6 +96,14 @@ enum MeetingLogicTests {
         let merged = PackResolver.mergedTerms(dictionary: ["Aarushi", "cache"], packs: [software], limit: 3)
         expectEqual(merged, ["Aarushi", "cache", "Kubernetes"])  // dedupes "cache", caps at 3
 
+        // Recogniser hints: the user's own terms first, then the packs for
+        // this app, and learned words only fill whatever room is left — so a
+        // long learned list can never crowd out curated vocabulary.
+        expectEqual(
+            PackResolver.biasingTerms(manual: ["Aarushi"], packs: [software], learned: ["Cache", "OpenAI", "Sarvam"], limit: 4),
+            ["Aarushi", "cache", "Kubernetes", "OpenAI"]
+        )
+
         // The catalog is well-formed.
         expect(ContextPackCatalog.builtIn.count >= 6, "several built-in packs")
         expect(ContextPackCatalog.builtIn.allSatisfy { !$0.terms.isEmpty }, "every pack has terms")
