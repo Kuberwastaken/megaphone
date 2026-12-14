@@ -16,11 +16,15 @@ final class MeetingTrackAudioWriter: @unchecked Sendable {
     private var converter: AVAudioConverter?
     private var converterSource: AVAudioFormat?
     private var failed = false
+    /// The file's own clock: it keeps every delivered buffer, including
+    /// those the recogniser's backlog drops, so it maps file time to meeting
+    /// time separately from the transcription track.
+    private var clock = MeetingTrackClock()
     static let targetFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
 
     init(url: URL) { self.url = url }
 
-    func append(_ buffer: AVAudioPCMBuffer) {
+    func append(_ buffer: AVAudioPCMBuffer, stamp: MeetingCaptureStamp) {
         guard buffer.frameLength > 0 else { return }
         queue.async { [self] in
             guard !failed else { return }
@@ -30,17 +34,20 @@ final class MeetingTrackAudioWriter: @unchecked Sendable {
                                        commonFormat: .pcmFormatFloat32, interleaved: false)
                 if file == nil { failed = true; return }
             }
-            do { try file?.write(from: converted) }
-            catch { os_log(.error, log: audioWriterLog, "audio write failed: %{public}@", error.localizedDescription); failed = true }
+            do {
+                try file?.write(from: converted)
+                clock.feed(duration: Double(buffer.frameLength) / buffer.format.sampleRate, stamp: stamp)
+            } catch { os_log(.error, log: audioWriterLog, "audio write failed: %{public}@", error.localizedDescription); failed = true }
         }
     }
 
-    /// Closes the file and returns its URL if any audio was written.
-    func finish() -> URL? {
+    /// Closes the file and returns its URL, with the clock that maps its
+    /// time onto meeting time, if any audio was written.
+    func finish() -> (url: URL, clock: MeetingTrackClock)? {
         queue.sync {
             let wrote = file != nil
             file = nil
-            return wrote && !failed ? url : nil
+            return wrote && !failed ? (url, clock) : nil
         }
     }
 

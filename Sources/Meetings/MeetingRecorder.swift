@@ -347,8 +347,15 @@ final class MeetingRecorder: ObservableObject {
         // Names and the user's own terms rank first so they survive the term
         // cap; the general technical glossary is lowest priority.
         let vocabulary = (names + [config.vocabulary, MeetingVocabulary.technical]).filter { !$0.isEmpty }.joined(separator: "\n")
-        let me = MeetingTranscriptionTrack(speaker: .me, localePreference: config.language, vocabulary: vocabulary, meetingStart: startedAt)
-        let them = MeetingTranscriptionTrack(speaker: .them, localePreference: config.language, vocabulary: vocabulary, meetingStart: startedAt)
+        let me = MeetingTranscriptionTrack(speaker: .me, localePreference: config.language, vocabulary: vocabulary)
+        let them = MeetingTranscriptionTrack(speaker: .them, localePreference: config.language, vocabulary: vocabulary)
+        // One host-clock origin for the whole meeting: every buffer of both
+        // tracks is stamped against it, so a gap in either track's audio
+        // can't shift its lines or misorder them against the other track.
+        let origin = MeetingTrackClock.origin(
+            hostNow: MeetingCaptureStamp.seconds(hostTime: mach_absolute_time()),
+            secondsSinceMeetingStart: Date().timeIntervalSince(startedAt)
+        )
         for track in [me, them] {
             track.onSegment = { [weak self] segment in
                 Task { @MainActor in self?.ingest(segment) }
@@ -375,16 +382,18 @@ final class MeetingRecorder: ObservableObject {
         let micWriter = micAudioWriter
         let systemWriter = systemAudioWriter
         let microphone = MeetingMicrophoneCapture()
-        microphone.onBuffer = { buffer in
-            me.append(buffer)
+        microphone.onBuffer = { buffer, hostTime in
+            let stamp = MeetingCaptureStamp(hostTime: hostTime, arrivalHostTime: mach_absolute_time(), origin: origin)
+            me.append(buffer, stamp: stamp)
             meter.add(buffer)
-            micWriter?.append(buffer)
+            micWriter?.append(buffer, stamp: stamp)
         }
         let systemAudio = SystemAudioTap()
-        systemAudio.onBuffer = { buffer in  // already a private copy
-            them.append(buffer)
+        systemAudio.onBuffer = { buffer, hostTime in  // already a private copy
+            let stamp = MeetingCaptureStamp(hostTime: hostTime, arrivalHostTime: mach_absolute_time(), origin: origin)
+            them.append(buffer, stamp: stamp)
             meter.add(buffer)
-            systemWriter?.append(buffer)
+            systemWriter?.append(buffer, stamp: stamp)
         }
         // Self-healing across device switches; never throws, so a mic hiccup
         // can't abort the meeting.
@@ -662,8 +671,8 @@ final class MeetingRecorder: ObservableObject {
     /// Closes and deletes the recorded track files without diarizing (the
     /// meeting is being thrown away).
     private func discardAudioWriters() {
-        for url in [micAudioWriter?.finish(), systemAudioWriter?.finish()].compactMap({ $0 }) {
-            try? FileManager.default.removeItem(at: url)
+        for recorded in [micAudioWriter?.finish(), systemAudioWriter?.finish()].compactMap({ $0 }) {
+            try? FileManager.default.removeItem(at: recorded.url)
         }
         micAudioWriter = nil
         systemAudioWriter = nil
@@ -675,12 +684,12 @@ final class MeetingRecorder: ObservableObject {
     /// The heavy model work runs off the main actor; only the gate decision and
     /// label application touch the record.
     private func applyDiarization(to record: inout MeetingRecord) async {
-        let micURL = micAudioWriter?.finish()
-        let systemURL = systemAudioWriter?.finish()
+        let micFile = micAudioWriter?.finish()
+        let systemFile = systemAudioWriter?.finish()
         micAudioWriter = nil
         systemAudioWriter = nil
-        defer { for url in [micURL, systemURL].compactMap({ $0 }) { try? FileManager.default.removeItem(at: url) } }
-        guard MeetingDiarizerModel.isInstalled, micURL != nil || systemURL != nil else { return }
+        defer { for file in [micFile, systemFile].compactMap({ $0 }) { try? FileManager.default.removeItem(at: file.url) } }
+        guard MeetingDiarizerModel.isInstalled, micFile != nil || systemFile != nil else { return }
 
         let segments = record.segments
         // What is known about the far side without listening: the attendees
@@ -693,12 +702,18 @@ final class MeetingRecorder: ObservableObject {
         )
         let labelled: [MeetingSegment]? = await Task.detached(priority: .userInitiated) {
             guard let engine = MeetingDiarizerEngine() else { return nil }
-            func diarize(_ url: URL?) -> DiarResult {
-                guard let url, let samples = MeetingTrackAudioWriter.samples(at: url), !samples.isEmpty else { return .empty }
-                return engine.diarize(samples: samples, sampleRate: 16_000)
+            // The diarizer works in file time; its segments are moved onto
+            // meeting time through the file's clock, the same capture
+            // stamps the transcript was timed by, so labels land on the
+            // right lines after a gap in the audio.
+            func diarize(_ recorded: (url: URL, clock: MeetingTrackClock)?) -> DiarResult {
+                guard let recorded, let samples = MeetingTrackAudioWriter.samples(at: recorded.url), !samples.isEmpty else {
+                    return .empty
+                }
+                return engine.diarize(samples: samples, sampleRate: 16_000).retimed(by: recorded.clock)
             }
-            let mic = diarize(micURL)
-            let system = diarize(systemURL)
+            let mic = diarize(micFile)
+            let system = diarize(systemFile)
             // All label rules (single-speaker gates, the 1:1 rule, naming)
             // live in the pure, unit-tested MeetingDiarizer.labelSpeakers.
             return MeetingDiarizer.labelSpeakers(segments, system: system, mic: mic, context: context)
