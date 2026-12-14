@@ -260,7 +260,7 @@ enum WindowContextTests {
     }
 
     private static let claudeJob = job(["claude"], path: "/Users/someone/.local/share/claude/versions/2.1.300", cwd: "/Users/someone/src/sample-app", pid: 11)
-    private static let codexJob = job(["node", "/opt/homebrew/bin/codex"], path: "/opt/homebrew/bin/node", cwd: "/Users/someone/src/sample-app", pid: 12)
+    private static let codexJob = job(["codex"], path: "/opt/homebrew/bin/codex", cwd: "/Users/someone/src/sample-app", pid: 12)
     private static let shellJob = job(["-zsh"], path: "/bin/zsh", cwd: "/Users/someone/src/sample-app", pid: 13)
 
     private static func terminal(
@@ -289,64 +289,72 @@ enum WindowContextTests {
     }
 
     private static func testPromptSurfaceAgentIdentification() {
+        // Interactive sessions, identified by argv[0] or the executable name.
         expect(PromptSurface.agent(of: claudeJob) == .claude, "Native CLI via argv0")
-        expect(PromptSurface.agent(of: job(["/Users/someone/.local/bin/claude", "--resume", "abc"])) == .claude, "Full-path argv0")
-        expect(PromptSurface.agent(of: job(["node", "/usr/local/bin/claude"], path: "/usr/local/bin/node")) == .claude, "npm install runs under node")
+        expect(PromptSurface.agent(of: job(["/Users/someone/.local/bin/claude"])) == .claude, "Full-path argv0")
         expect(PromptSurface.agent(of: job(["x"], path: "/opt/tools/claude")) == .claude, "Executable name")
-        expect(PromptSurface.agent(of: job(["claude", "attach", "abc"])) == .claude, "Attaching to a session is interactive")
-        expect(PromptSurface.agent(of: codexJob) == .openAI, "npm Codex runs under node")
-        expect(PromptSurface.agent(of: job(["codex", "resume"])) == .openAI, "Native Codex")
+        expect(PromptSurface.agent(of: job(["claude", "--resume", "abc"])) == .claude, "Resuming with a session id")
+        expect(PromptSurface.agent(of: job(["claude", "-c"])) == .claude, "Continuing")
+        expect(PromptSurface.agent(of: job(["claude", "--model", "opus"])) == .claude, "A flag's value is not a subcommand")
+        expect(PromptSurface.agent(of: job(["claude", "--model=opus", "--dangerously-skip-permissions"])) == .claude, "Flags only")
+        expect(PromptSurface.agent(of: job(["claude", "fix the login bug"])) == .claude, "Initial prompt")
+        expect(PromptSurface.agent(of: codexJob) == .openAI, "Native Codex")
+        expect(PromptSurface.agent(of: job(["codex", "resume"])) == .openAI, "Resuming Codex")
+        expect(PromptSurface.agent(of: job(["codex", "-m", "some-model", "add tests please"])) == .openAI, "Codex with a model and a prompt")
 
+        // Not an interactive prompt.
         expect(PromptSurface.agent(of: job(["claude", "-p", "summarise this"])) == nil, "Print mode takes no typed prompt")
         expect(PromptSurface.agent(of: job(["claude", "--print", "x"])) == nil, "Print mode takes no typed prompt")
         expect(PromptSurface.agent(of: job(["claude", "bg-spare", "--bg-spare", "/tmp/x.sock"])) == nil, "Background helper")
         expect(PromptSurface.agent(of: job(["claude", "mcp", "list"])) == nil, "Management subcommand")
+        expect(PromptSurface.agent(of: job(["claude", "auth", "login"])) == nil, "Login")
+        expect(PromptSurface.agent(of: job(["claude", "remote-control"])) == nil, "Unknown subcommand")
+        expect(PromptSurface.agent(of: job(["claude", "attach", "abc"])) == nil, "Attach is not known to be a prompt")
+        expect(PromptSurface.agent(of: job(["claude", "--version"])) == nil, "Version")
         expect(PromptSurface.agent(of: job(["codex", "app-server"])) == nil, "Desktop app's helper")
         expect(PromptSurface.agent(of: job(["codex", "exec", "fix it"])) == nil, "Non-interactive run")
-        expect(PromptSurface.agent(of: job(["node", "/opt/homebrew/bin/codex", "exec", "x"])) == nil, "Non-interactive run under node")
+        expect(PromptSurface.agent(of: job(["codex", "review"])) == nil, "Review is not a prompt")
+        expect(PromptSurface.agent(of: job(["codex", "login"])) == nil, "Login")
+        // Only argv[0] or the executable name count, never an argument.
+        expect(PromptSurface.agent(of: job(["node", "/usr/local/bin/claude"], path: "/usr/local/bin/node")) == nil, "Script argument under node")
+        expect(PromptSurface.agent(of: job(["/bin/bash", "./deploy.sh", "claude"], path: "/bin/bash")) == nil, "Script whose argument is claude")
+        expect(PromptSurface.agent(of: job(["./deploy.sh", "claude"], path: "/bin/bash")) == nil, "Script whose argument is claude")
         expect(PromptSurface.agent(of: job(["claude-monitor"])) == nil, "Other tools with a similar name")
         expect(PromptSurface.agent(of: job(["vim", "CLAUDE.md"], path: "/usr/bin/vim")) == nil, "Editing a file named after the agent")
-        expect(PromptSurface.agent(of: job(["node", "server.js"], path: "/usr/local/bin/node")) == nil, "Plain node")
         expect(PromptSurface.agent(of: shellJob) == nil, "A shell")
     }
 
     private static func testPromptSurfaceCLITruePositives() {
-        expect(PromptSurface.classify(terminal("✳ Fix the login bug", [claudeJob])) == .claude(.cli), "Idle Claude Code tab")
-        expect(PromptSurface.classify(terminal("sample-app — 2.1.300 — 80×24", [claudeJob])) == .claude(.cli), "The only job is the agent")
-        expect(PromptSurface.classify(terminal(nil, [claudeJob, job(["claude"], pid: 20)])) == .claude(.cli), "Every job is the same agent")
-        expect(PromptSurface.classify(terminal("✳ Refactor parser", [claudeJob, shellJob])) == .claude(.cli), "Idle marker beside a shell tab")
-        for spinner in ["◐", "◑", "◒", "◓"] {
-            expect(PromptSurface.classify(terminal("\(spinner) Running tests", [shellJob, claudeJob])) == .claude(.cli), "Working marker \(spinner)")
-        }
-        expect(PromptSurface.classify(terminal("Claude Code", [claudeJob, shellJob])) == .claude(.cli), "Title names the agent")
-        expect(PromptSurface.classify(terminal("✳ Plan (claude)", [claudeJob, shellJob], bundleID: "com.googlecode.iterm2")) == .claude(.cli), "iTerm2")
+        expect(PromptSurface.classify(terminal("✳ Fix the login bug", [claudeJob])) == .claude(.cli), "The only job is Claude Code")
+        expect(PromptSurface.classify(terminal("anything", [claudeJob])) == .claude(.cli), "Title is not consulted")
+        expect(PromptSurface.classify(terminal(nil, [claudeJob, job(["claude", "--resume", "x"], pid: 20)])) == .claude(.cli), "Every job is the same agent")
+        expect(PromptSurface.classify(terminal("✳ Plan", [claudeJob], bundleID: "com.googlecode.iterm2")) == .claude(.cli), "iTerm2")
         expect(PromptSurface.classify(terminal("✳ Plan", [claudeJob], bundleID: "com.mitchellh.ghostty")) == .claude(.cli), "Ghostty")
-
         expect(PromptSurface.classify(terminal("anything", [codexJob])) == .openAI(.cli), "The only job is Codex")
-        expect(PromptSurface.classify(terminal("⠋ Working | Add tests | sample-app", [codexJob, shellJob])) == .openAI(.cli), "Codex spinner title")
-        expect(PromptSurface.classify(terminal("Ready | Add tests | sample-app", [shellJob, codexJob])) == .openAI(.cli), "Codex idle title")
-        expect(PromptSurface.classify(terminal("✳ Plan", [claudeJob, codexJob])) == .claude(.cli), "Claude's marker picks Claude over Codex")
+        expect(PromptSurface.classify(terminal(nil, [codexJob, job(["codex", "resume"], pid: 21)])) == .openAI(.cli), "Every job is Codex")
     }
 
     private static func testPromptSurfaceCLINearMisses() {
-        // A shell prompt in the focused tab, an agent in another.
+        // Any other foreground job makes the focused tab unknowable, whatever the title says.
+        expect(PromptSurface.classify(terminal("✳ Refactor parser", [claudeJob, shellJob])) == .none, "Idle marker beside a shell tab")
+        expect(PromptSurface.classify(terminal("✳ Fix the login bug", [shellJob, claudeJob])) == .none, "Stale marker after Claude Code quit in this tab")
+        expect(PromptSurface.classify(terminal("claude", [claudeJob, shellJob])) == .none, "Tab renamed claude")
+        expect(PromptSurface.classify(terminal("~/claude", [claudeJob, shellJob])) == .none, "A directory named claude")
+        expect(PromptSurface.classify(terminal("⠋ Working | Add tests | sample-app", [codexJob, shellJob])) == .none, "Codex title beside a shell tab")
+        expect(PromptSurface.classify(terminal("Compare with Claude output | sample-app", [codexJob, claudeJob])) == .none, "Two different agents")
+        expect(PromptSurface.classify(terminal("sample-app", [codexJob, shellJob])) == .none, "Shell titled like Codex's project")
         expect(PromptSurface.classify(terminal("sample-app — -zsh — 80×24", [claudeJob, shellJob])) == .none, "Shell tab next to an agent tab")
-        expect(PromptSurface.classify(terminal("~/src/sample-app", [claudeJob, shellJob])) == .none, "Shell tab titled by cwd")
-        expect(PromptSurface.classify(terminal("sample-app", [codexJob, shellJob])) == .none, "Shell tab named like Codex's project")
-        expect(PromptSurface.classify(terminal("sample-app — -zsh", [codexJob, shellJob])) == .none, "Shell tab in Codex's directory")
-        expect(PromptSurface.classify(terminal("~/claude-tools", [claudeJob, shellJob])) == .none, "A directory named after the agent")
-        // vim CLAUDE.md, alone or beside an agent tab.
         let vim = job(["vim", "CLAUDE.md"], path: "/usr/bin/vim", pid: 30)
         expect(PromptSurface.classify(terminal("CLAUDE.md — vim", [vim])) == .none, "Editing CLAUDE.md")
         expect(PromptSurface.classify(terminal("CLAUDE.md — vim", [claudeJob, vim])) == .none, "Editing CLAUDE.md beside an agent")
-        expect(PromptSurface.classify(terminal("✳ Review zsh setup", [claudeJob, shellJob])) == .none, "Title also names the shell")
-        // Only a shell, whatever the title says.
+        expect(PromptSurface.classify(terminal("deploy", [job(["/bin/bash", "./deploy.sh", "claude"], path: "/bin/bash")])) == .none, "Script with claude as argument")
         expect(PromptSurface.classify(terminal("-zsh", [shellJob])) == .none, "Only a shell")
         expect(PromptSurface.classify(terminal("✳ Fix the login bug", [shellJob])) == .none, "Stale agent title over a shell")
         expect(PromptSurface.classify(terminal("✳ Fix the login bug", [])) == .none, "No jobs")
-        expect(PromptSurface.classify(terminal("plain", [claudeJob, codexJob])) == .none, "Two agents, nothing to tell them apart")
+        expect(PromptSurface.classify(terminal("✳ Plan", [claudeJob, job(["claude", "-p", "x"], pid: 22)])) == .none, "One session is in print mode")
         expect(PromptSurface.classify(terminal("✳ Plan", [job(["claude", "-p", "x"])])) == .none, "Print mode")
         expect(PromptSurface.classify(terminal("Codex", [job(["codex", "app-server"])])) == .none, "Codex helper")
+        expect(PromptSurface.classify(terminal("auth", [job(["claude", "auth", "login"])])) == .none, "Logging in")
         // Not a terminal app, or no terminal hint.
         var editor = terminal("✳ Plan", [claudeJob], bundleID: "com.microsoft.VSCode")
         expect(PromptSurface.classify(editor) == .none, "Editors' integrated terminals are out of scope")

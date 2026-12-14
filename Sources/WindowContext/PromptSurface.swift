@@ -33,7 +33,7 @@ enum PromptSurface: Equatable, Sendable {
             return webSurface(documentURL: snapshot.documentURL)
         }
         if KnownApps.isTerminal(bundleID), let hint = snapshot.terminal {
-            return cliSurface(hint: hint, windowTitle: snapshot.windowTitle ?? hint.windowTitle)
+            return cliSurface(hint: hint)
         }
         return .none
     }
@@ -69,131 +69,81 @@ enum PromptSurface: Equatable, Sendable {
 
     // MARK: CLI
 
-    private static let jsRuntimes: Set<String> = ["node", "bun", "deno"]
     private static let cliVendors: [String: Vendor] = ["claude": .claude, "codex": .openAI]
 
-    /// Subcommands and flags that run without an interactive prompt.
-    private static let claudeNonInteractiveSubcommands: Set<String> = [
-        "mcp", "config", "doctor", "update", "install", "migrate-installer", "setup-token", "plugin", "plugins",
-    ]
-    private static let claudeNonInteractiveFlags: Set<String> = ["-p", "--print", "-v", "--version", "-h", "--help"]
-    private static let codexNonInteractiveSubcommands: Set<String> = [
-        "exec", "e", "app-server", "mcp", "mcp-server", "login", "logout", "apply", "a", "completion", "debug",
-        "proto", "sandbox", "cloud-tasks", "responses-api-proxy", "generate-ts", "features",
-    ]
-    private static let codexNonInteractiveFlags: Set<String> = ["-h", "--help", "-V", "--version"]
+    private struct CLIGrammar {
+        /// Flags followed by a separate value ("--model opus").
+        let valueFlags: Set<String>
+        /// Flags that mean no interactive prompt.
+        let nonInteractiveFlags: Set<String>
+        /// One-word positionals known to start an interactive session.
+        let interactiveSubcommands: Set<String>
+    }
 
-    /// Which coding agent a terminal job is, when it is an interactive
-    /// session of one. Identified by argv[0] or the executable's file name,
-    /// or by the script name when a JS runtime runs it (npm installs).
+    private static let grammars: [Vendor: CLIGrammar] = [
+        .claude: CLIGrammar(
+            valueFlags: [
+                "--model", "--fallback-model", "-r", "--resume", "--session-id", "--add-dir", "--permission-mode",
+                "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools", "--mcp-config",
+                "--system-prompt", "--append-system-prompt", "--settings", "--setting-sources", "--agents",
+                "--agent", "--plugin-dir", "--output-format", "--input-format", "--max-turns", "--debug-file",
+            ],
+            nonInteractiveFlags: ["-p", "--print", "-v", "--version", "-h", "--help"],
+            interactiveSubcommands: []
+        ),
+        .openAI: CLIGrammar(
+            valueFlags: [
+                "-m", "--model", "-c", "--config", "-p", "--profile", "-s", "--sandbox", "-a", "--ask-for-approval",
+                "-C", "--cd", "-i", "--image", "--add-dir", "--local-provider",
+            ],
+            nonInteractiveFlags: ["-h", "--help", "-V", "--version"],
+            interactiveSubcommands: ["resume"]
+        ),
+    ]
+
+    /// Which coding agent a terminal job is, when it is certainly an
+    /// interactive session of one. Identified only by argv[0] or the
+    /// executable's file name, never by an argument (so `node …/claude` and
+    /// `./deploy.sh claude` don't count). The first positional argument must
+    /// be absent, a multi-word initial prompt, or a subcommand known to be
+    /// interactive; anything else (`auth`, `mcp`, `exec`, `review`, an
+    /// unknown word) is treated as not a prompt.
     static func agent(of job: TerminalJob) -> Vendor? {
         let argv0Name = job.argv0.map(fileName) ?? ""
         let executableName = job.executablePath.map(fileName) ?? ""
+        guard let vendor = cliVendors[argv0Name] ?? cliVendors[executableName],
+              let grammar = grammars[vendor] else { return nil }
 
-        var vendor: Vendor?
-        var subArguments: ArraySlice<String> = job.arguments.dropFirst()
-        if let match = cliVendors[argv0Name] ?? cliVendors[executableName] {
-            vendor = match
-        } else if jsRuntimes.contains(argv0Name) || jsRuntimes.contains(executableName),
-                  job.arguments.count >= 2 {
-            var script = fileName(job.arguments[1])
-            for suffix in [".js", ".mjs", ".cjs"] where script.hasSuffix(suffix) {
-                script.removeLast(suffix.count)
+        var arguments = job.arguments.dropFirst()[...]
+        var firstPositional: String?
+        while let argument = arguments.popFirst() {
+            if grammar.nonInteractiveFlags.contains(argument) { return nil }
+            if argument == "--" {
+                firstPositional = arguments.first
+                break
             }
-            vendor = cliVendors[script]
-            subArguments = job.arguments.dropFirst(2)
-        }
-        guard let vendor else { return nil }
-
-        let first = subArguments.first ?? ""
-        switch vendor {
-        case .claude:
-            if first.hasPrefix("bg-") || claudeNonInteractiveSubcommands.contains(first) { return nil }
-            if subArguments.contains(where: claudeNonInteractiveFlags.contains) { return nil }
-        case .openAI:
-            if codexNonInteractiveSubcommands.contains(first) { return nil }
-            if subArguments.contains(where: codexNonInteractiveFlags.contains) { return nil }
-        }
-        return vendor
-    }
-
-    /// The focused tab cannot be identified, so an agent counts only when
-    /// every foreground job in the terminal app is that agent, or the window
-    /// title points at it and names none of the other jobs.
-    private static func cliSurface(hint: TerminalHint, windowTitle: String?) -> PromptSurface {
-        let jobs = hint.foregroundJobs
-        guard !jobs.isEmpty else { return .none }
-        let vendors = jobs.map(agent(of:))
-        let present = Set(vendors.compactMap { $0 })
-        guard !present.isEmpty else { return .none }
-
-        let title = windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let tokens = titleTokens(title)
-        let otherJobNames = Set(zip(jobs, vendors).compactMap { job, vendor in
-            vendor == nil ? job.name.lowercased() : nil
-        }).filter { !$0.isEmpty }
-        let titleNamesAnotherJob = !tokens.isDisjoint(with: otherJobNames)
-
-        let confirmed = present.filter { vendor in
-            if vendors.allSatisfy({ $0 == vendor }) { return true }
-            guard !titleNamesAnotherJob else { return false }
-            switch vendor {
-            case .claude:
-                return titleLooksLikeClaudeCode(title, tokens: tokens)
-            case .openAI:
-                let directories = zip(jobs, vendors).compactMap { job, jobVendor in
-                    jobVendor == .openAI ? job.workingDirectory : nil
+            if argument.hasPrefix("-") {
+                if grammar.valueFlags.contains(argument), let next = arguments.first, !next.hasPrefix("-") {
+                    arguments.removeFirst()
                 }
-                return titleLooksLikeCodex(title, tokens: tokens, workingDirectories: directories)
+                continue
             }
+            firstPositional = argument
+            break
         }
-        guard confirmed.count == 1, let vendor = confirmed.first else { return .none }
+        guard let firstPositional else { return vendor }
+        if firstPositional.contains(where: \.isWhitespace) { return vendor }
+        return grammar.interactiveSubcommands.contains(firstPositional) ? vendor : nil
+    }
+
+    /// The focused tab cannot be identified, and titles go stale or
+    /// coincide, so a CLI counts only when every foreground job under the
+    /// terminal app is an interactive session of that same agent.
+    private static func cliSurface(hint: TerminalHint) -> PromptSurface {
+        let vendors = hint.foregroundJobs.map(agent(of:))
+        guard let first = vendors.first, let vendor = first,
+              vendors.allSatisfy({ $0 == vendor }) else { return .none }
         return surface(vendor, .cli)
-    }
-
-    /// Claude Code titles start with "✳ " when idle and a rotating
-    /// half-circle while working, or the terminal shows the job name.
-    private static func titleLooksLikeClaudeCode(_ title: String, tokens: Set<String>) -> Bool {
-        let markers: [Character] = ["✳", "◐", "◑", "◒", "◓"]
-        if let first = title.first, markers.contains(first), title.dropFirst().first == " " {
-            return true
-        }
-        return tokens.contains("claude")
-    }
-
-    /// Codex titles are "<activity> | <thread> | <project>", the project
-    /// being its working directory's name, with a braille spinner in front
-    /// while it works.
-    private static func titleLooksLikeCodex(_ title: String, tokens: Set<String>, workingDirectories: [String]) -> Bool {
-        let projects = Set(workingDirectories.map { fileName($0).lowercased() }.filter { !$0.isEmpty && $0 != "/" })
-        guard !projects.isEmpty else { return false }
-        let segments = title.components(separatedBy: " | ")
-        if segments.count >= 2, var last = segments.last {
-            for separator in [" — ", " – ", " - "] {
-                if let range = last.range(of: separator) { last = String(last[..<range.lowerBound]) }
-            }
-            if projects.contains(last.trimmingCharacters(in: .whitespaces).lowercased()) { return true }
-        }
-        if let scalar = title.unicodeScalars.first, (0x2801...0x28FF).contains(scalar.value),
-           title.unicodeScalars.dropFirst().first == " ",
-           !tokens.isDisjoint(with: projects) {
-            return true
-        }
-        return false
-    }
-
-    /// Lowercased words of a title. Only spaces and title punctuation split
-    /// words; "-", ".", "/" and "_" do not, so "CLAUDE.md" and "~/claude-x"
-    /// never read as "claude". A leading "-" (login shells: "-zsh") is
-    /// dropped.
-    private static func titleTokens(_ title: String) -> Set<String> {
-        let splitters = CharacterSet.whitespacesAndNewlines
-            .union(CharacterSet(charactersIn: "|—–()[]{}:,;\"'“”‘’<>"))
-        return Set(title.lowercased().components(separatedBy: splitters).compactMap { token in
-            var token = Substring(token)
-            while token.hasPrefix("-") { token = token.dropFirst() }
-            return token.isEmpty ? nil : String(token)
-        })
     }
 
     private static func fileName(_ path: String) -> String {
