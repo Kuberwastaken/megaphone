@@ -3290,12 +3290,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
                                 // a capitalised word needs judging.
                                 var unknownWords: Set<String>?
                                 let candidates = DictionaryTermLearner.candidates(from: trimmedRawTranscript) { word in
-                                    if unknownWords == nil {
-                                        unknownWords = self.wordsUnknownToSpellChecker(
-                                            in: DictionaryTermLearner.spellCheckInput(for: trimmedRawTranscript)
-                                        )
-                                    }
-                                    return unknownWords?.contains(word) == false
+                                    let unknown = unknownWords ?? self.wordsUnknownToSpellChecker(
+                                        in: DictionaryTermLearner.spellCheckInput(for: trimmedRawTranscript)
+                                    )
+                                    unknownWords = unknown
+                                    return !unknown.contains(word)
                                 }
                                 DictionaryStore.shared.observe(candidateTerms: candidates)
                             default:

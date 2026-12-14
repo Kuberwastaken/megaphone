@@ -497,8 +497,8 @@ final class DictionaryStore: ObservableObject {
         func isProtected(_ entry: DictionaryEntry) -> Bool { entry.source != .learned || entry.starred }
         let protectedKeys = Set(entries.filter(isProtected).map { canonical($0.term) })
 
-        struct Group { var position: Int; var members: [DictionaryEntry]; var term: String; var learnable: Bool }
-        var groups: [String: Group] = [:]
+        struct Spelling { var entry: DictionaryEntry; var term: String; var learnable: Bool }
+        var groups: [String: (position: Int, members: [Spelling])] = [:]
         var output: [DictionaryEntry?] = []
         for entry in entries {
             // Phrases only arrive by import; the learner never proposed them.
@@ -508,45 +508,40 @@ final class DictionaryStore: ObservableObject {
             }
             let tidy = DictionaryTermLearner.trimmed(cleaned(entry.term))
             let learnable = DictionaryTermLearner.learnableTerm(tidy, isOrdinary: isOrdinary)
-            let term = learnable ?? tidy
-            let key = canonical(term)
+            let spelling = Spelling(entry: entry, term: learnable ?? tidy, learnable: learnable != nil)
+            let key = canonical(spelling.term)
             guard !key.isEmpty, !protectedKeys.contains(key) else { continue }
-            if var group = groups[key] {
-                // Keep the spelling seen most often, preferring a learnable one.
-                let mostSeen = entry.observationCount > group.members.map(\.observationCount).max()!
-                if (learnable != nil && !group.learnable)
-                    || ((learnable != nil) == group.learnable && mostSeen) {
-                    group.term = term
-                }
-                group.learnable = group.learnable || learnable != nil
-                group.members.append(entry)
-                groups[key] = group
-            } else {
-                groups[key] = Group(position: output.count, members: [entry], term: term, learnable: learnable != nil)
+            if groups[key] == nil {
+                groups[key] = (output.count, [])
                 output.append(nil)
             }
+            groups[key]?.members.append(spelling)
         }
 
-        for group in groups.values {
-            let members = group.members
-            let survivor = members.max { $0.observationCount < $1.observationCount } ?? members[0]
-            var merged = survivor
-            merged.term = group.term
-            merged.observationCount = members.reduce(0) { $0 + $1.observationCount }
-            merged.usageCount = members.map(\.usageCount).max() ?? 0
-            merged.createdAt = members.map(\.createdAt).min() ?? survivor.createdAt
-            merged.isEnabled = members.allSatisfy(\.isEnabled)
-            if !group.learnable || members.contains(where: { $0.status == .rejected }) {
+        for (position, members) in groups.values {
+            // Keep a learnable spelling over one that is not, then the one
+            // seen most often; the first wins a tie.
+            let best = members.max {
+                ($0.learnable ? 1 : 0, $0.entry.observationCount) < ($1.learnable ? 1 : 0, $1.entry.observationCount)
+            }!
+            let entries = members.map(\.entry)
+            var merged = best.entry
+            merged.term = best.term
+            merged.observationCount = entries.reduce(0) { $0 + $1.observationCount }
+            merged.usageCount = entries.map(\.usageCount).max() ?? 0
+            merged.createdAt = entries.map(\.createdAt).min() ?? merged.createdAt
+            merged.isEnabled = entries.allSatisfy(\.isEnabled)
+            if !best.learnable || entries.contains(where: { $0.status == .rejected }) {
                 merged.status = .rejected
                 merged.isEnabled = false
-            } else if members.contains(where: { $0.status == .active })
+            } else if entries.contains(where: { $0.status == .active })
                         || merged.observationCount >= learningThreshold {
                 merged.status = .active
             } else {
                 merged.status = .suggested
             }
-            if members.count > 1 || merged != survivor { merged.updatedAt = date }
-            output[group.position] = merged
+            if entries.count > 1 || merged != best.entry { merged.updatedAt = date }
+            output[position] = merged
         }
         return output.compactMap { $0 }
     }
@@ -621,9 +616,9 @@ enum DictionaryTermLearner {
         "\"", "“", "”", "'", "‘", "’", "«", "»", "„", "(", "[", "{", ")", "]", "}"
     ]
 
-    /// Punctuation that can trail a recognised word but is never part of the
-    /// term: "API." or "users'" or "Uh-". A trailing "+" stays ("C++").
-    private static let trailingJunk = CharacterSet(charactersIn: ".'’-_")
+    /// What may end a term: letters, digits and the "+" of "C++". Anything
+    /// else trailing a recognised word ("API.", "users'", "Uh-") is dropped.
+    private static let termEndings = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "+"))
 
     /// Finds conservative names and technical tokens worth observing. A
     /// candidate still needs three separate successful dictations before the
@@ -645,10 +640,10 @@ enum DictionaryTermLearner {
         )
 
         return matches.compactMap { match in
-            let prefix = nsTranscript.substring(to: match.range.location)
+            guard let range = Range(match.range, in: transcript) else { return nil }
             return learnableTerm(
-                nsTranscript.substring(with: match.range),
-                isSentenceInitial: isSentenceInitial(after: prefix),
+                String(transcript[range]),
+                isSentenceInitial: isSentenceInitial(after: transcript[..<range.lowerBound]),
                 isOrdinary: isOrdinary
             )
         }
@@ -732,21 +727,13 @@ enum DictionaryTermLearner {
 
     /// Strips punctuation from both ends, keeping a trailing "+" ("C++").
     static func trimmed(_ token: String) -> String {
-        var scalars = Substring(token).unicodeScalars
-        while let first = scalars.first, !CharacterSet.alphanumerics.contains(first) {
-            scalars.removeFirst()
-        }
-        while let last = scalars.last,
-              trailingJunk.contains(last) || !(CharacterSet.alphanumerics.contains(last) || last == "+") {
-            scalars.removeLast()
-        }
-        return String(String.UnicodeScalarView(scalars))
+        token.drop { !$0.isLetter && !$0.isNumber }.trimmingCharacters(in: termEndings.inverted)
     }
 
     /// True when the text before a token ends a sentence, a line or a pause
     /// (comma, colon, dash, bullet, quote, bracket), after which the
     /// recogniser capitalises regardless of whether the word is a name.
-    static func isSentenceInitial(after prefix: String) -> Bool {
+    static func isSentenceInitial(after prefix: Substring) -> Bool {
         for character in prefix.reversed() {
             if character.isNewline { return true }
             if character.isWhitespace { continue }
