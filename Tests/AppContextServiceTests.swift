@@ -37,6 +37,7 @@ struct AppContextServiceTests {
         TermCorrectorTests.run()
         SmartCleanupBudgetTests.run()
         AccidentalTapTests.run()
+        ContextPackTests.run()
         print("MegaphoneTests passed")
     }
 

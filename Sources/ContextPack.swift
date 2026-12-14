@@ -14,9 +14,21 @@ import Foundation
 // and unit-tested.
 
 struct ContextPack: Codable, Identifiable, Equatable, Sendable {
+    /// A known mishearing that is itself made of real words, so no fuzzy
+    /// matcher can (or should) touch it: in a terminal "cloud code" is
+    /// "Claude Code". Applied as an exact, whole-word replacement only while
+    /// the pack is active. `heard` must be something nobody dictating in the
+    /// pack's apps means literally — see the catalog safety test.
+    struct Alias: Codable, Equatable, Sendable {
+        var heard: String
+        var written: String
+    }
+
     var id: String
     var name: String
     var terms: [String]
+    /// Heard -> written phrases for mishearings spelled unlike the term.
+    var aliases: [Alias] = []
     /// Frontmost-app bundle IDs that activate this pack.
     var appBundleIDs: [String] = []
     /// Host (or host/path, or "*.host") patterns that activate it in a browser.
@@ -27,6 +39,28 @@ struct ContextPack: Codable, Identifiable, Equatable, Sendable {
     /// into), not only when an app/URL matches.
     var alwaysOn: Bool = false
     var isBuiltIn: Bool = true
+}
+
+extension ContextPack {
+    private enum CodingKeys: String, CodingKey {
+        case id, name, terms, aliases, appBundleIDs, urlPatterns, enabled, alwaysOn, isBuiltIn
+    }
+
+    /// Every field after `terms` is optional on disk, so packs saved by an
+    /// earlier release (which had no `aliases`) keep decoding instead of
+    /// silently resetting the user's choices to the defaults.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        terms = try container.decode([String].self, forKey: .terms)
+        aliases = try container.decodeIfPresent([Alias].self, forKey: .aliases) ?? []
+        appBundleIDs = try container.decodeIfPresent([String].self, forKey: .appBundleIDs) ?? []
+        urlPatterns = try container.decodeIfPresent([String].self, forKey: .urlPatterns) ?? []
+        enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        alwaysOn = try container.decodeIfPresent(Bool.self, forKey: .alwaysOn) ?? false
+        isBuiltIn = try container.decodeIfPresent(Bool.self, forKey: .isBuiltIn) ?? true
+    }
 }
 
 enum PackResolver {
@@ -92,6 +126,33 @@ enum PackResolver {
         let learnedShare = Swift.min(learned.count, room / 4)
         let withPacks = merged([own, packTerms], limit: limit - learnedShare)
         return merged([withPacks, learned, packTerms], limit: limit)
+    }
+
+    /// The active packs' aliases as exact corrections, for
+    /// `TranscriptTidier.apply(corrections:to:)`. The first pack to claim a
+    /// heard phrase wins, and a phrase the user wrote their own Exact
+    /// Correction for is left to that rule — even one that keeps the words
+    /// as they are, which is how someone opts out of an alias.
+    static func aliasCorrections(
+        packs: [ContextPack],
+        userCorrections: [TranscriptTidier.CorrectionMapping]
+    ) -> [TranscriptTidier.CorrectionMapping] {
+        var seen = Set(userCorrections.map { aliasKey($0.spoken) })
+        var out: [TranscriptTidier.CorrectionMapping] = []
+        for alias in packs.flatMap(\.aliases) {
+            let heard = alias.heard.trimmingCharacters(in: .whitespacesAndNewlines)
+            let written = alias.written.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !heard.isEmpty, !written.isEmpty, seen.insert(aliasKey(heard)).inserted else { continue }
+            out.append(TranscriptTidier.CorrectionMapping(spoken: heard, replacement: written))
+        }
+        return out
+    }
+
+    /// Case-, accent- and spacing-insensitive identity of a heard phrase,
+    /// matching how `TranscriptTidier.apply` compares them.
+    private static func aliasKey(_ phrase: String) -> String {
+        phrase.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
     }
 
     private static func merged(_ groups: [[String]], limit: Int) -> [String] {
