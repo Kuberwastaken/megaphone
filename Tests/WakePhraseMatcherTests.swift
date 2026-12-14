@@ -8,6 +8,7 @@ enum WakePhraseMatcherTests {
         testHiddenRecognitionHints()
         testPhraseBoundariesAndPosition()
         testTrailingDictation()
+        testOrdinarySentencesAreNotWakeCommands()
         testPartialResultSuppression()
         testCooldownAndRearming()
         testExplicitRearm()
@@ -40,26 +41,17 @@ enum WakePhraseMatcherTests {
     private static func testCommonRecognitionAliases() {
         let alwaysOn = [
             "hey mega phone, write this",
-            "hey made a phone, write this",
-            "hey make a phone, write this",
             "he megaphone, write this",
-            "he made a phone, write this",
             "hay mega foam, write this",
             "hi mega form, write this",
+            "hey mega fone, write this",
             "hey megafoam, write this",
             "hey megaform, write this",
             "hey megafone, write this",
             "hey mecca phone, write this",
             "hey mecha phone, write this",
             "hey megha phone, write this",
-            "hey meg a phone, write this",
-            "hey make phone, write this",
-            "hey made phone, write this",
-            "hey make the phone, write this",
-            "hey made the phone, write this",
-            "hey make a foam, write this",
-            "hey made a form, write this",
-            "hey make up phone, write this"
+            "hey meg a phone, write this"
         ]
         for transcript in alwaysOn {
             expectEqual(
@@ -88,7 +80,16 @@ enum WakePhraseMatcherTests {
     private static func testHiddenRecognitionHints() {
         expectEqual(WakePhraseMatcher.recognitionHints.contains("Hey Megaphone"), true, "Canonical wake hint missing")
         expectEqual(WakePhraseMatcher.recognitionHints.contains("Hey Mega Phone"), true, "Segmented wake hint missing")
-        expectEqual(WakePhraseMatcher.recognitionHints.contains("Hey Make a Phone"), true, "Acoustic wake hint missing")
+        // Hints bias the recogniser toward what they spell; a hint that
+        // spells "make a phone" would only produce transcripts that are
+        // (rightly) not treated as the product name.
+        for hint in WakePhraseMatcher.recognitionHints {
+            expectEqual(
+                hint.lowercased().contains("make") || hint.lowercased().contains("made"),
+                false,
+                "Hint \(hint.debugDescription) biases toward an ordinary sentence"
+            )
+        }
         expectEqual(
             WakePhraseMatcher.recognitionHints.allSatisfy { $0.lowercased().hasPrefix("hey") || $0 == "Megaphone" },
             true,
@@ -125,6 +126,31 @@ enum WakePhraseMatcherTests {
             WakePhraseMatcher.detect(in: "Megaphone — new paragraph", plainMegaphoneEnabled: true),
             WakePhraseMatch(phrase: .megaphone, trailingText: "new paragraph")
         )
+    }
+
+    /// With wake commands on by default, these were taken for "Hey
+    /// Megaphone …": the words after them went to the command model and
+    /// the dictation was lost.
+    private static func testOrdinarySentencesAreNotWakeCommands() {
+        let dictations = [
+            "Hey, make a form for the signup page",
+            "He made a phone call to the vendor",
+            "Hey, make a phone call to the vendor",
+            "Hey make the phone number bigger",
+            "He made the phone ring twice",
+            "Hey, make phone support a priority",
+            "Hi, made a form yesterday",
+            "Hey make up phone excuses later"
+        ]
+        for transcript in dictations {
+            for plain in [false, true] {
+                expectEqual(
+                    WakePhraseMatcher.detect(in: transcript, plainMegaphoneEnabled: plain),
+                    nil,
+                    "Dictation swallowed as a wake command: \(transcript.debugDescription)"
+                )
+            }
+        }
     }
 
     private static func testPartialResultSuppression() {
