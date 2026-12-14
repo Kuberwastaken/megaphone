@@ -3,6 +3,8 @@ import Foundation
 @main
 struct AppContextServiceTests {
     static func main() {
+        TestLeftovers.runTests()
+        TestLeftovers.sweep()
         testWakeCommandIncludesPreviousTextAndScreenContext()
         testWakeCommandIncludesVisibleWindowText()
         testWakeCommandResponseWrappersAreRemoved()
