@@ -3272,9 +3272,20 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         if case .dictation = sessionIntent {
                             switch result.outcome {
                             case .deterministicCleanup, .smartCleanupSucceeded, .smartCleanupSkipped:
-                                DictionaryStore.shared.observe(
-                                    candidateTerms: DictionaryTermLearner.candidates(from: trimmedFinalTranscript)
-                                )
+                                // Learn from what was heard, not from text the
+                                // app already rewrote, so its own corrections
+                                // never train it. The spell check only runs if
+                                // a capitalised word needs judging.
+                                var unknownWords: Set<String>?
+                                let candidates = DictionaryTermLearner.candidates(from: trimmedRawTranscript) { word in
+                                    if unknownWords == nil {
+                                        unknownWords = self.wordsUnknownToSpellChecker(
+                                            in: DictionaryTermLearner.spellCheckInput(for: trimmedRawTranscript)
+                                        )
+                                    }
+                                    return unknownWords?.contains(word) == false
+                                }
+                                DictionaryStore.shared.observe(candidateTerms: candidates)
                             default:
                                 break
                             }
