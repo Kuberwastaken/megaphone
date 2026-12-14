@@ -1,18 +1,12 @@
 import Foundation
 
-// Fuzzy, phonetic transcript correction against a meeting's live vocabulary —
-// the general form of "cash → cache". Instead of a hand-written homophone map,
-// a misheard term is matched to the right word by SOUND and SPELLING against
-// the names, glossary, and distinctive terms that actually belong to this
-// meeting. So "fresh disk" → "Freshdesk" fires with no rule, while a finance
-// call's "cash" is never touched because "cache" isn't in its vocabulary.
-//
-// Approach follows the shipping SOTA (FluidAudio's VocabularyRescorer, Apache):
-// normalized/length-penalized edit distance is the primary signal, with a
-// lightweight phonetic key as a secondary so acoustic look-alikes that edit
-// distance misses ("sequel"/"SQL") still group. Everything here is pure and
-// unit-tested; the dictionary check (what counts as an ordinary word) is
-// injected so the matcher has no system dependency.
+// Shared pieces for matching misheard words to vocabulary: a length-penalised
+// edit distance (FluidAudio's VocabularyRescorer, Apache-2.0) and a coarse
+// phonetic key, used by `TermCorrector`; the extraction of distinctive terms
+// from a transcript; and `MeetingTermCorrector`, which runs `TermCorrector`
+// over a meeting's lines. Everything here is pure and unit-tested; the
+// dictionary check (what counts as an ordinary word) is injected so nothing
+// has a system dependency.
 
 enum TextSimilarity {
     /// Classic Levenshtein edit distance.
@@ -130,127 +124,58 @@ enum MeetingTerms {
     }
 }
 
-enum MeetingPhoneticCorrector {
-    /// Minimum combined score to replace a non-ordinary word.
-    static let baseThreshold = 0.62
-    /// An ordinary dictionary word is only replaced on a near-identical
-    /// spelling — high enough that a single edit on a short/medium word
-    /// ("would"/"could") stays put and a mere sound-alike ("my"/"Ma",
-    /// "use"/"USA") never crosses.
-    static let closeSpelling = 0.90
-    /// A multi-word span (compound) is riskier — it can swallow a stray leading
-    /// word — so it must join almost exactly (FluidAudio's stopword-span bar).
-    static let spanBar = 0.85
-    /// Score credited when the phonetic keys match (a sound-alike).
-    static let phoneticFloor = 0.80
-    /// A phonetic match still needs at least this much spelling overlap, to
-    /// stop the coarse key from pairing unrelated words.
-    static let phoneticMinOrthographic = 0.45
-
-    struct Match { let term: String; let score: Double; let span: Int }
-
-    /// Best vocabulary match for `probe` (a single word or a joined compound).
-    /// `creditPhonetic` disables the sound-alike boost for callers that must
-    /// decide on spelling alone (a correctly spelled everyday word).
-    static func bestMatch(for probe: String, span: Int, vocabulary: [String], creditPhonetic: Bool = true) -> Match? {
-        var best: Match?
-        for term in vocabulary {
-            let termKey = term.filter { $0.isLetter || $0.isNumber }
-            guard !termKey.isEmpty else { continue }
-            let orthographic = TextSimilarity.lengthPenalized(probe, termKey)
-            var score = orthographic
-            if creditPhonetic, orthographic >= phoneticMinOrthographic, PhoneticKey.matches(probe, termKey) {
-                score = Swift.max(score, phoneticFloor)
-            }
-            if score > (best?.score ?? 0) { best = Match(term: term, score: score, span: span) }
+/// Fixes misheard names and terms in a meeting transcript with
+/// `TermCorrector`, the same conservative matcher dictation uses: it never
+/// changes a correctly spelled word, a contraction, or anything across
+/// punctuation.
+///
+/// The replacement targets are curated, never harvested from the transcript.
+/// A term picked up from what was said would let a word from one part of
+/// the call rewrite words in another, and a misheard word harvested as a
+/// "term" would be protected from its own fix.
+enum MeetingTermCorrector {
+    /// The words the user vouched for: the attendees' names (full and first
+    /// name; an email address gives only the name before the "@") and the
+    /// terms they typed into their Dictionary.
+    static func userTerms(attendees: [String], dictionaryTerms: [String]) -> [String] {
+        var seen = Set<String>()
+        var terms: [String] = []
+        func add(_ term: String) {
+            let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed.lowercased()).inserted else { return }
+            terms.append(trimmed)
         }
-        return best
+        for attendee in attendees {
+            let trimmed = attendee.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.contains("@") { add(trimmed) }
+            add(MeetingPerson.shortName(trimmed))
+        }
+        dictionaryTerms.forEach(add)
+        return terms
     }
 
-    /// Corrects a line of text against the meeting vocabulary. `isOrdinary`
-    /// reports whether a lowercased word is a known dictionary word (so common
-    /// words are only replaced on a near-identical spelling). Replacements are
-    /// longest-span-first and never cascade (an inserted term isn't re-matched).
-    static func correct(_ text: String, vocabulary: [String], isOrdinary: (String) -> Bool) -> String {
-        guard !vocabulary.isEmpty else { return text }
-        let tokens = tokenize(text)
-        guard !tokens.isEmpty else { return text }
-        var output = ""
-        var i = 0
-        while i < tokens.count {
-            let token = tokens[i]
-            guard token.isWord else { output += token.text; i += 1; continue }
-
-            var applied = false
-            // Try a two-word compound first ("fresh disk" -> "Freshdesk"), then
-            // the single word.
-            for span in [2, 1] where i + span <= tokens.count {
-                let wordTokens = tokens[i..<(i + span)].filter(\.isWord)
-                guard wordTokens.count == span else { continue }
-                let probe = wordTokens.map { $0.letters }.joined()
-                guard probe.count >= 2 else { continue }
-                // A single, correctly spelled everyday word is only ever
-                // replaced on a near-identical spelling, never on a sound-alike,
-                // so learned vocabulary ("Ma", "USA", "Could") can't hijack
-                // "my", "use", "would" when dictating anywhere.
-                let singleOrdinary = span == 1 && isOrdinary(wordTokens[0].letters.lowercased())
-                guard let match = bestMatch(for: probe, span: span, vocabulary: vocabulary,
-                                            creditPhonetic: !singleOrdinary) else { continue }
-                // Already the right word? leave it.
-                if probe.lowercased() == match.term.filter({ $0.isLetter || $0.isNumber }).lowercased() { continue }
-                let bar: Double = span >= 2
-                    ? spanBar
-                    : (singleOrdinary ? closeSpelling : baseThreshold)
-                guard match.score >= bar else { continue }
-                output += cased(match.term, like: wordTokens[0].text)
-                // Preserve the trailing separator of the span's last token.
-                output += tokens[i + span - 1].trailing
-                i += span
-                applied = true
-                break
-            }
-            if !applied { output += token.text; i += 1 }
+    /// Corrects each line on its own. `packTerms` are the shipped glossary and
+    /// context-pack terms. `isOrdinary` reports whether the spell checker
+    /// knows a word of the transcript exactly as written; `isEverydayTerm`
+    /// answers the same for a pack term (see `TermCorrector.correct`).
+    static func correct(
+        _ segments: [MeetingSegment],
+        userTerms: [String],
+        packTerms: [String],
+        isOrdinary: (String) -> Bool,
+        isEverydayTerm: (String) -> Bool
+    ) -> [MeetingSegment] {
+        guard !userTerms.isEmpty || !packTerms.isEmpty else { return segments }
+        return segments.map {
+            var segment = $0
+            segment.text = TermCorrector.correct(
+                segment.text,
+                userTerms: userTerms,
+                packTerms: packTerms,
+                isOrdinary: isOrdinary,
+                isEverydayTerm: isEverydayTerm
+            )
+            return segment
         }
-        return output
-    }
-
-    // MARK: Tokenizing
-
-    struct Token { let text: String; let letters: String; let trailing: String; var isWord: Bool { !letters.isEmpty } }
-
-    /// Splits into word tokens (letters/digits, keeping a leading/trailing
-    /// apostrophe out) each carrying its trailing whitespace/punctuation, so
-    /// the text can be rebuilt exactly.
-    static func tokenize(_ text: String) -> [Token] {
-        var tokens: [Token] = []
-        let chars = Array(text)
-        var i = 0
-        while i < chars.count {
-            if chars[i].isLetter || chars[i].isNumber {
-                var word = ""
-                while i < chars.count, chars[i].isLetter || chars[i].isNumber { word.append(chars[i]); i += 1 }
-                var trailing = ""
-                while i < chars.count, !(chars[i].isLetter || chars[i].isNumber) { trailing.append(chars[i]); i += 1 }
-                tokens.append(Token(text: word + trailing, letters: word, trailing: trailing))
-            } else {
-                var sep = ""
-                while i < chars.count, !(chars[i].isLetter || chars[i].isNumber) { sep.append(chars[i]); i += 1 }
-                tokens.append(Token(text: sep, letters: "", trailing: sep))
-            }
-        }
-        return tokens
-    }
-
-    /// Matches the replacement's case to the original word: an ALL-CAPS or
-    /// Capitalized source lifts a lowercase term; an already-cased term
-    /// (Freshdesk, JSON) is left as written.
-    static func cased(_ term: String, like original: String) -> String {
-        let hasOwnCase = term.dropFirst().contains(where: \.isUppercase)
-        if hasOwnCase { return term }
-        if original.allSatisfy({ !$0.isLetter || $0.isUppercase }), original.contains(where: \.isUppercase) {
-            return term.uppercased()
-        }
-        if let first = original.first, first.isUppercase { return term.prefix(1).uppercased() + term.dropFirst() }
-        return term
     }
 }

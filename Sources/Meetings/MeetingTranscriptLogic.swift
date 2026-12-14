@@ -31,29 +31,59 @@ enum MeetingTranscript {
         return lhs.speaker == .me && rhs.speaker == .them
     }
 
-    /// Drops "You" lines that are really the microphone hearing the call
-    /// through the speakers. Echoes arrive garbled, so a line counts as one
-    /// when half its words repeat a "Them" line from around the same moment,
-    /// or when it is a one- or two-word fragment heard while the other side
-    /// was talking. Short replies after the other side stops ("yes", "sounds
-    /// good") are kept.
-    static func removingEchoes(_ segments: [MeetingSegment], window: TimeInterval = 3) -> [MeetingSegment] {
-        let them = segments.filter { $0.speaker == .them }.map { ($0, MeetingNotesCleanup.significantWords($0.text)) }
+    /// The transcript as the reader sees it, in the app and in the Markdown
+    /// export: echoes removed, then consecutive lines merged.
+    static func readable(_ segments: [MeetingSegment]) -> [MeetingSegment] {
+        merged(removingEchoes(segments))
+    }
+
+    /// A mic line shorter than this is never treated as an echo: short
+    /// replies and agreement repeat the other side's words all the time.
+    static let minimumEchoWords = 8
+    /// Share of the mic line's words that must match the call audio in order.
+    static let echoMatchRatio = 0.9
+
+    /// Drops "You" lines that are the microphone hearing the call through the
+    /// speakers. Only a near-verbatim copy of a long line counts: at least
+    /// `minimumEchoWords` words, `echoMatchRatio` of them matching a "Them"
+    /// line in order, and starting on the mic while that line was playing
+    /// (or just after). Anything less is kept. Talking over someone,
+    /// agreeing ("yes exactly, we can do that") and short replies share
+    /// words with the other side by nature, and losing a line the user said
+    /// is worse than keeping a rare echo.
+    static func removingEchoes(_ segments: [MeetingSegment]) -> [MeetingSegment] {
+        let them = segments.filter { $0.speaker == .them }.map { ($0, echoWords($0.text)) }
+        guard !them.isEmpty else { return segments }
         return segments.filter { segment in
             guard segment.speaker == .me else { return true }
-            let words = MeetingNotesCleanup.significantWords(segment.text)
-            if words.count < 3 {
-                let fragment = segment.text.split(whereSeparator: \.isWhitespace).count <= 2
-                return !(fragment && them.contains { other, _ in
-                    other.start - 0.5 <= segment.start && segment.end <= other.end + 0.5
-                })
-            }
+            let words = echoWords(segment.text)
+            guard words.count >= minimumEchoWords else { return true }
+            let needed = Int((Double(words.count) * echoMatchRatio).rounded(.up))
             return !them.contains { other, otherWords in
-                other.start - window <= segment.end
-                    && segment.start <= other.end + window
-                    && MeetingNotesCleanup.similarity(words, otherWords) >= 0.5
+                other.start - 0.5 <= segment.start
+                    && segment.start <= other.end + 1
+                    && otherWords.count >= needed
+                    && commonInOrder(words, otherWords) >= needed
             }
         }
+    }
+
+    private static func echoWords(_ text: String) -> [String] {
+        text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+    }
+
+    /// Length of the longest common subsequence of two word lists.
+    private static func commonInOrder(_ a: [String], _ b: [String]) -> Int {
+        guard !a.isEmpty, !b.isEmpty else { return 0 }
+        var previous = [Int](repeating: 0, count: b.count + 1)
+        var current = previous
+        for word in a {
+            for j in 1...b.count {
+                current[j] = word == b[j - 1] ? previous[j - 1] + 1 : max(previous[j], current[j - 1])
+            }
+            swap(&previous, &current)
+        }
+        return previous[b.count]
     }
 
     /// "04:07", or "1:02:09" past the hour.
@@ -265,7 +295,7 @@ enum MeetingMarkdown {
         if includeTranscript, !record.segments.isEmpty {
             out.append("## Transcript")
             out.append("")
-            for segment in MeetingTranscript.merged(record.segments) {
+            for segment in MeetingTranscript.readable(record.segments) {
                 out.append("**[\(MeetingTranscript.timestamp(segment.start))] \(segment.speakerLabel ?? record.label(for: segment.speaker)):** \(segment.text)")
                 out.append("")
             }
@@ -315,12 +345,13 @@ enum MeetingMarkdown {
     }
 }
 
-/// Fixes domain homophones the speech recognizer makes — "cache" heard as
-/// "cash", "Freshdesk" as "fresh disk", "MCP" as "MCD" — but only once a
-/// meeting is clearly about that domain, so a finance call's "cash" is left
-/// alone. The recognizer is also biased toward these terms up front (see
-/// `MeetingVocabulary`); this cleans up what biasing misses. Pure and tested;
-/// the user's own saved corrections (the Dictionary) layer on top.
+/// Fixes a few technical mishearings — "post gres" for "Postgres", "git hub"
+/// for "GitHub" — once a meeting is clearly technical. Only heard forms that
+/// are not real words, names or phrases belong here: an entry like "cash" ->
+/// "cache" or "jason" -> "JSON" rewrites every later "cash on delivery" and
+/// every colleague called Jason, however technical the call. The recognizer
+/// is also biased toward these terms up front (see `MeetingVocabulary`), and
+/// misheard terms in general are fixed by `MeetingTermCorrector`.
 enum MeetingTermCorrection {
     /// Words whose presence marks a conversation as technical. Enough distinct
     /// ones must appear before any technical correction is applied.
@@ -336,12 +367,7 @@ enum MeetingTermCorrection {
     /// (misheard phrase, correct term), lowercased patterns, longest first so a
     /// multi-word phrase matches before its parts. High-precision only.
     static let technicalRules: [(pattern: String, replacement: String)] = [
-        ("fresh discuss", "Freshdesk"), ("fresh disk", "Freshdesk"), ("fresh desk", "Freshdesk"),
-        ("my sequel", "MySQL"), ("no sequel", "NoSQL"), ("post gres", "Postgres"),
-        ("get hub", "GitHub"), ("git hub", "GitHub"), ("dock her", "Docker"),
-        ("red is", "Redis"), ("engine x", "nginx"),
-        ("cash", "cache"), ("jason", "JSON"), ("colonel", "kernel"), ("asics", "async"),
-        ("m c d", "MCP"), ("mcd", "MCP"),
+        ("fresh discuss", "Freshdesk"), ("post gres", "Postgres"), ("git hub", "GitHub"),
     ].sorted { $0.pattern.count > $1.pattern.count }
 
     private static let compiled: [(regex: NSRegularExpression, replacement: String)] = technicalRules.compactMap {
@@ -371,8 +397,8 @@ enum MeetingTermCorrection {
 }
 
 /// Deterministic, safe cleanup of a spoken line before it becomes notes:
-/// drop universal filler words, collapse stutters/immediate repeats, and strip
-/// speech-recognition artifacts. No model, no language guess beyond fillers
+/// drop universal filler words, collapse stutters the way dictation does, and
+/// strip speech-recognition artifacts. No model, no language guess beyond fillers
 /// that are filler in every language ("uh", "um", "hmm"), so it never eats a
 /// real word. Pure and tested.
 enum MeetingTranscriptCleanup {
@@ -392,12 +418,11 @@ enum MeetingTranscriptCleanup {
         for pattern in [#"\[[^\]]*\]"#, #"\([^)]*\)"#, #"<[^>]*>"#] {
             stripped = stripped.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
         }
-        var kept: [MeetingPhoneticCorrector.Token] = []
-        for token in MeetingPhoneticCorrector.tokenize(stripped) {
+        var kept: [Token] = []
+        for token in tokenize(stripped) {
             if token.isWord {
                 let lower = token.letters.lowercased()
                 if fillers.contains(lower) { continue }                                  // drop filler + its trailing sep
-                if let last = kept.last(where: \.isWord), last.letters.lowercased() == lower { continue }  // immediate repeat
                 kept.append(token)
             } else if !kept.isEmpty {
                 kept.append(token)                                                       // keep interior separators, drop leading ones
@@ -405,12 +430,33 @@ enum MeetingTranscriptCleanup {
         }
         var result = kept.map(\.text).joined()
         result = result.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+        // Only a short function word repeated within a clause is a stutter;
+        // "it. It", "five five" and "very very" are what was said.
+        result = TranscriptTidier.collapseSafeRepeatedWords(in: result)
         result = result.replacingOccurrences(of: #"\s+([,.!?;:])"#, with: "$1", options: .regularExpression)
         result = result.trimmingCharacters(in: .whitespacesAndNewlines)
         if let first = result.first, first.isLowercase {                                 // an utterance starts with a capital
             result = result.prefix(1).uppercased() + result.dropFirst()
         }
         return result
+    }
+
+    private struct Token { let text: String; let letters: String; var isWord: Bool { !letters.isEmpty } }
+
+    /// Splits into word tokens (letters/digits) each carrying its trailing
+    /// whitespace/punctuation, so the text can be rebuilt exactly.
+    private static func tokenize(_ text: String) -> [Token] {
+        var tokens: [Token] = []
+        let chars = Array(text)
+        var i = 0
+        while i < chars.count {
+            var word = ""
+            while i < chars.count, chars[i].isLetter || chars[i].isNumber { word.append(chars[i]); i += 1 }
+            var trailing = ""
+            while i < chars.count, !(chars[i].isLetter || chars[i].isNumber) { trailing.append(chars[i]); i += 1 }
+            tokens.append(Token(text: word + trailing, letters: word))
+        }
+        return tokens
     }
 }
 
@@ -421,12 +467,16 @@ enum MeetingVocabulary {
     /// Common technical proper nouns and terms worth biasing toward for a
     /// technical user. Kept moderate: too many contextual strings dilute the
     /// bias.
-    static let technical = ([
+    static let technical = glossary.joined(separator: "\n")
+
+    /// The same terms as a list: the meeting's shipped glossary, which is
+    /// also what misheard terms may be corrected toward.
+    static let glossary = [
         "cache", "backend", "frontend", "endpoint", "API", "MCP", "OAuth", "webhook",
         "Kubernetes", "Docker", "Redis", "Postgres", "MySQL", "NoSQL", "GitHub", "GitLab",
         "JSON", "SQL", "nginx", "Kafka", "GraphQL", "latency", "async", "middleware",
         "Freshdesk", "Trino", "Slack", "schema", "throughput", "rate limit", "proxy",
-    ] + ai).joined(separator: "\n")
+    ] + ai
 
     /// AI / ML proper nouns the recogniser mangles badly ("DeepSeek" → "deep
     /// sea", "Sarvam" → "serve them", "Hugging Face" → "rugging face"). Biasing
@@ -843,7 +893,7 @@ enum MeetingRetrieval {
         }
         if !record.userNotes.isEmpty { lines.append("MY NOTES: " + record.userNotes.replacingOccurrences(of: "\n", with: "; ")) }
 
-        let merged = MeetingTranscript.merged(record.segments)
+        let merged = MeetingTranscript.readable(record.segments)
         let relevant = terms.isEmpty ? [] : merged.filter { !MeetingNotesCleanup.significantWords($0.text).isDisjoint(with: terms) }
         if !relevant.isEmpty {
             lines.append("RELEVANT TRANSCRIPT:")

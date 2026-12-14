@@ -1345,7 +1345,7 @@ private struct TranscriptLines: View, Equatable {
     }
 
     var body: some View {
-        let lines = MeetingTranscript.merged(MeetingTranscript.removingEchoes(segments))
+        let lines = MeetingTranscript.readable(segments)
         if lines.isEmpty {
             Text(isLive ? "Listening…" : "No speech was captured.").foregroundStyle(.secondary)
         } else {

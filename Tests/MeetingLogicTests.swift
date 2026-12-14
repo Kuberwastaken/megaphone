@@ -15,7 +15,6 @@ enum MeetingLogicTests {
         testActionItemsDedupe()
         testStringsDedupe()
         testOwnerGroundingAndListHeadings()
-        testEchoRemoval()
         testTemplateSuggestion()
         testLegacyRecordDecodes()
         testRetrievalRanking()
@@ -162,37 +161,6 @@ enum MeetingLogicTests {
         expect(terms.contains("MCP"), "acronym kept")
         expect(terms.contains("Kubernetes"), "capitalized non-dictionary word kept")
         expect(!terms.contains("We"), "ordinary capitalized word dropped")
-
-        // The whole point: a misheard term maps to the vocabulary with no rule.
-        let vocab = ["Freshdesk", "Kubernetes", "Swami", "MCP"]
-        expectEqual(MeetingPhoneticCorrector.correct("we use the fresh disk portal", vocabulary: vocab, isOrdinary: isOrdinary),
-                    "we use the Freshdesk portal")
-        expectEqual(MeetingPhoneticCorrector.correct("deploy on cuber netes", vocabulary: vocab, isOrdinary: isOrdinary),
-                    "deploy on Kubernetes")
-        // Finance safety: "cache" is NOT in this meeting's vocabulary, so an
-        // ordinary "cash" is left alone.
-        expectEqual(MeetingPhoneticCorrector.correct("we need the cash in the bank", vocabulary: vocab, isOrdinary: isOrdinary),
-                    "we need the cash in the bank")
-        // Already-correct terms are untouched.
-        expectEqual(MeetingPhoneticCorrector.correct("the MCP and Freshdesk", vocabulary: vocab, isOrdinary: isOrdinary),
-                    "the MCP and Freshdesk")
-
-        // Regression (#23, 1.4.1): learned vocabulary must never overwrite a
-        // correctly spelled everyday word — not on a shared phonetic key
-        // ("my" -> "Ma", "use" -> "USA") and not on a single-edit spelling
-        // ("would" -> "Could"). A single ordinary word yields only to a
-        // near-identical spelling.
-        let learned = ["Ma", "USA", "Could", "Freshdesk"]
-        let everyday: Set<String> = ["my", "use", "would", "i", "to", "the", "store", "go", "files", "today"]
-        let isEveryday: (String) -> Bool = { everyday.contains($0.lowercased()) }
-        expectEqual(MeetingPhoneticCorrector.correct("use my files today", vocabulary: learned, isOrdinary: isEveryday),
-                    "use my files today")
-        expectEqual(MeetingPhoneticCorrector.correct("i would go to the store", vocabulary: learned, isOrdinary: isEveryday),
-                    "i would go to the store")
-        // The compound path still fires: two ordinary words that join almost
-        // exactly into a real vocabulary term are corrected.
-        expectEqual(MeetingPhoneticCorrector.correct("open the fresh disk ticket", vocabulary: learned, isOrdinary: isEveryday),
-                    "open the Freshdesk ticket")
     }
 
     private static func testTermCorrection() {
@@ -204,17 +172,14 @@ enum MeetingLogicTests {
             "keep data in a cash so we don't hit the endpoint",
         ] { hits.formUnion(MeetingTermCorrection.markerHits(in: line)) }
         expect(MeetingTermCorrection.isTechnical(hits: hits), "MCP + API + backend + endpoint marks the call technical")
-        let fixed = MeetingTermCorrection.correct("we can maintain a cash through the MCP so we don't hammer the fresh disk API")
-        expect(fixed.contains("cache"), "cash -> cache in a technical call")
-        expect(!fixed.contains(" cash "), "no stray 'cash' remains")
-        expect(fixed.contains("Freshdesk"), "fresh disk -> Freshdesk")
-        // Whole-word only: 'cashier' and 'cash flow statement' are untouched.
+        expect(MeetingTermCorrection.correct("we don't hammer the post gres API").contains("Postgres"), "post gres -> Postgres")
+        // Whole-word only.
         expectEqual(MeetingTermCorrection.correct("the cashier balanced the register"), "the cashier balanced the register")
         // Non-technical text stays itself; the gate is the caller's job, but a
         // finance sentence shouldn't trip the technical threshold.
         let financeLine = "we need the cash in the bank account by Friday for payroll"
         expect(!MeetingTermCorrection.isTechnical(hits: MeetingTermCorrection.markerHits(in: financeLine)),
-               "a finance sentence is not technical, so cash stays cash")
+               "a finance sentence is not technical")
     }
 
     private static func testSpeakerClusters() {
@@ -513,32 +478,6 @@ enum MeetingLogicTests {
         expectEqual(MeetingTemplate.suggested(forTitle: "Weekly launch sync"), .standard)
         expect(MeetingTitleSource.generic.isReplaceable && MeetingTitleSource.ai.isReplaceable, "Generic and AI titles are replaceable")
         expect(!MeetingTitleSource.calendar.isReplaceable && !MeetingTitleSource.user.isReplaceable, "Calendar and user titles are kept")
-    }
-
-    private static func testEchoRemoval() {
-        let segments = [
-            seg(.them, 10, 14, "We should move the launch to next Thursday afternoon."),
-            seg(.me, 10.4, 14.2, "move the launch to next Thursday afternoon"),
-            seg(.me, 15, 16, "Sounds good."),
-            seg(.me, 40, 44, "I think the launch should move to Thursday too."),
-        ]
-        let kept = MeetingTranscript.removingEchoes(segments)
-        expectEqual(kept.map(\.text), [
-            "We should move the launch to next Thursday afternoon.",
-            "Sounds good.",
-            "I think the launch should move to Thursday too.",
-        ])
-
-        // Garbled echoes from a real run through laptop speakers.
-        let garbled = [
-            seg(.them, 8.4, 12, "I think we should ship it on Thursday as a beta."),
-            seg(.me, 8.4, 11, "I think we should. Ag. data."),
-            seg(.them, 14.4, 22, "Thursday beta, Kuber will write the release notes, and Priya will test the auto detection on Zoom and Google Meet before Wednesday."),
-            seg(.me, 16.5, 21, "I'm freeing to test the auto detection on something, people need before Wednesday."),
-            seg(.me, 17, 17.6, "Teacher."),
-            seg(.me, 23, 24, "Yes."),
-        ]
-        expectEqual(MeetingTranscript.removingEchoes(garbled).filter { $0.speaker == .me }.map(\.text), ["Yes."])
     }
 
     private static func testOwnerGroundingAndListHeadings() {
