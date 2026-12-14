@@ -438,14 +438,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// corrector rightly never rewrites. The user's own Exact Corrections
     /// have already run, and an alias never claims a phrase they wrote a
     /// rule for.
-    private func correctMisheardTerms(in text: String, bundleID: String?) async -> String {
+    private func correctMisheardTerms(in text: String, bundleID: String?, documentURL: String?) async -> String {
         guard misheardTermCorrectionEnabled else { return text }
         // NSSpellChecker is AppKit, so the lookups happen on the main actor;
         // the matching itself stays off it.
         let (aliased, userTerms, packTerms, unknown, everydayTerms) = await MainActor.run {
             () -> (String, [String], [String], Set<String>, Set<String>) in
             let userTerms = DictionaryStore.shared.activeManualTerms
-            let packs = ContextPackStore.shared.resolved(forApp: bundleID, url: AppContextService.recentDocumentURL(forBundleID: bundleID))
+            let packs = ContextPackStore.shared.resolved(forApp: bundleID, url: documentURL)
             let aliased = TranscriptTidier.apply(
                 corrections: PackResolver.aliasCorrections(
                     packs: packs,
@@ -3025,7 +3025,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         // then the automatic term fix, which therefore can never pre-empt a
         // rule the user wrote.
         let tidied = TranscriptTidier.smartCleanupInput(restrainedTranscript, corrections: corrections)
-        let deterministic = await correctMisheardTerms(in: tidied, bundleID: context.bundleIdentifier)
+        let deterministic = await correctMisheardTerms(in: tidied, bundleID: context.bundleIdentifier, documentURL: context.documentURL)
         let safeFallback = deterministic.isEmpty ? trimmedRawTranscript : deterministic
         if cleanupMode == .basic {
             return (safeFallback, .deterministicCleanup, "", nil)
