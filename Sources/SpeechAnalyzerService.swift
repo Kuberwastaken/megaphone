@@ -308,6 +308,13 @@ final class SpeechAnalyzerStreamingSession: @unchecked Sendable {
     private var resultsTask: Task<String, Error>?
     private var setupTask: Task<Void, Error>?
 
+    /// Receives each finalized piece of transcript, in order, as the
+    /// recogniser delivers it while the user is still speaking — the pieces
+    /// joined are exactly what `commitAndAwaitFinal()` returns before
+    /// trimming. Called on the analyzer's result task, so it must return
+    /// quickly. Set it before `start()`; later changes are not seen.
+    var onFinalizedText: (@Sendable (String) -> Void)?
+
     /// Format of the samples handed to `appendPCM16`: 24 kHz mono Int16,
     /// matching `AudioRecorder.pcm16TargetFormat`.
     private let sourceFormat: AVAudioFormat? = AVAudioFormat(
@@ -327,6 +334,7 @@ final class SpeechAnalyzerStreamingSession: @unchecked Sendable {
     /// Kicks off asynchronous setup. Failures are stored in `setupTask` and
     /// surface when `commitAndAwaitFinal()` awaits it.
     func start() {
+        let onFinalizedText = onFinalizedText
         setupTask = Task { [self] in
             guard SpeechTranscriber.isAvailable else {
                 throw SpeechAnalyzerServiceError.transcriberUnavailable
@@ -353,6 +361,9 @@ final class SpeechAnalyzerStreamingSession: @unchecked Sendable {
                 var transcript = AttributedString("")
                 for try await result in transcriber.results {
                     transcript += result.text
+                    // No volatile results are requested, so every result is
+                    // final and will not be revised.
+                    onFinalizedText?(String(result.text.characters))
                 }
                 return String(transcript.characters)
             }

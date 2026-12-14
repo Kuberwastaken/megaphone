@@ -10,8 +10,11 @@ enum RawRevertEligibility {
     /// was pasted, or the cleanup made no edits at all.
     static func revertTarget(rawTranscript: String, cleanedTranscript: String) -> String? {
         let raw = rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleaned = cleanedTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A spoken-prompt flag at the end was added after cleanup: it is not
+        // an edit to undo, and the reverted text keeps it.
+        let cleaned = PromptOriginFlag.removingMarkers(from: cleanedTranscript)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty, !cleaned.isEmpty, raw != cleaned else { return nil }
-        return raw
+        return PromptOriginFlag.keepingMarker(of: cleanedTranscript, on: raw)
     }
 }

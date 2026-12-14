@@ -10,6 +10,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NetworkMonitor.shared.start()
         // Needs the spell checker, so it runs here rather than in the store.
         MainActor.assumeIsolated { appState.cleanUpLearnedDictionaryIfNeeded() }
+        // Lowers the Accessibility timeout and warms apps as they activate,
+        // so the first dictation into an app doesn't pay for it.
+        WindowContextProvider.shared.start()
 
         NotificationCenter.default.addObserver(
             self,

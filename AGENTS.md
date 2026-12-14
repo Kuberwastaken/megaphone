@@ -76,7 +76,9 @@ publishes the DMG; every push to `main` refreshes the `dev` prerelease.
   each other's files.
 - **Risky changes get an independent review** that tries to break them with
   real inputs before they merge. Reviews of the term corrector, the streaming
-  cleanup and the capture clock each found defects the tests had missed.
+  cleanup, the window context service, the spoken-prompt flag and the capture
+  clock each found defects the tests had missed, most of them in the first
+  version of a fix.
 
 ## Design principles
 
@@ -113,8 +115,17 @@ publishes the DMG; every push to `main` refreshes the `dev` prerelease.
    spell-check lookups through `SpellCheckLookup.swift`.
 7. Smart mode: budget decision, model cleanup, validation
    (`AppleFoundationModelsPostProcessor.swift`); any failure pastes step 6.
+   On a long dictation the finished sentences have already been cleaned
+   while the user spoke (`StreamingSmartCleanup.swift`), so only the tail is
+   cleaned here.
 8. Paste, clipboard restore, history (`PipelineHistoryStore.swift`),
    dictionary learning from the raw transcript (`DictionaryStore.swift`).
+
+What is on screen — app, window, page URL, terminal jobs, selection, text
+before the caret — comes from `WindowContextProvider` (`Sources/WindowContext/`)
+as a `WindowContextSnapshot`; nothing else calls Accessibility directly. The
+pure pieces (`AccessibilityCapture`, `WindowContextEngine`, `PromptSurface`,
+`CaretText`) are tested against a fake backend.
 
 Context packs: `ContextPack.swift`, `ContextPackStore.swift` (built-in pack
 contents always come from the catalog; only on/off state is saved).
@@ -173,25 +184,53 @@ aliases and new packs, optimised builds, the meeting-notes map → store → red
 pipeline, the meeting turn builder, speaker-label rules, and Liquid Glass
 onboarding. `CHANGELOG.md` has the full list.
 
+On `main` since 1.4.2, not yet released (changelog text is in each PR's
+description; the release prep writes the file):
+
+- **Window context service** (`Sources/WindowContext/`, #41). One provider
+  for the frontmost app, window title, browser URL, terminal foreground jobs
+  and the text around the caret, read off the main thread with timeouts.
+  Everything that used to make its own Accessibility calls reads a
+  `WindowContextSnapshot` instead. `PromptSurface` answers "is this, with
+  certainty, a Claude or OpenAI prompt box". With Edit mode on, a selection
+  that could not be read in time is decided at stop
+  (`EditSelectionDecision`) and falls back to plain dictation.
+- **Streaming Smart cleanup** (`StreamingSmartCleanup.swift`, #37). Finished
+  sentences are cleaned while the user is still speaking, so a long
+  dictation gets Smart cleanup with almost no wait on release. Kill switch:
+  `defaults write <bundle id> streaming_smart_cleanup_enabled -bool NO`.
+- **Smart-cleanup validation** (#47): output that adds words nobody said is
+  rejected; word comparisons are skipped when an Output Language is set.
+- **Meetings tab** (#45): a notice when on-screen context is off or
+  Accessibility is missing, its own setting (no longer tied to the wake
+  phrase), "Write Notes" for transcript-only meetings.
+- **Onboarding** pinned to the dark appearance (#46).
+- **Spoken-prompt flag** (`PromptOriginFlag.swift`, #48). A cleaned
+  dictation pasted into a Claude or ChatGPT/Codex prompt box ends with the
+  vendor's own flag for spoken input (`{"text_not_typed":true}`,
+  `{"codex_app_used_dictation":"true"}`), once per prompt. Decided with the
+  owner: the vendors' own flag names, no product branding in the text, never
+  write to users' agent configuration files, and a miss is always preferred
+  to a flag in the wrong place. Where it goes is judged from a reading taken
+  at the moment of the paste; the flag exists only in the pasted text and
+  its history entry. The file's header and the PR list the known limits.
+
 Open, in priority order:
 
-1. **Window context service — PR #41.** One provider for app, window title,
-   browser URL and terminal foreground program, off the main thread with
-   timeouts, plus `PromptSurface` (is this a Claude or OpenAI prompt box, with
-   certainty). Unit-tested but never run in the app; it needs a live pass
-   dictating into a browser, a terminal and an unresponsive app.
-2. **Spoken-prompt flag.** `PromptOriginFlag` (pure logic, on the local branch
-   `feat/prompt-origin-flag`, not pushed) appends the vendor's own flag name
-   to a dictated prompt — `{"text_not_typed":true}` for Claude,
-   `{"codex_app_used_dictation":"true"}` for OpenAI — once per prompt. It
-   waits on #41 for detection. Decided: no product branding in the text, and
-   never write to users' agent configuration files. Background in
-   `docs/dictation-roadmap.md`.
-3. **Streaming Smart cleanup — PR #37.** Cleans finished sentences while the
-   user is still speaking so long dictations get Smart cleanup with almost no
-   wait. Works, but review found it can drop words at a part boundary when a
-   phrase is repeated, and its budget handling needs separating; the findings
-   are in a comment on the PR.
-4. **Capture timestamps for meetings.** Removed from the turn-builder PR; see
-   "Transcript timing" above for the constraint.
-5. Backlogs: `docs/dictation-roadmap.md`, `docs/meeting-notes-roadmap.md`.
+1. **Live checks owed before the next release.** None of what merged since
+   1.4.2 has been used through the hotkey in the built app. Needed: a long
+   dictation (streaming cleanup), Edit mode against a slow app, and the
+   spoken-prompt flag in real prompt boxes — Claude Code and Codex in a
+   terminal, claude.ai and chatgpt.com in Chrome and Safari, the desktop
+   apps — including "make that shorter", a revert and "press enter". The
+   web half depends on the browser reporting the prompt box as `AXTextArea`
+   with its `aria-label` in `AXDescription`; that was read from the pages'
+   DOM, not through Accessibility. If it differs, the flag never appears
+   there (it cannot appear in the wrong place).
+2. **Capture clock for meetings — PR #44.** Stamps transcript lines with
+   capture time so the two tracks line up after a device change. Reviewed
+   and fixed, but held: it needs one real call with a microphone switch
+   mid-call (recipe in the PR) before merging. See "Transcript timing".
+3. Backlogs: `docs/dictation-roadmap.md`, `docs/meeting-notes-roadmap.md`.
+   The largest unbuilt item is real speaker names on group calls, by reading
+   each call app's participant list through the window context service.

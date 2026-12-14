@@ -138,11 +138,25 @@ TEST_APP_SOURCES = \
 	Sources/SmartCleanupBudget.swift \
 	Sources/AccidentalTap.swift \
 	Sources/ContextPackStore.swift \
+	Sources/SmartCleanupChunker.swift \
+	Sources/DictationCleanupPass.swift \
+	Sources/StreamingSmartCleanup.swift \
 	Sources/Meetings/MeetingNoteWindows.swift \
 	Sources/Meetings/MeetingNoteGrounding.swift \
 	Sources/Meetings/MeetingNotesPipeline.swift \
+	Sources/WindowContext/BrowserTitle.swift \
+	Sources/WindowContext/WindowContextSnapshot.swift \
+	Sources/WindowContext/TerminalProcesses.swift \
+	Sources/WindowContext/BrowserURL.swift \
+	Sources/WindowContext/PromptSurface.swift \
+	Sources/WindowContext/CaretText.swift \
 	Sources/Meetings/MeetingTurnBuilder.swift \
+	Sources/WindowContext/AccessibilityCapture.swift \
+	Sources/WindowContext/AXErrorMapping.swift \
+	Sources/WindowContext/WindowContextEngine.swift \
+	Sources/EditSelectionDecision.swift \
 	Sources/OnScreenContext.swift \
+	Sources/PromptOriginFlag.swift \
 	Sources/Meetings/MeetingTrackClock.swift
 TEST_SOURCES = $(shell find Tests -name '*.swift' -type f | LC_ALL=C sort)
 

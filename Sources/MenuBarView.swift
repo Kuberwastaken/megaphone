@@ -253,7 +253,9 @@ struct MenuBarView: View {
     }
 
     private func transcriptText(for item: PipelineHistoryItem) -> String {
-        let cleaned = item.postProcessedTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        // What was said, without a flag added for one prompt box.
+        let cleaned = PromptOriginFlag.removingMarkers(from: item.postProcessedTranscript)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         return cleaned.isEmpty ? item.rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
     }
 

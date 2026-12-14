@@ -35,6 +35,11 @@ struct SmartCleanupRequest: Sendable {
     let windowTitle: String?
     let selectedText: String?
     let textBeforeCaret: String?
+    /// The cleaned text of the same dictation pasted just before this part,
+    /// when a long dictation is cleaned in parts. Like `textBeforeCaret` it
+    /// sets the casing and continuity hint, but it is never stripped from
+    /// the output: the speaker may genuinely repeat its last words.
+    let precedingDictation: String?
     let contextSummary: String
     let vocabulary: [String]
     let corrections: [Correction]
@@ -50,6 +55,7 @@ struct SmartCleanupRequest: Sendable {
         windowTitle: String?,
         selectedText: String?,
         textBeforeCaret: String? = nil,
+        precedingDictation: String? = nil,
         contextSummary: String,
         vocabulary: [String],
         corrections: [Correction],
@@ -63,7 +69,10 @@ struct SmartCleanupRequest: Sendable {
         self.bundleIdentifier = bundleIdentifier
         self.windowTitle = windowTitle
         self.selectedText = selectedText
-        self.textBeforeCaret = textBeforeCaret
+        // A spoken-prompt flag left by an earlier dictation is not the
+        // user's text; with it the previous sentence looks unfinished.
+        self.textBeforeCaret = textBeforeCaret.map(PromptOriginFlag.removingMarkers)
+        self.precedingDictation = precedingDictation
         self.contextSummary = contextSummary
         self.vocabulary = vocabulary
         self.corrections = corrections
@@ -270,12 +279,25 @@ actor AppleFoundationModelsPostProcessor {
         guardrails: .permissiveContentTransformations
     )
     private var preparedSessions: [UUID: LanguageModelSession] = [:]
+    /// Each part of a dictation cleaned while it is still spoken gets a fresh
+    /// session too. The next one is kept prewarmed here, apart from the
+    /// session `prepare` holds for the release, and is dropped whenever that
+    /// one is prepared, used or cancelled.
+    private var nextPartSession: LanguageModelSession?
     private var cleanupBudget = SmartCleanupBudget()
 
     /// Whether a dictation of this length is worth sending to the model, and
     /// for how long to wait if so.
     func cleanupDecision(characters: Int) -> SmartCleanupBudget.Decision {
         cleanupBudget.decision(characters: characters, now: Date())
+    }
+
+    /// Prewarms a fresh session for the next part cleaned while speaking.
+    func prewarmSessionForNextPart() {
+        guard nextPartSession == nil, case .available = availability() else { return }
+        let session = makeSession(instructions: Self.dictationInstructions)
+        nextPartSession = session
+        session.prewarm()
     }
 
     func availability() -> SmartCleanupAvailability {
@@ -291,17 +313,28 @@ actor AppleFoundationModelsPostProcessor {
         guard case .available = availability() else { return }
         let session = makeSession(instructions: editMode ? Self.editInstructions : Self.dictationInstructions)
         preparedSessions = [sessionID: session]
+        nextPartSession = nil
         session.prewarm()
+    }
+
+    func hasPreparedSession(_ sessionID: UUID) -> Bool {
+        preparedSessions[sessionID] != nil
     }
 
     func cancel(sessionID: UUID) {
         preparedSessions.removeValue(forKey: sessionID)
+        nextPartSession = nil
     }
 
+    /// - Parameter partWhileSpeaking: the request is for a part of a
+    ///   dictation still being spoken; it runs in the prewarmed next-part
+    ///   session (or a fresh one), `sessionID` is ignored, and the outcome
+    ///   is left out of the release budget — the caller keeps its own.
     func cleanup(
         _ request: SmartCleanupRequest,
         sessionID: UUID?,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        partWhileSpeaking: Bool = false
     ) async throws -> SmartCleanupResponse {
         guard case .available = availability() else {
             if case .unavailable(let reason) = availability() {
@@ -311,9 +344,13 @@ actor AppleFoundationModelsPostProcessor {
         }
 
         let session: LanguageModelSession
-        if let sessionID {
+        if partWhileSpeaking {
+            session = nextPartSession ?? makeSession(instructions: Self.dictationInstructions)
+            nextPartSession = nil
+        } else if let sessionID {
             session = preparedSessions.removeValue(forKey: sessionID) ?? makeSession(instructions: Self.dictationInstructions)
             preparedSessions.removeAll()
+            nextPartSession = nil
         } else {
             session = makeSession(instructions: Self.dictationInstructions)
         }
@@ -324,18 +361,32 @@ actor AppleFoundationModelsPostProcessor {
         do {
             responseText = try await respond(session: session, prompt: prompt, timeout: timeout)
         } catch SmartCleanupError.timedOut(let seconds) {
-            cleanupBudget.recordTimeout(now: Date())
+            if !partWhileSpeaking { cleanupBudget.recordTimeout(now: Date()) }
             throw SmartCleanupError.timedOut(seconds)
         }
         let elapsed = started.duration(to: .now).timeInterval
-        cleanupBudget.recordSuccess(characters: request.transcript.count, elapsed: elapsed)
-        var cleaned = Self.normalizeCommandOutput(responseText)
-        if let before = request.textBeforeCaret {
-            cleaned = Self.stripRepeatedCaretPrefix(cleaned, before: before)
+        if !partWhileSpeaking {
+            cleanupBudget.recordSuccess(characters: request.transcript.count, elapsed: elapsed)
         }
-        cleaned = Self.harmonizeCaseWithCaretContext(cleaned, request: request)
-        try Self.validate(cleaned, source: request.transcript)
+        let cleaned = try Self.finishCleanup(responseText, for: request)
         return SmartCleanupResponse(text: cleaned, prompt: prompt, elapsed: elapsed)
+    }
+
+    /// Everything applied to the model's answer before it is accepted: the
+    /// wrappers it invents are peeled, caret text it glued on is stripped,
+    /// the casing at the seam is fixed, and the result is validated.
+    static func finishCleanup(_ responseText: String, for request: SmartCleanupRequest) throws -> String {
+        var cleaned = normalizeCommandOutput(responseText)
+        // Only text that was already in the document before the caret: the
+        // previous part of the same dictation may be repeated on purpose.
+        if let before = request.textBeforeCaret {
+            cleaned = stripRepeatedCaretPrefix(cleaned, before: before)
+        }
+        cleaned = harmonizeCaseWithCaretContext(cleaned, request: request)
+        // A translated result shares few words with what was said, so word
+        // comparisons are skipped when an output language is set.
+        try validate(cleaned, source: request.transcript, translating: !request.outputLanguage.isEmpty)
+        return cleaned
     }
 
     func transformSelection(
@@ -804,6 +855,15 @@ actor AppleFoundationModelsPostProcessor {
                     : "it ends a sentence, so the transcript begins a new sentence: capitalize its first word (“the deploy failed” becomes “The deploy failed”)"
                 hints.append("Text immediately before the cursor (never repeat it): \"\(before)\" — \(directive).")
             }
+        } else if let rawPreceding = request.precedingDictation {
+            let preceding = Self.singleLine(rawPreceding).suffix(240)
+            if !preceding.isEmpty {
+                // Parts are cut only at sentence ends, so the transcript always
+                // begins a sentence — even when the earlier part was cleaned
+                // into a list or ends in a colon, where the caret test above
+                // would read "mid-sentence".
+                hints.append("The transcript continues this earlier text of the same dictation, already written: \"\(preceding)\" — the transcript begins a new sentence: capitalize its first word (“the deploy failed” becomes “The deploy failed”).")
+            }
         }
         if !request.contextSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             hints.append("Local activity hint: \(request.contextSummary.prefix(240))")
@@ -836,6 +896,13 @@ actor AppleFoundationModelsPostProcessor {
         \(request.transcript)
         </transcript>
         """
+    }
+
+    private static func singleLine(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Despite the hint's "never repeat it", the on-device model sometimes
@@ -891,9 +958,17 @@ actor AppleFoundationModelsPostProcessor {
     /// own transcript used the word in lowercase, so proper nouns and "I"
     /// keep their capitals.
     static func harmonizeCaseWithCaretContext(_ text: String, request: SmartCleanupRequest) -> String {
-        guard let before = request.textBeforeCaret,
-              !before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let first = text.first else {
+        guard let first = text.first else { return text }
+        let before: String
+        if let caret = request.textBeforeCaret, !caret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            before = caret
+        } else if let preceding = request.precedingDictation,
+                  !preceding.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // A later part of a long dictation always begins a sentence, so
+            // it is only ever capitalized, never lowercased, whatever the
+            // previous part ends with (a list, a colon, a dropped period).
+            return capitalizingFirstWord(text)
+        } else {
             return text
         }
 
@@ -908,7 +983,11 @@ actor AppleFoundationModelsPostProcessor {
             return first.lowercased() + text.dropFirst()
         }
 
-        guard first.isLowercase else { return text }
+        return capitalizingFirstWord(text)
+    }
+
+    private static func capitalizingFirstWord(_ text: String) -> String {
+        guard let first = text.first, first.isLowercase else { return text }
         // A mixed-case first word ("iPhone") is deliberate; leave it alone.
         let firstWord = text.prefix(while: { $0.isLetter || $0 == "'" || $0 == "’" })
         guard firstWord.dropFirst().allSatisfy({ !$0.isUppercase }) else { return text }
@@ -930,7 +1009,7 @@ actor AppleFoundationModelsPostProcessor {
         return !".!?…".contains(last)
     }
 
-    static func validate(_ output: String, source: String, allowsExpansion: Bool = false) throws {
+    static func validate(_ output: String, source: String, allowsExpansion: Bool = false, translating: Bool = false) throws {
         guard !output.isEmpty else { throw SmartCleanupError.emptyOutput }
         if repliesInsteadOfTranscribing(output, source: source) {
             throw SmartCleanupError.invalidOutput("assistant-style response")
@@ -946,16 +1025,28 @@ actor AppleFoundationModelsPostProcessor {
         // summary: shorter, fluent, and well inside the "half" rule above.
         // Cleanup keeps what was said, so nearly every distinctive word of
         // the source must still be there.
-        if !allowsExpansion, sourceCount >= Self.partialDropMinimumLength {
+        // These compare words, so they only make sense when the output is in
+        // the language that was spoken: a translation shares none.
+        if !allowsExpansion, !translating, sourceCount >= Self.partialDropMinimumLength {
             let spoken = Self.distinctiveWords(source)
+            let written = Self.distinctiveWords(output)
             if spoken.count >= 12 {
-                let kept = spoken.intersection(Self.distinctiveWords(output))
+                let kept = spoken.intersection(written)
                 if Double(kept.count) < Self.partialDropKeptShare * Double(spoken.count) {
                     throw SmartCleanupError.invalidOutput("dropped part of the transcript")
                 }
             }
+            // The opposite failure: the model carries on writing — answering
+            // a question in the dictation, or elaborating on it — and stays
+            // under the length limit above.
+            if written.count >= 12 {
+                let invented = written.subtracting(spoken)
+                if Double(invented.count) > Self.inventedWordShare * Double(written.count) {
+                    throw SmartCleanupError.invalidOutput("added text that was not said")
+                }
+            }
         }
-        if !allowsExpansion {
+        if !allowsExpansion, !translating {
             let dropped = Self.words(source)
                 .intersection(Self.mustPreserveTerms)
                 .subtracting(Self.words(output))
@@ -1038,6 +1129,10 @@ actor AppleFoundationModelsPostProcessor {
     /// self-corrections and spoken-symbol conversions cost a few; dropping a
     /// sentence or summarising costs far more.
     private static let partialDropKeptShare = 0.85
+    /// Share of the output's distinctive words that may be new. Cleanup
+    /// introduces a handful (a corrected name, an expanded contraction);
+    /// an answer or an elaboration introduces many.
+    private static let inventedWordShare = 0.15
 
     /// Words of four letters or more: long enough to carry content, so the
     /// measure is not swamped by function words the model may rephrase.

@@ -7,6 +7,21 @@ struct RawRevertEligibilityTests {
         testWhitespaceOnlyDifferencesAreNotEdits()
         testEmptySidesAreNeverRevertible()
         testRevertTargetIsTrimmed()
+        testSpokenPromptFlagIsNotACleanupEdit()
+    }
+
+    /// A dictated prompt can end with a flag the app added. That is not the
+    /// cleanup's doing, and reverting must not drop it.
+    private static func testSpokenPromptFlagIsNotACleanupEdit() {
+        let flag = #"{"text_not_typed":true}"#
+        expect(
+            RawRevertEligibility.revertTarget(rawTranscript: "Ship it on Friday.", cleanedTranscript: "Ship it on Friday. " + flag) == nil,
+            "A flag alone is not a cleanup edit"
+        )
+        expectEqual(
+            RawRevertEligibility.revertTarget(rawTranscript: "um ship it on friday", cleanedTranscript: "Ship it on Friday. " + flag),
+            "um ship it on friday " + flag
+        )
     }
 
     private static func testRevertTargetWhenCleanupEditedTheText() {
