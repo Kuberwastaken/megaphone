@@ -32,6 +32,8 @@ struct AppContextServiceTests {
         SmartCleanupValidationTests.run()
         StructuredOutputUnwrapTests.run()
         MeetingLogicTests.run()
+        MeetingSpeakerLabelTests.run()
+        MeetingTitleResolverTests.run()
         TermCorrectorTests.run()
         SmartCleanupBudgetTests.run()
         AccidentalTapTests.run()
