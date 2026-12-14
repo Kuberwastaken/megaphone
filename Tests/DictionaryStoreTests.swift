@@ -20,6 +20,115 @@ enum DictionaryStoreTests {
         testImportMergesByTerm()
         testImportPersists()
         testMergedCorrections()
+        testCandidatesDropEdgePunctuation()
+        testCandidatesRejectContractionsButKeepPossessiveBase()
+        testCandidatesRejectInterjections()
+        testCapitalAfterAPauseIsSentenceInitial()
+        testOrdinaryCapitalisedWordsAreNotEvidence()
+        testJunkRegressionIsNeverLearned()
+    }
+
+    // MARK: - Learner hygiene
+
+    /// Stand-in for the system spell checker: the lowercase everyday words
+    /// it would know. Names and jargon are deliberately absent.
+    private static let everydayWords: Set<String> = [
+        "could", "buy", "write", "post", "store", "apple", "mode", "free", "flow",
+        "ok", "okay", "no", "it", "us", "mac", "well", "known", "follow", "up",
+        "today", "milk", "notes", "music", "sure", "fine", "launch", "deploy"
+    ]
+
+    private static func isEveryday(_ word: String) -> Bool { everydayWords.contains(word) }
+
+    private static func testCandidatesDropEdgePunctuation() {
+        let candidates = DictionaryTermLearner.candidates(
+            from: "we tested the API. then the API again on Zorblax. and moved to Node.js. with gpt-4o, snake_case and k8s."
+        )
+        for term in candidates {
+            guard let last = term.last else { continue }
+            expect(last.isLetter || last.isNumber || last == "+", "Kept edge punctuation in \(term)")
+        }
+        expect(candidates.contains("API"), "Missed an acronym before a full stop")
+        expect(candidates.contains("Zorblax"), "Missed a name before a full stop")
+        expect(candidates.contains("Node.js"), "Lost inner punctuation of a technical term")
+        expect(candidates.contains("gpt-4o"), "Missed a versioned model name")
+        expect(candidates.contains("snake_case"), "Missed an underscored identifier")
+        expect(candidates.contains("k8s"), "Missed a numeronym")
+        expect(DictionaryTermLearner.candidates(from: "we ship C++ today").contains("C++"), "Trimmed a meaningful plus sign")
+    }
+
+    private static func testCandidatesRejectContractionsButKeepPossessiveBase() {
+        let candidates = DictionaryTermLearner.candidates(
+            from: "so I'm sure It's fine and I've seen Don't, we've read Zorblax's notes and Apple's notes, ask O'Malley",
+            isOrdinary: isEveryday
+        )
+        for junk in ["I'm", "It's", "It", "I've", "Don't", "we've", "Apple's", "Apple", "Zorblax's"] {
+            expect(!candidates.contains(junk), "Learned \(junk)")
+        }
+        expect(candidates.contains("Zorblax"), "Missed the name in a possessive")
+        expect(candidates.contains("O'Malley"), "Rejected a name with an inner apostrophe")
+        let curly = DictionaryTermLearner.candidates(from: "and I’m sure That’s it with Zorblax’s turn")
+        expect(curly == ["Zorblax"], "Mishandled curly apostrophes: \(curly)")
+    }
+
+    private static func testCandidatesRejectInterjections() {
+        let candidates = DictionaryTermLearner.candidates(
+            from: "she said Uh-huh. then Mm-hmm, and Uh-oh and Hmmm and HMM and Mhm and Uh-Uh and OK and Okay too"
+        )
+        expect(candidates.isEmpty, "Learned interjections: \(candidates)")
+    }
+
+    private static func testCapitalAfterAPauseIsSentenceInitial() {
+        let text = """
+        I think, Could we… Buy it: Write it — Post it – Store it - Mode it; Free it "Flow" it (Grape) it
+        Zorblax is a line start
+        - Lemon
+        • Melon
+        * Cherry
+        1) Mango
+        """
+        let candidates = DictionaryTermLearner.candidates(from: text)
+        expect(candidates.isEmpty, "Learned capitals that follow a pause: \(candidates)")
+        expect(DictionaryTermLearner.candidates(from: "ask Zorblax now") == ["Zorblax"], "Missed a mid-sentence name")
+    }
+
+    private static func testOrdinaryCapitalisedWordsAreNotEvidence() {
+        let candidates = DictionaryTermLearner.candidates(
+            from: "we could Buy the Store and the Apple Mode but OK NO IT US WRITE then ask Priya about Kubernetes, OAuth, gpt-4o, useEffect and MCP and APIs and a well-known follow-up",
+            isOrdinary: isEveryday
+        )
+        expectEqual(candidates, ["Priya", "Kubernetes", "OAuth", "gpt-4o", "useEffect", "MCP", "APIs"])
+        // Without spell-check knowledge, a capital mid-sentence still counts.
+        expect(DictionaryTermLearner.candidates(from: "we went to the Store").contains("Store"), "Default changed behaviour")
+        // The spell checker is asked about lowercase words on one line.
+        expectEqual(DictionaryTermLearner.spellCheckInput(for: "Ask Priya\nabout MCP"), "ask priya about mcp")
+    }
+
+    /// The junk observed on real installs must never reach the Dictionary,
+    /// while names and technical terms still do.
+    private static func testJunkRegressionIsNeverLearned() {
+        let dictations = [
+            "Okay, Could you check this. Buy milk: Write notes — Post it, Store it, Apple Music Mode… Free Flow",
+            "I'm sure It's fine, I've seen Don't and Apple's launch. Uh-huh. Mm-hmm, the PM. and Siri. on the Mac. with the NPU.",
+            "then ask Priya to deploy Kubernetes with OAuth on gpt-4o, check useEffect and the MCP server today"
+        ]
+        let (store, defaults) = makeStore()
+        defer { clear(defaults) }
+        for _ in 0..<DictionaryStore.learningThreshold {
+            for dictation in dictations {
+                store.observe(candidateTerms: DictionaryTermLearner.candidates(from: dictation, isOrdinary: isEveryday))
+            }
+        }
+        let junk = ["Okay", "Could", "Buy", "Write", "Post", "Store", "Apple", "Music", "Mode", "Free", "Flow",
+                    "I'm", "It's", "I've", "Don't", "Apple's", "Uh-huh", "Uh-huh.", "Mm-hmm", "Mac", "Mac.",
+                    "PM.", "Siri.", "NPU."]
+        for term in junk {
+            expect(!store.entries.contains { $0.term == term }, "Learned junk \(term)")
+        }
+        for term in ["Priya", "Kubernetes", "OAuth", "gpt-4o", "useEffect", "MCP", "Siri", "NPU", "PM"] {
+            expect(store.activeLearnedTerms.contains(term), "Did not learn \(term)")
+        }
+        expect(store.entries.allSatisfy { !($0.term.last.map { ".,'’-".contains($0) } ?? false) }, "Stored a term with edge punctuation")
     }
 
     private static func testManualTermsAndProjection() {

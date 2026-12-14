@@ -498,10 +498,49 @@ enum DictionaryTermLearner {
         "which", "who", "will", "with", "would", "yes", "you", "your"
     ]
 
+    /// Endings that make an apostrophe word a contraction ("don't", "I'm",
+    /// "we've"). Compared after folding curly apostrophes to straight ones.
+    private static let contractionEndings = ["n't", "'m", "'re", "'ve", "'ll", "'d"]
+
+    /// Words whose "'s" is "is"/"us"/"has" rather than a possessive.
+    private static let apostropheSContractions: Set<String> = [
+        "let", "it", "that", "what", "there", "here", "where", "who", "how", "when",
+        "why", "he", "she", "everyone", "everybody", "someone", "somebody", "nobody"
+    ]
+
+    /// Backchannels and fillers, compared folded with hyphens removed.
+    private static let interjections: Set<String> = [
+        "ok", "okay", "yeah", "yep", "yup", "nope", "nah", "wow", "oops", "whoa",
+        "aha", "heh", "ugh", "mmhmm", "uhuh"
+    ]
+
+    /// Fillers people stretch ("Hmmm", "Uhhh", "Mm-hmm"), compared with
+    /// hyphens removed and repeated letters collapsed.
+    private static let elongatedInterjections: Set<String> = [
+        "hm", "m", "mh", "mhm", "um", "uh", "uhuh", "uhoh", "er", "erm", "ah", "oh",
+        "huh", "eh", "sh"
+    ]
+
+    /// Characters after which the recogniser starts a capital even though no
+    /// sentence ended: pauses, dashes, list bullets, quotes and brackets.
+    private static let pauseBoundaries: Set<Character> = [
+        ".", "!", "?", ",", ";", ":", "…", "—", "–", "-", "•", "·", "*",
+        "\"", "“", "”", "'", "‘", "’", "«", "»", "„", "(", "[", "{", ")", "]", "}"
+    ]
+
+    /// Punctuation that can trail a recognised word but is never part of the
+    /// term: "API." or "users'" or "Uh-". A trailing "+" stays ("C++").
+    private static let trailingJunk = CharacterSet(charactersIn: ".'’-_")
+
     /// Finds conservative names and technical tokens worth observing. A
     /// candidate still needs three separate successful dictations before the
     /// store activates it, so this intentionally favors precision over recall.
-    static func candidates(from transcript: String) -> [String] {
+    ///
+    /// `isOrdinary` answers whether a lowercase word is an everyday dictionary
+    /// word (the app backs it with the system spell checker). A capital alone
+    /// never makes an everyday word a name, so such words are skipped; the
+    /// default treats nothing as ordinary.
+    static func candidates(from transcript: String, isOrdinary: (String) -> Bool = { _ in false }) -> [String] {
         guard let regex = try? NSRegularExpression(
             pattern: #"[\p{L}\p{N}][\p{L}\p{N}'’._+-]{1,63}"#
         ) else { return [] }
@@ -513,34 +552,137 @@ enum DictionaryTermLearner {
         )
 
         return matches.compactMap { match in
-            let term = nsTranscript.substring(with: match.range)
-            let folded = term.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-            guard !commonWords.contains(folded),
-                  !term.contains("@"),
-                  !term.lowercased().hasPrefix("http") else { return nil }
-
-            let letters = term.unicodeScalars.filter { CharacterSet.letters.contains($0) }
-            guard !letters.isEmpty else { return nil }
-            let uppercaseCount = letters.filter { CharacterSet.uppercaseLetters.contains($0) }.count
-            let lowercaseCount = letters.filter { CharacterSet.lowercaseLetters.contains($0) }.count
-            let hasNumber = term.unicodeScalars.contains { CharacterSet.decimalDigits.contains($0) }
-            let hasTechnicalSeparator = term.contains("-") || term.contains("_") || term.contains("+")
-            let isAcronym = uppercaseCount >= 2 && lowercaseCount == 0
-            let hasInternalCapital = term.dropFirst().unicodeScalars.contains {
-                CharacterSet.uppercaseLetters.contains($0)
-            }
-
-            // Capitalized words away from a sentence boundary are likely
-            // proper names. Sentence-initial capitalization alone is weak.
             let prefix = nsTranscript.substring(to: match.range.location)
-            let prior = prefix.trimmingCharacters(in: .whitespacesAndNewlines).last
-            let isSentenceInitial = prior == nil || ".!?".contains(prior!)
-            let isMidSentenceName = uppercaseCount >= 1 && !isSentenceInitial
-
-            guard isAcronym || hasInternalCapital || hasNumber || hasTechnicalSeparator || isMidSentenceName else {
-                return nil
-            }
-            return term
+            return learnableTerm(
+                nsTranscript.substring(with: match.range),
+                isSentenceInitial: isSentenceInitial(after: prefix),
+                isOrdinary: isOrdinary
+            )
         }
+    }
+
+    /// The form of `token` worth learning, or nil if it should never be
+    /// learned. `isSentenceInitial` marks a capital the recogniser would
+    /// have written anyway; the default judges the token as if it appeared
+    /// mid-sentence, which is the most permissive reading.
+    static func learnableTerm(
+        _ token: String,
+        isSentenceInitial: Bool = false,
+        isOrdinary: (String) -> Bool = { _ in false }
+    ) -> String? {
+        var term = trimmed(token)
+        guard term.count >= 2,
+              !term.contains("@"),
+              !term.lowercased().hasPrefix("http") else { return nil }
+
+        if term.contains(where: { $0 == "'" || $0 == "’" }) {
+            let straight = term.lowercased().replacingOccurrences(of: "’", with: "'")
+            if contractionEndings.contains(where: straight.hasSuffix) { return nil }
+            if straight.hasSuffix("'s") {
+                // Possessive: only the base word can be a name.
+                let base = String(term.dropLast(2))
+                guard !apostropheSContractions.contains(fold(base)) else { return nil }
+                term = trimmed(base)
+                guard term.count >= 2 else { return nil }
+            }
+        }
+
+        let folded = fold(term)
+        guard !commonWords.contains(folded), !isInterjection(folded) else { return nil }
+
+        let runs = term.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+        // Dotted initialisms such as "e.g" or "U.S" carry no single word.
+        guard !term.contains(".") || runs.contains(where: { $0.count > 1 }) else { return nil }
+
+        let letters = term.unicodeScalars.filter { CharacterSet.letters.contains($0) }
+        guard !letters.isEmpty else { return nil }
+        let uppercaseCount = letters.filter { CharacterSet.uppercaseLetters.contains($0) }.count
+        let lowercaseCount = letters.filter { CharacterSet.lowercaseLetters.contains($0) }.count
+        let hasNumber = term.unicodeScalars.contains { CharacterSet.decimalDigits.contains($0) }
+        let hasCodeSeparator = term.contains("_") || term.contains("+")
+        // "useEffect", "iPhone" (lower then upper) or "OAuth" (a capital
+        // run that ends inside a word).
+        let characters = Array(term)
+        let hasCamelCapital = characters.indices.dropFirst().contains { index in
+            guard characters[index].isUppercase else { return false }
+            if characters[index - 1].isLowercase { return true }
+            return characters[index - 1].isUppercase
+                && index + 1 < characters.count && characters[index + 1].isLowercase
+        }
+        let isAcronym = uppercaseCount >= 2 && lowercaseCount == 0
+        // "APIs" is the acronym "API" in the plural.
+        let isAcronymPlural = term.count >= 3 && term.hasSuffix("s")
+            && term.dropLast().allSatisfy { $0.isUppercase || !$0.isLetter }
+        let startsWithCapital = term.first?.isUppercase == true
+
+        // Digits, code separators and capitals inside a word are evidence of
+        // their own; an everyday word cannot produce them by accident.
+        if hasNumber || hasCodeSeparator || (hasCamelCapital && !isAcronymPlural) { return term }
+
+        let ordinary = isOrdinaryTerm(isAcronymPlural ? String(term.dropLast()) : term, isOrdinary: isOrdinary)
+        // An everyday word in capitals ("OK", "IT") or hyphenated from
+        // everyday words ("follow-up") is not a term.
+        if isAcronym || isAcronymPlural || term.contains("-") { return ordinary ? nil : term }
+        // A capital away from a pause is likely a proper name, unless the
+        // word is an everyday word that merely got capitalised.
+        if startsWithCapital && !isSentenceInitial { return ordinary ? nil : term }
+        return nil
+    }
+
+    /// Lowercase, newline-free copy of `text` for the spell check behind
+    /// `isOrdinary`: lowercasing stops a capital making a name the spell
+    /// checker happens to know ("Priya") look ordinary, and line breaks are
+    /// removed because a word at the start of a line is never flagged.
+    static func spellCheckInput(for text: String) -> String {
+        text.lowercased().components(separatedBy: .newlines).joined(separator: " ")
+    }
+
+    /// Strips punctuation from both ends, keeping a trailing "+" ("C++").
+    static func trimmed(_ token: String) -> String {
+        var scalars = Substring(token).unicodeScalars
+        while let first = scalars.first, !CharacterSet.alphanumerics.contains(first) {
+            scalars.removeFirst()
+        }
+        while let last = scalars.last,
+              trailingJunk.contains(last) || !(CharacterSet.alphanumerics.contains(last) || last == "+") {
+            scalars.removeLast()
+        }
+        return String(String.UnicodeScalarView(scalars))
+    }
+
+    /// True when the text before a token ends a sentence, a line or a pause
+    /// (comma, colon, dash, bullet, quote, bracket), after which the
+    /// recogniser capitalises regardless of whether the word is a name.
+    static func isSentenceInitial(after prefix: String) -> Bool {
+        for character in prefix.reversed() {
+            if character.isNewline { return true }
+            if character.isWhitespace { continue }
+            return pauseBoundaries.contains(character)
+        }
+        return true
+    }
+
+    private static func isOrdinaryTerm(_ term: String, isOrdinary: (String) -> Bool) -> Bool {
+        let runs = term.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+        guard !runs.isEmpty else { return false }
+        return runs.allSatisfy { run in
+            guard !run.contains(where: \.isNumber) else { return false }
+            let lowercase = run.lowercased()
+            return commonWords.contains(fold(lowercase)) || isOrdinary(lowercase)
+        }
+    }
+
+    private static func isInterjection(_ folded: String) -> Bool {
+        let joined = folded.replacingOccurrences(of: "-", with: "")
+        if interjections.contains(joined) { return true }
+        var collapsed = ""
+        for character in joined where character != collapsed.last { collapsed.append(character) }
+        if elongatedInterjections.contains(collapsed) { return true }
+        // "haha", "hahaha".
+        return collapsed.range(of: "^(ha)+h?$", options: .regularExpression) != nil
+    }
+
+    private static func fold(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
     }
 }
