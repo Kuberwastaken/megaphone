@@ -150,6 +150,7 @@ TEST_APP_SOURCES = \
 	Sources/Meetings/MeetingTurnBuilder.swift \
 	Sources/WindowContext/AccessibilityCapture.swift \
 	Sources/WindowContext/AXErrorMapping.swift \
+	Sources/WindowContext/WindowContextEngine.swift \
 	Sources/EditSelectionDecision.swift \
 	Sources/OnScreenContext.swift
 TEST_SOURCES = $(shell find Tests -name '*.swift' -type f | LC_ALL=C sort)

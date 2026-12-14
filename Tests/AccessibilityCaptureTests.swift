@@ -42,6 +42,10 @@ enum AccessibilityCaptureTests {
         var writeCost: TimeInterval = 0.001
         var writeAppliesLate = false
         var writes: [(element: Int, location: Int, length: Int)] = []
+        /// Per-key costs used one per read before falling back to `answers`.
+        var costSequence: [String: [TimeInterval]] = [:]
+        /// Real time a read blocks the calling thread, to hold up a queue.
+        var realDelay: [String: TimeInterval] = [:]
 
         func answer(_ element: Int, _ attribute: String, _ value: AXAttributeValue<Int>, cost: TimeInterval = 0.0005) {
             answers["\(element).\(attribute)"] = Answer(outcome: .value(value), cost: cost)
@@ -54,8 +58,14 @@ enum AccessibilityCaptureTests {
         func now() -> TimeInterval { clock }
 
         func read(_ attribute: String, of element: Int, timeout: Float) -> AXReadOutcome<Int> {
-            log.append("\(element).\(attribute)")
-            let answer = answers["\(element).\(attribute)"] ?? Answer(outcome: .absent, cost: 0.0005)
+            let key = "\(element).\(attribute)"
+            log.append(key)
+            if let delay = realDelay[key] { Thread.sleep(forTimeInterval: delay) }
+            var answer = answers[key] ?? Answer(outcome: .absent, cost: 0.0005)
+            if var sequence = costSequence[key], !sequence.isEmpty {
+                answer.cost = sequence.removeFirst()
+                costSequence[key] = sequence
+            }
             if answer.cost > TimeInterval(timeout) {
                 clock += TimeInterval(timeout)
                 return .failed
@@ -90,7 +100,7 @@ enum AccessibilityCaptureTests {
 
     /// A browser window with a focused text field holding "Hello world. "
     /// and the caret at the end.
-    private static func responsiveBrowser() -> FakeAX {
+    static func responsiveBrowser() -> FakeAX {
         let fake = FakeAX()
         fake.answer(app, "AXFocusedWindow", .element(window))
         fake.answer(window, "AXTitle", .string("Quarterly plan - Google Chrome"))

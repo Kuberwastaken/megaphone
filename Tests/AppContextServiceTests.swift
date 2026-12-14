@@ -43,6 +43,7 @@ struct AppContextServiceTests {
         MeetingNotesPipelineTests.run()
         WindowContextTests.run()
         AccessibilityCaptureTests.run()
+        WindowContextEngineTests.run()
         EditSelectionDecisionTests.run()
         MeetingTabTests.run()
         print("MegaphoneTests passed")
