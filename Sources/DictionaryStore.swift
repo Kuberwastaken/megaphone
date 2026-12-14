@@ -291,6 +291,8 @@ final class DictionaryStore: ObservableObject {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         entries[index].status = .active
         entries[index].isEnabled = true
+        // Accepting is the user vouching for the word: it is theirs now.
+        entries[index].source = .manual
         entries[index].updatedAt = Date()
         persist()
     }

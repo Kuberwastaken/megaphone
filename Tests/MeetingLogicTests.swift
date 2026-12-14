@@ -103,6 +103,15 @@ enum MeetingLogicTests {
             PackResolver.biasingTerms(manual: ["Aarushi"], packs: [software], learned: ["Cache", "OpenAI", "Sarvam"], limit: 4),
             ["Aarushi", "cache", "Kubernetes", "OpenAI"]
         )
+        // Large packs must not starve learned words entirely: a share of the
+        // list is kept for them.
+        let bigPack = ContextPack(id: "big", name: "Big", terms: (1...80).map { "packterm\($0)" })
+        let learnedWords = (1...40).map { "learned\($0)" }
+        let hints = PackResolver.biasingTerms(manual: ["Aarushi"], packs: [bigPack], learned: learnedWords, limit: 55)
+        expectEqual(hints.count, 55)
+        expectEqual(hints.first, "Aarushi")
+        expect(hints.filter { $0.hasPrefix("learned") }.count >= 12, "learned words keep a share of the hints")
+        expect(hints.filter { $0.hasPrefix("packterm") }.count >= 30, "packs still get most of the room")
 
         // The catalog is well-formed.
         expect(ContextPackCatalog.builtIn.count >= 6, "several built-in packs")

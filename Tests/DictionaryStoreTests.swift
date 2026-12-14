@@ -4,6 +4,7 @@ enum DictionaryStoreTests {
     static func run() {
         testManualTermsAndProjection()
         testManualAndLearnedTermsAreSeparate()
+        testAcceptedSuggestionBecomesTheUsersOwnTerm()
         testConservativeLearning()
         testAutomaticLearningToggle()
         testManualEntryPromotesSuggestion()
@@ -259,6 +260,18 @@ enum DictionaryStoreTests {
         expectEqual(store.activeTermsText, "SpeechAnalyzer")
         expectThrows(.duplicateTerm) { try store.addManual("megaphone") }
         expectThrows(.emptyTerm) { try store.addManual("   ") }
+    }
+
+    private static func testAcceptedSuggestionBecomesTheUsersOwnTerm() {
+        let (store, defaults) = makeStore()
+        defer { clear(defaults) }
+
+        store.observe(candidateTerms: ["Sarvam"])
+        let suggestion = store.entries.first { $0.term == "Sarvam" }!
+        // Pressing Add on a suggestion is the user vouching for the word.
+        store.acceptSuggestion(id: suggestion.id)
+        expectEqual(store.activeManualTerms, ["Sarvam"])
+        expectEqual(store.activeLearnedTerms, [])
     }
 
     private static func testManualAndLearnedTermsAreSeparate() {

@@ -246,7 +246,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private let pressEnterVoiceCommandStorageKey = "press_enter_voice_command_enabled"
     private let scratchThatCommandStorageKey = "scratch_that_command_enabled"
     private let misheardTermCorrectionStorageKey = "dictation_term_correction_enabled"
-    @MainActor private var packTermSpellCheck: (terms: [String], unknown: Set<String>)?
+    @MainActor private var packTermSpellCheck: (terms: [String], everyday: Set<String>)?
     private let alertSoundsEnabledStorageKey = "alert_sounds_enabled"
     private let soundVolumeStorageKey = "sound_volume"
     private let startSoundNameStorageKey = "start_sound_name"
@@ -431,14 +431,15 @@ final class AppState: ObservableObject, @unchecked Sendable {
         guard misheardTermCorrectionEnabled else { return text }
         // NSSpellChecker is AppKit, so the lookups happen on the main actor;
         // the matching itself stays off it.
-        let (userTerms, packTerms, unknown) = await MainActor.run { () -> ([String], [String], Set<String>) in
+        let (userTerms, packTerms, unknown, everydayTerms) = await MainActor.run {
+            () -> ([String], [String], Set<String>, Set<String>) in
             let userTerms = DictionaryStore.shared.activeManualTerms
             let packTerms = PackResolver.mergedTerms(
                 dictionary: [],
                 packs: ContextPackStore.shared.resolved(forApp: bundleID),
                 limit: 600
             )
-            guard !userTerms.isEmpty || !packTerms.isEmpty else { return ([], [], []) }
+            guard !userTerms.isEmpty || !packTerms.isEmpty else { return ([], [], [], []) }
             var unknown = wordsUnknownToSpellChecker(in: text)
             let words = Set(text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
             if !TermCorrector.spellCheckIsInformative(unknownWords: unknown.count, totalWords: words.count) {
@@ -446,25 +447,56 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 // for: nothing in the text counts as misheard.
                 unknown = []
             }
-            return (userTerms, packTerms, unknown.union(unknownPackTerms(in: packTerms)))
+            return (userTerms, packTerms, unknown, everydayPackTerms(in: packTerms))
         }
         guard !userTerms.isEmpty || !packTerms.isEmpty else { return text }
         return TermCorrector.correct(
             text,
             userTerms: userTerms,
             packTerms: packTerms,
-            isOrdinary: { !unknown.contains($0) }
+            isOrdinary: { !unknown.contains($0) },
+            isEverydayTerm: { everydayTerms.contains($0) }
         )
     }
 
-    /// Pack terms the spell checker does not know, i.e. the distinctive ones.
-    /// Packs only change when the target app does, so the answer is kept.
+    /// The single-word pack terms the spell checker knows. Each is asked
+    /// about on its own — checked as one text, multi-word terms get flagged
+    /// whole and their everyday words ("cap table") would look unknown. Packs
+    /// only change when the target app does, so the answer is kept.
     @MainActor
-    private func unknownPackTerms(in packTerms: [String]) -> Set<String> {
-        if let cached = packTermSpellCheck, cached.terms == packTerms { return cached.unknown }
-        let unknown = wordsUnknownToSpellChecker(in: packTerms.joined(separator: "\n"))
-        packTermSpellCheck = (packTerms, unknown)
-        return unknown
+    private func everydayPackTerms(in packTerms: [String]) -> Set<String> {
+        if let cached = packTermSpellCheck, cached.terms == packTerms { return cached.everyday }
+        let everyday = Set(packTerms.filter { term in
+            !term.contains(where: { !$0.isLetter && !$0.isNumber }) && isKnownToSpellChecker(term)
+        })
+        packTermSpellCheck = (packTerms, everyday)
+        return everyday
+    }
+
+    /// Whether one word, on its own, is in the dictation language's lexicon.
+    /// The language is pinned: left to guess from a single word, the checker
+    /// accepts it if it is a word in ANY language the Mac is set up for, so
+    /// almost nothing would ever count as misheard.
+    @MainActor
+    private func isKnownToSpellChecker(_ word: String) -> Bool {
+        NSSpellChecker.shared.checkSpelling(
+            of: word,
+            startingAt: 0,
+            language: spellCheckLanguage,
+            wrap: false,
+            inSpellDocumentWithTag: 0,
+            wordCount: nil
+        ).location == NSNotFound
+    }
+
+    /// The spell-check language matching what is being dictated: the chosen
+    /// transcription language when the checker has it, else its own default.
+    @MainActor
+    private var spellCheckLanguage: String? {
+        let checker = NSSpellChecker.shared
+        let chosen = transcriptionLanguage.replacingOccurrences(of: "-", with: "_")
+        let candidates = [chosen, String(chosen.prefix(2)), checker.language()]
+        return candidates.first { checker.availableLanguages.contains($0) }
     }
 
     /// Every word in `text` the system spell checker does not recognise, as
@@ -482,15 +514,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
             orthography: nil,
             wordCount: nil
         )
-        var unknown = Set<String>()
-        for result in flagged {
-            // A flagged range can span punctuation ("Kubernetes's"); the
-            // corrector asks about plain letter runs.
-            for word in source.substring(with: result.range).split(whereSeparator: { !$0.isLetter && !$0.isNumber }) {
-                unknown.insert(String(word))
-            }
-        }
-        return unknown
+        return TermCorrector.unknownWords(
+            inFlagged: flagged.map { source.substring(with: $0.range) },
+            isKnown: isKnownToSpellChecker
+        )
     }
 
     /// One-time tidy of words the Dictionary learned before the learner's
@@ -3008,26 +3035,26 @@ final class AppState: ObservableObject, @unchecked Sendable {
         )
 
         // Exact means exact: only the replacements the user wrote themselves.
-        let explicitlyCorrected = TranscriptTidier.apply(corrections: corrections, to: restrainedTranscript)
         if cleanupMode == .exact {
-            return (explicitlyCorrected, .preservedExactWording, "", nil)
+            let exact = TranscriptTidier.apply(corrections: corrections, to: restrainedTranscript)
+            return (exact, .preservedExactWording, "", nil)
         }
 
-        // The user's own "heard -> written" rules run first so the automatic
-        // term fix can never pre-empt them.
-        let correctedTranscript = await correctMisheardTerms(
-            in: explicitlyCorrected,
-            bundleID: context.bundleIdentifier
-        )
-        let deterministic = TranscriptTidier.tidy(correctedTranscript, corrections: corrections)
+        // One deterministic pass, in this order: fillers and stutters go,
+        // then the user's own "heard -> written" rules (once — applying them
+        // twice doubles any rule whose replacement contains what was heard),
+        // then the automatic term fix, which therefore can never pre-empt a
+        // rule the user wrote.
+        let tidied = TranscriptTidier.smartCleanupInput(restrainedTranscript, corrections: corrections)
+        let deterministic = await correctMisheardTerms(in: tidied, bundleID: context.bundleIdentifier)
         let safeFallback = deterministic.isEmpty ? trimmedRawTranscript : deterministic
         if cleanupMode == .basic {
             return (safeFallback, .deterministicCleanup, "", nil)
         }
 
-        // The model gets the tidied text, so fillers are gone whatever it
-        // does; validation compares its output against this same text.
-        let smartInput = TranscriptTidier.smartCleanupInput(correctedTranscript, corrections: corrections)
+        // The model gets the same tidied text, so fillers are gone whatever
+        // it does; validation compares its output against this text.
+        let smartInput = safeFallback
 
         // Waiting on the model only to fall back anyway is the worst outcome:
         // decide up front whether it can finish in time.

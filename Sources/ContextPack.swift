@@ -80,10 +80,18 @@ enum PackResolver {
     }
 
     /// The recogniser's hint list: the user's own terms, then the packs for
-    /// this app, then words the app learned by itself — in that order, so
-    /// when the cap bites it is the unvouched-for words that fall off.
+    /// this app, then words the app learned by itself. When the cap bites
+    /// the user's terms are never dropped; a quarter of the remaining room is
+    /// kept for learned words so large packs cannot starve them, and the
+    /// packs take the rest.
     static func biasingTerms(manual: [String], packs: [ContextPack], learned: [String], limit: Int) -> [String] {
-        merged([manual, packs.flatMap(\.terms), learned], limit: limit)
+        let packTerms = packs.flatMap(\.terms)
+        let own = merged([manual], limit: limit)
+        let room = limit - own.count
+        guard room > 0 else { return own }
+        let learnedShare = Swift.min(learned.count, room / 4)
+        let withPacks = merged([own, packTerms], limit: limit - learnedShare)
+        return merged([withPacks, learned, packTerms], limit: limit)
     }
 
     private static func merged(_ groups: [[String]], limit: Int) -> [String] {
