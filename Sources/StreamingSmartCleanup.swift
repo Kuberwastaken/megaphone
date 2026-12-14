@@ -96,6 +96,14 @@ actor StreamingSmartCleanup {
         defaults.object(forKey: enabledDefaultsKey) == nil || defaults.bool(forKey: enabledDefaultsKey)
     }
 
+    /// Whether a dictation is cleaned in parts while it is spoken. Not when
+    /// the result is a translation: it shares no words with what was said,
+    /// so a part cannot be checked against its source the way plain cleanup
+    /// is, and the whole dictation goes to the model in one request.
+    static func shouldStream(outputLanguage: String, in defaults: UserDefaults = .standard) -> Bool {
+        isEnabled(in: defaults) && outputLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private let operations: Operations
     private let wakePhrases: WakePhrases?
     private let minimumToStream: Int

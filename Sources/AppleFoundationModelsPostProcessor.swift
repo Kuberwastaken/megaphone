@@ -1009,10 +1009,33 @@ actor AppleFoundationModelsPostProcessor {
         return !".!?…".contains(last)
     }
 
+    /// The labels `cleanupPrompt` puts in front of its hints, lowercased.
+    /// None of them is something a person dictates by accident.
+    private static let promptHintLabels = [
+        "destination app:",
+        "window title (spelling/formatting hint only)",
+        "writing context:",
+        "app-aware cleanup:",
+        "nearby selected text (spelling/tone hint only)",
+        "text immediately before the cursor (never repeat it)",
+        "local activity hint:",
+        "preferred spellings:",
+        "punctuation preference:",
+        "required heard-to-written corrections:",
+    ]
+
     static func validate(_ output: String, source: String, allowsExpansion: Bool = false, translating: Bool = false) throws {
         guard !output.isEmpty else { throw SmartCleanupError.emptyOutput }
         if repliesInsteadOfTranscribing(output, source: source) {
             throw SmartCleanupError.invalidOutput("assistant-style response")
+        }
+        // The model sometimes hands back the hints it was given ahead of
+        // the text. The word checks below catch that, but they are off for
+        // a translation, so it is checked by name here.
+        let loweredOutput = output.lowercased()
+        let loweredSource = source.lowercased()
+        if Self.promptHintLabels.contains(where: { loweredOutput.contains($0) && !loweredSource.contains($0) }) {
+            throw SmartCleanupError.invalidOutput("repeated its instructions")
         }
         let sourceCount = max(source.count, 1)
         if !allowsExpansion && output.count > max(sourceCount * 2, sourceCount + 200) {

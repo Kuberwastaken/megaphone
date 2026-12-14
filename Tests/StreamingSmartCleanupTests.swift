@@ -2,6 +2,7 @@ import Foundation
 
 enum StreamingSmartCleanupTests {
     static func run() {
+        testTranslationsAreNotStreamed()
         testPartsAreCleanedInOrderOneAtATime()
         testEachPartContinuesTheOneBeforeIt()
         testNothingIsCleanedBeforeTheContextArrives()
@@ -488,5 +489,19 @@ enum StreamingSmartCleanupTests {
         if actual != expected {
             fail("\(message)\n  expected: \(String(reflecting: expected))\n  actual:   \(String(reflecting: actual))", line: line)
         }
+    }
+
+    /// A translation shares no words with what was said, so a part cannot
+    /// be checked against its source the way plain cleanup is; the whole
+    /// dictation is cleaned in one request instead.
+    private static func testTranslationsAreNotStreamed() {
+        let suite = "megaphone.tests.streaming.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        precondition(StreamingSmartCleanup.shouldStream(outputLanguage: "", in: defaults))
+        precondition(StreamingSmartCleanup.shouldStream(outputLanguage: "  ", in: defaults))
+        precondition(!StreamingSmartCleanup.shouldStream(outputLanguage: "Spanish", in: defaults))
+        defaults.set(false, forKey: StreamingSmartCleanup.enabledDefaultsKey)
+        precondition(!StreamingSmartCleanup.shouldStream(outputLanguage: "", in: defaults))
     }
 }
