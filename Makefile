@@ -104,17 +104,43 @@ endif
 	@codesign --force --options runtime --sign "$(CODESIGN_IDENTITY)" --entitlements Megaphone.entitlements "$(APP_BUNDLE)"
 	@echo "Built $(APP_BUNDLE)"
 
+# App sources the unit tests compile against: pure logic only, one per line.
+# Every file under Tests/ is picked up automatically.
+TEST_APP_SOURCES = \
+	Sources/AppContextService.swift \
+	Sources/AppleFoundationModelsPostProcessor.swift \
+	Sources/DictionaryStore.swift \
+	Sources/TranscriptTidier.swift \
+	Sources/TransformStore.swift \
+	Sources/WakePhraseMatcher.swift \
+	Sources/ScratchCommandMatcher.swift \
+	Sources/RawRevertEligibility.swift \
+	Sources/ShortcutCore/ShortcutModels.swift \
+	Sources/ShortcutCore/MouseDictationButton.swift \
+	Sources/ShortcutCore/ExcludedApps.swift \
+	Sources/Meetings/MeetingModels.swift \
+	Sources/Meetings/MeetingTranscriptLogic.swift \
+	Sources/Meetings/MeetingActivityMonitor.swift \
+	Sources/Meetings/MeetingWindowTitle.swift \
+	Sources/Meetings/MeetingDiarization.swift \
+	Sources/Meetings/MeetingAccessibilityRoster.swift \
+	Sources/Meetings/MeetingPhonetics.swift \
+	Sources/ContextPack.swift \
+	Sources/TermCorrector.swift \
+	Sources/SmartCleanupBudget.swift
+TEST_SOURCES = $(shell find Tests -name '*.swift' -type f | LC_ALL=C sort)
+
 test: $(TEST_RUNNER)
 	@$(TEST_RUNNER)
 
-$(TEST_RUNNER): Sources/AppContextService.swift Sources/AppleFoundationModelsPostProcessor.swift Sources/DictionaryStore.swift Sources/TranscriptTidier.swift Sources/TransformStore.swift Sources/WakePhraseMatcher.swift Tests/AppContextServiceTests.swift Tests/DictionaryStoreTests.swift Tests/TranscriptTidierTests.swift Tests/TransformStoreTests.swift Tests/WakePhraseMatcherTests.swift Sources/ScratchCommandMatcher.swift Tests/ScratchCommandMatcherTests.swift Sources/RawRevertEligibility.swift Tests/RawRevertEligibilityTests.swift Sources/ShortcutCore/ShortcutModels.swift Tests/ShortcutCancelBindingTests.swift Sources/ShortcutCore/MouseDictationButton.swift Tests/MouseDictationButtonTests.swift Sources/ShortcutCore/ExcludedApps.swift Tests/ExcludedAppsTests.swift Tests/SmartCleanupValidationTests.swift Tests/StructuredOutputUnwrapTests.swift Sources/Meetings/MeetingModels.swift Sources/Meetings/MeetingTranscriptLogic.swift Sources/Meetings/MeetingActivityMonitor.swift Sources/Meetings/MeetingWindowTitle.swift Sources/Meetings/MeetingDiarization.swift Sources/Meetings/MeetingAccessibilityRoster.swift Sources/Meetings/MeetingPhonetics.swift Sources/ContextPack.swift Tests/MeetingLogicTests.swift Sources/TermCorrector.swift Tests/TermCorrectorTests.swift
+$(TEST_RUNNER): $(TEST_APP_SOURCES) $(TEST_SOURCES)
 	@mkdir -p "$(BUILD_DIR)"
 	swiftc \
 		-parse-as-library \
 		-o "$(TEST_RUNNER)" \
 		-sdk $(shell xcrun --show-sdk-path) \
 		-target $(ARCH)-apple-macosx26.0 \
-		Sources/AppContextService.swift Sources/AppleFoundationModelsPostProcessor.swift Sources/DictionaryStore.swift Sources/TranscriptTidier.swift Sources/TransformStore.swift Sources/WakePhraseMatcher.swift Tests/AppContextServiceTests.swift Tests/DictionaryStoreTests.swift Tests/TranscriptTidierTests.swift Tests/TransformStoreTests.swift Tests/WakePhraseMatcherTests.swift Sources/ScratchCommandMatcher.swift Tests/ScratchCommandMatcherTests.swift Sources/RawRevertEligibility.swift Tests/RawRevertEligibilityTests.swift Sources/ShortcutCore/ShortcutModels.swift Tests/ShortcutCancelBindingTests.swift Sources/ShortcutCore/MouseDictationButton.swift Tests/MouseDictationButtonTests.swift Sources/ShortcutCore/ExcludedApps.swift Tests/ExcludedAppsTests.swift Tests/SmartCleanupValidationTests.swift Tests/StructuredOutputUnwrapTests.swift Sources/Meetings/MeetingModels.swift Sources/Meetings/MeetingTranscriptLogic.swift Sources/Meetings/MeetingActivityMonitor.swift Sources/Meetings/MeetingWindowTitle.swift Sources/Meetings/MeetingDiarization.swift Sources/Meetings/MeetingAccessibilityRoster.swift Sources/Meetings/MeetingPhonetics.swift Sources/ContextPack.swift Tests/MeetingLogicTests.swift Sources/TermCorrector.swift Tests/TermCorrectorTests.swift
+		$(TEST_APP_SOURCES) $(TEST_SOURCES)
 
 icon: $(ICON_ICNS)
 

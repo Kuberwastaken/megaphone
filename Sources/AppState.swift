@@ -2757,6 +2757,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         case deterministicCleanup
         case smartCleanupSucceeded(elapsed: TimeInterval)
         case smartCleanupFallback(reason: String)
+        case smartCleanupSkipped(SmartCleanupBudget.SkipReason)
         case preservedExactWording
         case commandModeSucceeded(invocation: CommandInvocation)
         case commandModeFailedFallback(invocation: CommandInvocation)
@@ -2777,6 +2778,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 return isRetry ? "Smart on-device cleanup succeeded (retried, \(timing))" : "Smart on-device cleanup succeeded (\(timing))"
             case .smartCleanupFallback(let reason):
                 return "Smart cleanup unavailable; basic cleanup used (\(reason))"
+            case .smartCleanupSkipped(.tooLongToFinishInTime):
+                return "Basic cleanup used: too long for Smart cleanup to finish without a wait"
+            case .smartCleanupSkipped(.modelIsNotKeepingUp):
+                return "Basic cleanup used: Smart cleanup is running slowly right now"
             case .preservedExactWording:
                 return "Preserved exact wording, skipped post-processing"
             case .commandModeSucceeded(let invocation):
@@ -3008,6 +3013,16 @@ final class AppState: ObservableObject, @unchecked Sendable {
             return (safeFallback, .deterministicCleanup, "", nil)
         }
 
+        // Waiting on the model only to fall back anyway is the worst outcome:
+        // decide up front whether it can finish in time.
+        let smartTimeout: TimeInterval
+        switch await AppleFoundationModelsPostProcessor.shared.cleanupDecision(characters: correctedTranscript.count) {
+        case .skip(let reason):
+            return (safeFallback, .smartCleanupSkipped(reason), "", nil)
+        case .run(let timeout):
+            smartTimeout = timeout
+        }
+
         do {
             let request = SmartCleanupRequest(
                 transcript: correctedTranscript,
@@ -3031,7 +3046,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
             let result = try await AppleFoundationModelsPostProcessor.shared.cleanup(
                 request,
                 sessionID: smartSessionID,
-                timeout: trimmedRawTranscript.count > 500 ? 4 : 2.5
+                timeout: smartTimeout
             )
             // The model treats corrections and punctuation preferences as
             // hints; enforce both deterministically on what it returns.
@@ -3256,7 +3271,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.lastPostProcessingStatus = processingStatus
                         if case .dictation = sessionIntent {
                             switch result.outcome {
-                            case .deterministicCleanup, .smartCleanupSucceeded:
+                            case .deterministicCleanup, .smartCleanupSucceeded, .smartCleanupSkipped:
                                 DictionaryStore.shared.observe(
                                     candidateTerms: DictionaryTermLearner.candidates(from: trimmedFinalTranscript)
                                 )
@@ -3287,14 +3302,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         let enterOnlyStatusText = "Pressed Enter"
                         let shouldPressEnterAfterPaste = parsedTranscript.shouldPressEnterAfterPaste
 
-                        let shouldPersistRawDictationFallback: Bool
-                        switch result.outcome {
-                        case .smartCleanupFallback:
-                            shouldPersistRawDictationFallback = !trimmedFinalTranscript.isEmpty
-                        default:
-                            shouldPersistRawDictationFallback = false
-                        }
-
                         if trimmedFinalTranscript.isEmpty {
                             self.statusText = shouldPressEnterAfterPaste ? enterOnlyStatusText : "Nothing to transcribe"
                             self.clearPendingOverlayDismissToken()
@@ -3306,13 +3313,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             }
                         } else {
                             self.statusText = completionStatusText
-                            if shouldPersistRawDictationFallback {
-                                self.scheduleOverlayDismissAfterFailureIndicator(after: 2.5)
-                            } else {
-                                self.clearPendingOverlayDismissToken()
-                                if !self.showPostTranscriptionUpdateReminderIfNeeded() {
-                                    self.overlayManager.dismiss()
-                                }
+                            // Basic cleanup standing in for Smart is not a
+                            // failure: the dictation is pasted either way,
+                            // and the Run Log says which cleanup ran.
+                            self.clearPendingOverlayDismissToken()
+                            if !self.showPostTranscriptionUpdateReminderIfNeeded() {
+                                self.overlayManager.dismiss()
                             }
 
                             let pendingClipboardRestore = self.writeTranscriptToPasteboard(trimmedFinalTranscript)
@@ -3726,17 +3732,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
             if UpdateManager.shared.updateAvailable {
                 UpdateManager.shared.showUpdateAlert()
             }
-        }
-    }
-
-    private func scheduleOverlayDismissAfterFailureIndicator(after delay: TimeInterval) {
-        let dismissToken = UUID()
-        pendingOverlayDismissToken = dismissToken
-        overlayManager.showFailureIndicator()
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, self.pendingOverlayDismissToken == dismissToken else { return }
-            self.pendingOverlayDismissToken = nil
-            self.overlayManager.dismiss()
         }
     }
 
