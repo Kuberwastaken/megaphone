@@ -9,6 +9,7 @@ enum SmartCleanupValidationTests {
         testBlockMarkdownIsRejected()
         testSelectionTransformsAreUnaffected()
         testAssistantOpeningsThatWereDictated()
+        testPartlyDroppedLongDictationIsRejected()
     }
 
     /// People dictate sentences that start like an assistant reply; those
@@ -34,6 +35,37 @@ enum SmartCleanupValidationTests {
     /// The on-device model sometimes truncates at, or paraphrases around, profanity even
     /// though the system prompt asks it to preserve it. Falling back to basic cleanup keeps
     /// the speaker's words instead of silently censoring them.
+    /// On a long passage the small model sometimes returns only part of it.
+    /// Losing 40% used to pass, because only a loss of more than half was caught.
+    private static func testPartlyDroppedLongDictationIsRejected() {
+        let sentences = [
+            "First we should move the import job to the nightly window so it stops colliding with the report run.",
+            "Second the retry logic needs a ceiling because right now a failing partner endpoint is retried forever.",
+            "Third I want the dashboard to show queue depth per tenant instead of one global number.",
+            "After that we can look at the alert thresholds since most of the pages last week were noise.",
+            "Finally please write down the rollback steps before anyone touches the migration script again.",
+        ]
+        let source = sentences.joined(separator: " ")
+        // The first three sentences, cleanly written: plausible, and 40% short.
+        expectRejected(sentences.prefix(3).joined(separator: " "), source: source)
+        // A summary keeps the gist and loses the words.
+        expectRejected("Move the import job, cap retries, show per-tenant queue depth, review alerts and document rollback.",
+                       source: source)
+        // Real cleanup of the same passage keeps nearly every word.
+        let cleaned = source
+            .replacingOccurrences(of: "First we", with: "First, we")
+            .replacingOccurrences(of: "Second the", with: "Second, the")
+            .replacingOccurrences(of: "Finally please", with: "Finally, please")
+        expectAccepted(cleaned, source: source)
+        // A list made from it keeps the words too.
+        expectAccepted(sentences.map { "- " + $0 }.joined(separator: "\n"), source: source)
+        // A resolved self-correction in a long passage loses only a few words.
+        let corrected = source + " Let us meet on Thursday no actually on Wednesday after lunch to go through it."
+        expectAccepted(source + " Let us meet on Wednesday after lunch to go through it.", source: corrected)
+        // Short dictations keep the old, looser rule: "um yeah so ship it" -> "Ship it."
+        expectAccepted("Ship it.", source: "yeah so ship it")
+    }
+
     private static func testSpokenProfanitySurvives() {
         expectRejected("What", source: "What the fuck?")
         expectRejected("I think we should ship this.", source: "What the fuck?")
