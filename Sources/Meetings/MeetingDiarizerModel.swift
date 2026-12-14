@@ -88,6 +88,12 @@ final class MeetingDiarizerModel: ObservableObject {
         }
     }
 
+    /// Identifies the app honestly, the same way the update check does.
+    private static var userAgent: String {
+        let version = Foundation.Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        return "Megaphone/" + (version ?? "unknown")
+    }
+
     private func performDownload() async {
         status = .downloading(0)
         let fm = FileManager.default
@@ -98,9 +104,7 @@ final class MeetingDiarizerModel: ObservableObject {
             for (bundleName, file) in allFiles {
                 let url = Self.downloadURL(bundle: bundleName, file: file)
                 var request = URLRequest(url: url)
-                // Identify honestly, the same way the update check does.
-                let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
-                request.setValue("Megaphone/\(appVersion)", forHTTPHeaderField: "User-Agent")
+                request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
                 let (temp, response) = try await URLSession.shared.download(for: request)
                 guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                     throw Failure.badStatus((response as? HTTPURLResponse)?.statusCode ?? -1)
