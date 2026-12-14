@@ -250,6 +250,10 @@ enum MeetingMarkdown {
         out.append("")
         out.append("# \(record.title)")
         out.append("")
+        if let issue = record.notesIssue {
+            out.append("> \(issue)")
+            out.append("")
+        }
 
         if let notes = record.notes {
             if !notes.summary.isEmpty {

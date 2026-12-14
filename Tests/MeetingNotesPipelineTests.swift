@@ -38,6 +38,7 @@ enum MeetingNotesPipelineTests {
         testBuildNotesWithNothingNotable()
         testWindowRecordsDecodeTolerantly()
         testCorrectionFixesWindowNotes()
+        testMarkdownShowsNotesIssue()
     }
 
     // MARK: Windowing
@@ -612,6 +613,16 @@ enum MeetingNotesPipelineTests {
         expectEqual(fixed.noteWindows.first?.points.first?.topic, "helpdesk")
         expect(fixed.noteWindows.first?.sourceText.contains("helpdesk") ?? false, "The source text is corrected too")
     }
+
+    private static func testMarkdownShowsNotesIssue() {
+        var record = MeetingRecord(title: "Sync", startedAt: Date(timeIntervalSince1970: 0))
+        record.notes = MeetingNotes(title: "Sync", summary: "", sections: [], decisions: [], actionItems: [], followUps: [])
+        record.notesIssue = "Notes are incomplete: one part of the call couldn't be summarised."
+        expect(MeetingMarkdown.render(record).contains("> Notes are incomplete"), "The Markdown says the notes are incomplete")
+        record.notesIssue = nil
+        expect(!MeetingMarkdown.render(record).contains("> "), "No issue, no note")
+    }
+
     // MARK: Helpers
 
     private static func label(_ segment: MeetingSegment) -> String {
