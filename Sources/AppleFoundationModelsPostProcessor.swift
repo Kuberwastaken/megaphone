@@ -69,7 +69,9 @@ struct SmartCleanupRequest: Sendable {
         self.bundleIdentifier = bundleIdentifier
         self.windowTitle = windowTitle
         self.selectedText = selectedText
-        self.textBeforeCaret = textBeforeCaret
+        // A spoken-prompt flag left by an earlier dictation is not the
+        // user's text; with it the previous sentence looks unfinished.
+        self.textBeforeCaret = textBeforeCaret.map(PromptOriginFlag.removingMarkers)
         self.precedingDictation = precedingDictation
         self.contextSummary = contextSummary
         self.vocabulary = vocabulary

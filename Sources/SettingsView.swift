@@ -275,6 +275,7 @@ struct DebugSettingsView: View {
 
 struct GeneralSettingsView: View {
     @AppStorage(OnScreenContext.storageKey) private var onScreenContextEnabled = true
+    @AppStorage(PromptOriginFlag.storageKey) private var spokenPromptFlagEnabled = true
     @EnvironmentObject var appState: AppState
     @Environment(\.openURL) private var openURL
     @AppStorage("show_menu_bar_icon") private var showMenuBarIcon = false
@@ -475,6 +476,9 @@ struct GeneralSettingsView: View {
                 }
                 SettingsCard("On-Screen Context", icon: "macwindow.on.rectangle") {
                     onScreenContextSection
+                }
+                SettingsCard("AI Prompts", icon: "text.bubble") {
+                    spokenPromptFlagSection
                 }
                 SettingsCard("Ask Megaphone", icon: "sparkles") {
                     wakeCommandSection
@@ -907,6 +911,17 @@ struct GeneralSettingsView: View {
         VStack(alignment: .leading, spacing: 10) {
             Toggle("Let Megaphone read the window in front", isOn: $onScreenContextEnabled)
             Text("Megaphone reads what is on screen — entirely on this Mac — when that helps: spoken requests that point at the window, like “reply to this email”, and meetings, which take a call’s title and the people on it from the call window. It uses Accessibility, or a window snapshot when Screen Recording is already granted. Nothing is stored or sent anywhere.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: AI Prompts
+
+    private var spokenPromptFlagSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle("Mark dictated prompts as spoken", isOn: $spokenPromptFlagEnabled)
+            Text("When you dictate into Claude or ChatGPT — Claude Code and Codex in a terminal, their desktop apps, or their chat sites — Megaphone adds the tool’s own flag for spoken input to the end of the prompt, once per prompt, so the model treats odd words as possible mishearings. Claude gets \(Text(verbatim: PromptOriginFlag.marker(for: .claude)).font(.caption.monospaced())), ChatGPT and Codex get \(Text(verbatim: PromptOriginFlag.marker(for: .openAI)).font(.caption.monospaced())). It is only added where Megaphone is certain the text is going into that prompt box, checked at the moment it is pasted, and never in Exact mode.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -1805,7 +1820,8 @@ struct RunLogEntryView: View {
 
     private var copyableTranscript: String {
         if !item.postProcessedTranscript.isEmpty {
-            return item.postProcessedTranscript
+            // What was said, without a flag added for one prompt box.
+            return PromptOriginFlag.removingMarkers(from: item.postProcessedTranscript)
         }
         return item.rawTranscript
     }
@@ -2183,7 +2199,8 @@ struct RunLogEntryView: View {
         guard !item.postProcessedTranscript.isEmpty else { return }
 
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(item.postProcessedTranscript, forType: .string)
+        // What was said, without a flag added for one prompt box.
+        NSPasteboard.general.setString(PromptOriginFlag.removingMarkers(from: item.postProcessedTranscript), forType: .string)
         copiedCleanedTranscript = true
 
         copiedCleanedTranscriptResetWorkItem?.cancel()

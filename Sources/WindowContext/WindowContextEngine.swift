@@ -145,6 +145,9 @@ final class WindowContextEngine<Backend: AccessibilityBackend>: @unchecked Senda
             snapshot.documentURL = result.documentURL
             snapshot.selectedText = result.selectedText
             snapshot.textBeforeCaret = result.textBeforeCaret
+            snapshot.focusedRole = result.focusedRole
+            snapshot.focusedLabel = result.focusedLabel
+            snapshot.focusedText = result.focusedText
             snapshot.selectionKnown = result.selectionKnown
             snapshot.complete = result.complete
         } else {

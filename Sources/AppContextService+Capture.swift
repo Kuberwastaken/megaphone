@@ -28,6 +28,13 @@ extension AppContextService {
         )
     }
 
+    /// What a paste made now would land in: the frontmost app, its page or
+    /// foreground program, which element has focus and what it holds.
+    /// Bounded like `collectSelectionSnapshot`.
+    func pasteDestination() -> WindowContextSnapshot {
+        WindowContextProvider.shared.captureWaiting(.pasteCheck)
+    }
+
     /// Selects `text` only when it is still immediately before the caret in
     /// the focused editable element. This makes follow-up edits safe: if the
     /// user moved the caret or changed the content, Megaphone leaves it alone.

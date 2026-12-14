@@ -2016,6 +2016,12 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let pendingClipboardRestore = writeTranscriptToPasteboard(rawTranscript)
         pasteAtCursorWhenShortcutReleased(performPaste: false) { [weak self] in
             guard let self else { return }
+            // The reverted text keeps a spoken-prompt flag the paste had;
+            // a clipboard left holding it should hold only what was said.
+            let spoken = PromptOriginFlag.removingMarkers(from: rawTranscript)
+            if pendingClipboardRestore == nil, spoken != rawTranscript {
+                self.leaveOnClipboard(spoken, insteadOf: rawTranscript)
+            }
             guard self.contextService.selectTextImmediatelyBeforeCaret(matching: cleanedTarget) else {
                 // Nothing was selected, so pasting would duplicate text
                 // instead of replacing it. Leave the document alone.
@@ -2064,7 +2070,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         } catch {
             errorMessage = "Unable to save revert in run history: \(error.localizedDescription)"
         }
-        lastTranscript = rawTranscript
+        lastTranscript = PromptOriginFlag.removingMarkers(from: rawTranscript)
         statusText = "Reverted to literal transcript"
         scheduleReadyStatusReset(after: 3, matching: ["Reverted to literal transcript"])
     }
@@ -2913,7 +2919,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 do {
                     let result = try await AppleFoundationModelsPostProcessor.shared.applyTransform(
                         instruction: transform.instruction,
-                        to: previousText,
+                        to: PromptOriginFlag.removingMarkers(from: previousText),
                         vocabulary: vocabulary,
                         timeout: 5
                     )
@@ -2949,7 +2955,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     windowTitle: context.windowTitle,
                     contextSummary: context.contextSummary,
                     selectedText: context.selectedText,
-                    previousText: previousText,
+                    previousText: previousText.map(PromptOriginFlag.removingMarkers),
                     screenText: screenText,
                     vocabulary: vocabulary,
                     formality: formality,
@@ -3452,7 +3458,28 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.lastContextSelectedText = appContext.selectedText ?? ""
                         self.lastContextLLMPrompt = ""
                         let trimmedRawTranscript = parsedTranscript.transcript
-                        let trimmedFinalTranscript = result.finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+                        // Two texts from here on: what was said, and what is
+                        // pasted, which may end with a spoken-prompt flag.
+                        // History keeps the pasted text, because follow-ups
+                        // (scratch, replace, revert) look for it before the
+                        // caret; everything else gets the spoken text.
+                        let spokenTranscript = result.finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedFinalTranscript: String
+                        let flaggedFor: pid_t?
+                        if let replaced = result.replacementTarget {
+                            trimmedFinalTranscript = PromptOriginFlag.isEnabled()
+                                ? PromptOriginFlag.keepingMarker(of: replaced, on: spokenTranscript)
+                                : spokenTranscript
+                            flaggedFor = nil
+                        } else {
+                            (trimmedFinalTranscript, flaggedFor) = self.markingSpokenPrompt(
+                                spokenTranscript,
+                                outcome: result.outcome,
+                                intent: resolvedIntent,
+                                context: appContext,
+                                submitsPrompt: parsedTranscript.shouldPressEnterAfterPaste
+                            )
+                        }
                         let processingStatus = Self.statusMessage(
                             for: result.outcome,
                             parsedTranscript: parsedTranscript
@@ -3480,8 +3507,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             default:
                                 break
                             }
-                            if !trimmedFinalTranscript.isEmpty {
-                                DictionaryStore.shared.recordUsage(in: trimmedFinalTranscript)
+                            if !spokenTranscript.isEmpty {
+                                DictionaryStore.shared.recordUsage(in: spokenTranscript)
                             }
                         }
                         self.recordPipelineHistoryEntry(
@@ -3496,7 +3523,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         )
                         self.transcriptionTask = nil
                         self.transcribingAudioFileName = nil
-                        self.lastTranscript = trimmedFinalTranscript
+                        self.lastTranscript = spokenTranscript
                         self.isTranscribing = false
                         self.endCriticalDictationActivity()
                         self.debugStatusMessage = "Done"
@@ -3523,12 +3550,33 @@ final class AppState: ObservableObject, @unchecked Sendable {
                                 self.overlayManager.dismiss()
                             }
 
-                            let pendingClipboardRestore = self.writeTranscriptToPasteboard(trimmedFinalTranscript)
+                            let writtenClipboardRestore = self.writeTranscriptToPasteboard(trimmedFinalTranscript)
                             self.pasteAtCursorWhenShortcutReleased(performPaste: false) {
-                                if let replacementTarget = result.replacementTarget {
-                                    _ = self.contextService.selectTextImmediatelyBeforeCaret(
-                                        matching: replacementTarget
+                                var pendingClipboardRestore = writtenClipboardRestore
+                                let replacementSelected = result.replacementTarget.map {
+                                    self.contextService.selectTextImmediatelyBeforeCaret(matching: $0)
+                                }
+                                // The flag was decided a moment ago; the
+                                // paste happens now. If another app came to
+                                // the front, or the text this replaces was
+                                // not found, the words go out without it.
+                                let pastedTranscript = trimmedFinalTranscript == spokenTranscript
+                                    ? spokenTranscript
+                                    : PromptOriginFlag.textToPaste(
+                                        flagged: trimmedFinalTranscript,
+                                        spoken: spokenTranscript,
+                                        flaggedFor: flaggedFor,
+                                        frontmost: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                                        replacementSelected: replacementSelected
                                     )
+                                if pastedTranscript != trimmedFinalTranscript {
+                                    pendingClipboardRestore = self.replacePasteboardTranscript(
+                                        with: pastedTranscript,
+                                        pending: pendingClipboardRestore
+                                    )
+                                }
+                                if pendingClipboardRestore == nil, pastedTranscript != spokenTranscript {
+                                    self.leaveOnClipboard(spokenTranscript, insteadOf: pastedTranscript)
                                 }
                                 self.pasteAtCursor()
                                 if shouldPressEnterAfterPaste {
@@ -4007,6 +4055,52 @@ final class AppState: ObservableObject, @unchecked Sendable {
         keyUp?.post(tap: .cgSessionEventTap)
     }
 
+    /// Which prompts already carry the spoken-prompt flag.
+    @MainActor private var promptOriginFlags = PromptOriginFlag()
+
+    /// What a finished dictation is, as far as the spoken-prompt flag goes.
+    /// Exhaustive on purpose: a new outcome has to be placed.
+    private static func pastedKind(_ outcome: TranscriptProcessingOutcome, intent: SessionIntent) -> PromptOriginFlag.Pasted {
+        guard case .dictation = intent else { return .other }
+        switch outcome {
+        case .deterministicCleanup, .smartCleanupSucceeded, .smartCleanupFallback, .smartCleanupSkipped,
+             .smartCleanupStreamed:
+            return .cleanedDictation
+        case .preservedExactWording:
+            return .exactWording
+        case .skippedEmptyRawTranscript, .voiceMacro, .commandModeSucceeded, .commandModeFailedFallback,
+             .wakeCommandSucceeded, .wakeCommandFailedFallback, .transformApplied:
+            return .other
+        }
+    }
+
+    /// A cleaned dictation about to be pasted into a Claude or OpenAI prompt
+    /// box gets that vendor's own "this was spoken" flag appended, once per
+    /// prompt (see `PromptOriginFlag`). Where the paste will land is read
+    /// again here, just before it happens, and only when the dictation
+    /// started in such a prompt box, so every other dictation pays nothing.
+    /// Returns the text to paste and, when a flag was added, the app it was
+    /// added for.
+    @MainActor
+    private func markingSpokenPrompt(
+        _ transcript: String,
+        outcome: TranscriptProcessingOutcome,
+        intent: SessionIntent,
+        context: AppContext,
+        submitsPrompt: Bool
+    ) -> (text: String, flaggedFor: pid_t?) {
+        let enabled = PromptOriginFlag.isEnabled()
+        let applies = PromptOriginFlag.applies(to: Self.pastedKind(outcome, intent: intent), enabled: enabled)
+        guard enabled, applies || submitsPrompt,
+              let start = context.windowContext, PromptSurface.classify(start) != .none,
+              let target = PromptOriginFlag.target(start: start, atPaste: contextService.pasteDestination())
+        else { return (transcript, nil) }
+        let marked = applies ? promptOriginFlags.text(for: transcript, target: target, now: Date()) : transcript
+        // "Press enter" sends the prompt, so the next dictation starts a new one.
+        if submitsPrompt { promptOriginFlags.promptWasSubmitted(to: target.destination) }
+        return (marked, marked == transcript ? nil : target.destination.processID)
+    }
+
     /// Writes the final transcript to the system pasteboard.
     /// Also handles appending necessary trailing spaces, declaring transient
     /// types for clipboard managers, and saving the clipboard state for later restoration.
@@ -4015,11 +4109,50 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private func writeTranscriptToPasteboard(_ transcript: String) -> PendingClipboardRestore? {
         let pasteboard = NSPasteboard.general
         let snapshot = preserveClipboard ? PreservedPasteboardSnapshot(pasteboard: pasteboard) : nil
+        let written = putOnPasteboard(transcript)
+        guard let snapshot else { return nil }
+        return PendingClipboardRestore(
+            snapshot: snapshot,
+            expectedChangeCount: pasteboard.changeCount,
+            writtenTranscript: written
+        )
+    }
+
+    /// Swaps a transcript already written for pasting for another one,
+    /// keeping the clipboard contents that were saved before the first.
+    private func replacePasteboardTranscript(
+        with transcript: String,
+        pending: PendingClipboardRestore?
+    ) -> PendingClipboardRestore? {
+        let written = putOnPasteboard(transcript)
+        guard let pending else { return nil }
+        return PendingClipboardRestore(
+            snapshot: pending.snapshot,
+            expectedChangeCount: NSPasteboard.general.changeCount,
+            writtenTranscript: written
+        )
+    }
+
+    /// With the clipboard left holding the dictation, it should hold what
+    /// was said, not the flag added for one prompt box: the next Cmd-V may
+    /// go anywhere.
+    private func leaveOnClipboard(_ spoken: String, insteadOf pasted: String) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + clipboardRestoreDelay) {
+            let current = NSPasteboard.general.string(forType: .string)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard current == pasted else { return }
+            _ = self.putOnPasteboard(spoken)
+        }
+    }
+
+    /// Writes `transcript` to the pasteboard and returns exactly what was written.
+    private func putOnPasteboard(_ transcript: String) -> String {
+        let pasteboard = NSPasteboard.general
 
         // Append a space when ending with sentence-ending punctuation so the
         // next dictation does not jam against the prior period.
         let textToWrite: String
-        if let last = transcript.last, ".!?".contains(last) {
+        if let last = transcript.last, ".!?".contains(last) || PromptOriginFlag.endsWithMarker(transcript) {
             textToWrite = transcript + " "
         } else {
             textToWrite = transcript
@@ -4058,13 +4191,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
             pasteboard.setString("", forType: autoGeneratedType)
             pasteboard.setString("", forType: legacyTransientType)
         }
-
-        guard let snapshot else { return nil }
-        return PendingClipboardRestore(
-            snapshot: snapshot,
-            expectedChangeCount: pasteboard.changeCount,
-            writtenTranscript: textToWrite
-        )
+        return textToWrite
     }
 
     private func restoreClipboardIfNeeded(_ pendingRestore: PendingClipboardRestore?) {
