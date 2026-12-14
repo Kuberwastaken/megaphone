@@ -48,7 +48,11 @@ struct PipelineDebugContentView: View {
             }
 
             if !postProcessedTranscript.isEmpty {
-                debugRow(title: "Post-Processed Transcript", value: postProcessedTranscript, copyText: postProcessedTranscript)
+                debugRow(
+                    title: "Post-Processed Transcript",
+                    value: postProcessedTranscript,
+                    copyText: PromptOriginFlag.removingMarkers(from: postProcessedTranscript)
+                )
             }
 
             if contextSummary.isEmpty && rawTranscript.isEmpty && postProcessedTranscript.isEmpty && postProcessingPrompt.isEmpty {

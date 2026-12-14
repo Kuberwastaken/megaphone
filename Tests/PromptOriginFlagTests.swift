@@ -3,103 +3,293 @@ import Foundation
 enum PromptOriginFlagTests {
     static func run() {
         testEachVendorGetsItsOwnFlag()
+        testOnlyCleanedDictationIsMarked()
+        testTargetNeedsAPromptSurfaceAtPasteTime()
+        testSwitchingAwayBeforeThePasteMeansNoFlag()
+        testWebAndAppNeedThePromptBoxFocused()
+        testTerminalNeedsNoFocusedField()
+        testShellAndMemoryLinesAreNotPrompts()
         testFlagIsAppendedOncePerPrompt()
-        testFlagAlreadyInTheFieldIsNotRepeated()
+        testTheWholeFieldSaysWhetherThePromptIsFlagged()
+        testAnEmptyFieldIsANewPrompt()
+        testTerminalTextCanOnlySayAlreadyFlagged()
         testANewPromptAfterAPauseIsFlaggedAgain()
         testSubmittingStartsANewPrompt()
+        testAnAnimatedTerminalTitleIsTheSamePrompt()
         testDifferentWindowsAreIndependent()
         testNothingIsAddedToEmptyText()
-        testVendorComesFromTheSurface()
         testFlaggedTextIsRecognised()
+        testMarkersAreRemovedFromText()
+        testReplacementKeepsTheFlag()
         testSettingDefaultsOn()
     }
 
     private static let start = Date(timeIntervalSinceReferenceDate: 2_000_000)
-    private static let terminal = PromptOriginFlag.Destination(processID: 100, windowTitle: "agent session")
+    private static let home = "/Users/sam"
+    private static let claudeMarker = #"{"text_not_typed":true}"#
+    private static let openAIMarker = #"{"codex_app_used_dictation":"true"}"#
+
+    // MARK: Snapshots
+
+    private static func terminal(title: String = "✳ Fix the tests", jobs: [[String]] = [["claude"]], pid: Int32 = 100,
+                                 textBeforeCaret: String? = nil) -> WindowContextSnapshot {
+        var snapshot = WindowContextSnapshot()
+        snapshot.bundleIdentifier = "com.googlecode.iterm2"
+        snapshot.processIdentifier = pid
+        snapshot.windowTitle = title
+        snapshot.textBeforeCaret = textBeforeCaret
+        snapshot.terminal = TerminalHint(windowTitle: title, foregroundJobs: jobs.enumerated().map { index, arguments in
+            let executable: String? = switch arguments.first {
+            case "claude": "\(home)/.local/share/claude/versions/2.1.0"
+            default: "/bin/\(arguments.first ?? "sh")"
+            }
+            return TerminalJob(pid: Int32(500 + index), executablePath: executable, arguments: arguments,
+                               workingDirectory: nil, argumentCount: arguments.count)
+        })
+        return snapshot
+    }
+
+    private static func browser(url: String, role: String? = "AXTextArea", text: String? = "", pid: Int32 = 200) -> WindowContextSnapshot {
+        var snapshot = WindowContextSnapshot()
+        snapshot.bundleIdentifier = "com.google.Chrome"
+        snapshot.processIdentifier = pid
+        snapshot.windowTitle = "Chat - Google Chrome"
+        snapshot.documentURL = url
+        snapshot.focusedRole = role
+        snapshot.focusedText = text
+        return snapshot
+    }
+
+    private static func desktopApp(role: String? = "AXTextArea", text: String? = "") -> WindowContextSnapshot {
+        var snapshot = WindowContextSnapshot()
+        snapshot.bundleIdentifier = "com.openai.chat"
+        snapshot.processIdentifier = 300
+        snapshot.focusedRole = role
+        snapshot.focusedText = text
+        return snapshot
+    }
+
+    private static func target(_ start: WindowContextSnapshot?, _ atPaste: WindowContextSnapshot?) -> PromptOriginFlag.Target? {
+        PromptOriginFlag.target(start: start, atPaste: atPaste, homeDirectory: home)
+    }
+
+    private static func terminalTarget(title: String = "✳ Fix the tests", textBeforeCaret: String? = nil) -> PromptOriginFlag.Target {
+        target(terminal(title: title), terminal(title: title, textBeforeCaret: textBeforeCaret))!
+    }
+
+    // MARK: Which pastes are marked
 
     private static func testEachVendorGetsItsOwnFlag() {
         // The names each vendor's own client uses to record that a prompt
         // was spoken rather than typed.
-        expectEqual(PromptOriginFlag.marker(for: .claude), #"{"text_not_typed":true}"#)
-        expectEqual(PromptOriginFlag.marker(for: .openAI), #"{"codex_app_used_dictation":"true"}"#)
+        expectEqual(PromptOriginFlag.marker(for: .claude), claudeMarker)
+        expectEqual(PromptOriginFlag.marker(for: .openAI), openAIMarker)
     }
+
+    private static func testOnlyCleanedDictationIsMarked() {
+        expectEqual(PromptOriginFlag.applies(to: .cleanedDictation, enabled: true), true)
+        // Exact mode promises the words as spoken; commands, edits,
+        // transforms and macros are not the user's prompt text.
+        expectEqual(PromptOriginFlag.applies(to: .exactWording, enabled: true), false)
+        expectEqual(PromptOriginFlag.applies(to: .other, enabled: true), false)
+        expectEqual(PromptOriginFlag.applies(to: .cleanedDictation, enabled: false), false)
+    }
+
+    private static func testTargetNeedsAPromptSurfaceAtPasteTime() {
+        let claude = target(terminal(), terminal())
+        expectEqual(claude?.vendor, .claude)
+        let chatGPT = target(browser(url: "https://chatgpt.com/c/abc"), browser(url: "https://chatgpt.com/c/abc"))
+        expectEqual(chatGPT?.vendor, .openAI)
+        // The page URL changes when a new chat gets its id; still the same prompt surface.
+        expectEqual(target(browser(url: "https://claude.ai/new"), browser(url: "https://claude.ai/chat/abc"))?.vendor, .claude)
+        // No reading at paste time, or none at the start: no flag.
+        expectEqual(target(terminal(), nil), nil)
+        expectEqual(target(nil, terminal()), nil)
+        // A shell, or a session next to a shell in another tab: not certain.
+        expectEqual(target(terminal(jobs: [["zsh"]]), terminal(jobs: [["zsh"]])), nil)
+        expectEqual(target(terminal(), terminal(jobs: [["claude"], ["zsh"]])), nil)
+    }
+
+    private static func testSwitchingAwayBeforeThePasteMeansNoFlag() {
+        // Recording started in the agent's terminal; by the time of the
+        // paste the user is somewhere else. The paste goes there, so the
+        // flag must not.
+        var chat = WindowContextSnapshot()
+        chat.bundleIdentifier = "com.tinyspeck.slackmacgap"
+        chat.processIdentifier = 400
+        chat.focusedRole = "AXTextArea"
+        chat.focusedText = ""
+        expectEqual(target(terminal(), chat), nil)
+        // Another browser tab.
+        expectEqual(target(browser(url: "https://claude.ai/new"), browser(url: "https://example.com/doc")), nil)
+        // A terminal tab that now runs a shell.
+        expectEqual(target(terminal(), terminal(jobs: [["zsh"]])), nil)
+        // Started elsewhere, ended in a prompt box: the dictation was not
+        // begun as a prompt, so stay out of it.
+        expectEqual(target(chat, terminal()), nil)
+        // A different vendor's prompt, or another app of the same vendor.
+        expectEqual(target(browser(url: "https://claude.ai/new"), browser(url: "https://chatgpt.com/")), nil)
+        expectEqual(target(terminal(), terminal(pid: 101)), nil)
+    }
+
+    private static func testWebAndAppNeedThePromptBoxFocused() {
+        let page = "https://claude.ai/chat/abc"
+        expectEqual(target(browser(url: page), browser(url: page, role: "AXTextArea"))?.vendor, .claude)
+        // The address bar, the find bar, a search or rename field.
+        expectEqual(target(browser(url: page), browser(url: page, role: "AXTextField")), nil)
+        // Focus could not be read: not certain.
+        expectEqual(target(browser(url: page), browser(url: page, role: nil)), nil)
+        expectEqual(target(desktopApp(), desktopApp(role: "AXTextArea"))?.vendor, .openAI)
+        expectEqual(target(desktopApp(), desktopApp(role: "AXTextField")), nil)
+        expectEqual(target(desktopApp(), desktopApp(role: nil)), nil)
+    }
+
+    private static func testTerminalNeedsNoFocusedField() {
+        // A terminal has no prompt box to focus; the foreground job decides.
+        let found = target(terminal(), terminal())
+        expectEqual(found?.vendor, .claude)
+        expectEqual(found?.fieldText, nil)
+    }
+
+    private static func testShellAndMemoryLinesAreNotPrompts() {
+        // Agents run a line starting with "!" as a shell command and file
+        // one starting with "#" as a note. When the terminal shows the
+        // line being typed, those never get the flag.
+        func atLine(_ text: String?) -> PromptOriginFlag.Target? {
+            target(terminal(), terminal(textBeforeCaret: text))
+        }
+        expectEqual(atLine("earlier output\n! git sta")?.vendor, nil)
+        expectEqual(atLine("earlier output\n│ ! git sta")?.vendor, nil)
+        expectEqual(atLine("earlier output\n› !ls")?.vendor, nil)
+        expectEqual(atLine("> # remember to run the linter")?.vendor, nil)
+        // An ordinary prompt line, an empty one, and a screen that cannot be read.
+        expectEqual(atLine("earlier output\n> fix the tests and ")?.vendor, .claude)
+        expectEqual(atLine("! ran earlier\n> ")?.vendor, .claude)
+        expectEqual(atLine(nil)?.vendor, .claude)
+    }
+
+    // MARK: Once per prompt
 
     private static func testFlagIsAppendedOncePerPrompt() {
         var flags = PromptOriginFlag()
-        let first = flags.text(for: "Fix the failing test.", vendor: .claude, destination: terminal,
-                               textBeforeCaret: nil, now: start)
-        expectEqual(first, #"Fix the failing test. {"text_not_typed":true}"#)
+        let first = flags.text(for: "Fix the failing test.", target: terminalTarget(), now: start)
+        expectEqual(first, "Fix the failing test. " + claudeMarker)
         // A second chunk dictated into the same prompt a few seconds later.
-        let second = flags.text(for: "Then run the linter.", vendor: .claude, destination: terminal,
-                                textBeforeCaret: nil, now: start.addingTimeInterval(20))
+        let second = flags.text(for: "Then run the linter.", target: terminalTarget(), now: start.addingTimeInterval(20))
         expectEqual(second, "Then run the linter.")
     }
 
-    private static func testFlagAlreadyInTheFieldIsNotRepeated() {
+    private static func testTheWholeFieldSaysWhetherThePromptIsFlagged() {
+        let page = "https://chatgpt.com/c/abc"
         var flags = PromptOriginFlag()
-        let text = flags.text(for: "And update the docs.", vendor: .openAI, destination: terminal,
-                              textBeforeCaret: #"Ship it. {"codex_app_used_dictation":"true"} "#, now: start)
-        expectEqual(text, "And update the docs.")
-        // A readable, flag-free field is a fresh prompt whatever the clock says.
-        var recent = PromptOriginFlag()
-        _ = recent.text(for: "One.", vendor: .openAI, destination: terminal, textBeforeCaret: nil, now: start)
-        let fresh = recent.text(for: "Two.", vendor: .openAI, destination: terminal,
-                                textBeforeCaret: "", now: start.addingTimeInterval(5))
-        expectEqual(fresh, #"Two. {"codex_app_used_dictation":"true"}"#)
+        // The flag sits far above the caret, behind several long chunks.
+        let longPrompt = "Ship it. " + openAIMarker + " " + String(repeating: "and then some more detail ", count: 40)
+        let flagged = target(browser(url: page), browser(url: page, text: longPrompt))!
+        expectEqual(flags.text(for: "And update the docs.", target: flagged, now: start), "And update the docs.")
+        // A readable field without the flag is a new prompt whatever the clock says.
+        let typed = target(browser(url: page), browser(url: page, text: "Typed by hand so far. "))!
+        expectEqual(flags.text(for: "Two.", target: typed, now: start.addingTimeInterval(5)), "Two. " + openAIMarker)
+    }
+
+    private static func testAnEmptyFieldIsANewPrompt() {
+        let page = "https://claude.ai/new"
+        var flags = PromptOriginFlag()
+        let empty = target(browser(url: page), browser(url: page, text: ""))!
+        expectEqual(flags.text(for: "One.", target: empty, now: start), "One. " + claudeMarker)
+        // Sent by hand, box empty again a few seconds later.
+        expectEqual(flags.text(for: "Two.", target: empty, now: start.addingTimeInterval(8)), "Two. " + claudeMarker)
+    }
+
+    private static func testTerminalTextCanOnlySayAlreadyFlagged() {
+        var flags = PromptOriginFlag()
+        // A long pause, but the flag is still visible just before the cursor.
+        _ = flags.text(for: "One.", target: terminalTarget(), now: start)
+        let visible = terminalTarget(textBeforeCaret: "> One. " + claudeMarker + " ")
+        let later = start.addingTimeInterval(PromptOriginFlag.promptIdleInterval + 30)
+        expectEqual(flags.text(for: "Two.", target: visible, now: later), "Two.")
+        // Not seeing it proves nothing: the screen shows only the last few
+        // lines, so the clock still decides.
+        let hidden = terminalTarget(textBeforeCaret: "> a long prompt that scrolled ")
+        expectEqual(flags.text(for: "Three.", target: hidden, now: later.addingTimeInterval(10)), "Three.")
     }
 
     private static func testANewPromptAfterAPauseIsFlaggedAgain() {
         var flags = PromptOriginFlag()
-        _ = flags.text(for: "One.", vendor: .claude, destination: terminal, textBeforeCaret: nil, now: start)
+        _ = flags.text(for: "One.", target: terminalTarget(), now: start)
         // Chunks keep the prompt "open"; the pause is measured from the last one.
-        _ = flags.text(for: "Two.", vendor: .claude, destination: terminal, textBeforeCaret: nil,
-                       now: start.addingTimeInterval(50))
-        let stillOpen = flags.text(for: "Three.", vendor: .claude, destination: terminal, textBeforeCaret: nil,
-                                   now: start.addingTimeInterval(100))
+        _ = flags.text(for: "Two.", target: terminalTarget(), now: start.addingTimeInterval(50))
+        let stillOpen = flags.text(for: "Three.", target: terminalTarget(), now: start.addingTimeInterval(100))
         expectEqual(stillOpen, "Three.")
-        let later = flags.text(for: "Four.", vendor: .claude, destination: terminal, textBeforeCaret: nil,
+        let later = flags.text(for: "Four.", target: terminalTarget(),
                                now: start.addingTimeInterval(100 + PromptOriginFlag.promptIdleInterval + 1))
-        expectEqual(later, #"Four. {"text_not_typed":true}"#)
+        expectEqual(later, "Four. " + claudeMarker)
     }
 
     private static func testSubmittingStartsANewPrompt() {
         var flags = PromptOriginFlag()
-        _ = flags.text(for: "One.", vendor: .claude, destination: terminal, textBeforeCaret: nil, now: start)
-        flags.promptWasSubmitted(to: terminal)
-        let next = flags.text(for: "Two.", vendor: .claude, destination: terminal, textBeforeCaret: nil,
-                              now: start.addingTimeInterval(3))
-        expectEqual(next, #"Two. {"text_not_typed":true}"#)
+        _ = flags.text(for: "One.", target: terminalTarget(), now: start)
+        flags.promptWasSubmitted(to: terminalTarget().destination)
+        let next = flags.text(for: "Two.", target: terminalTarget(), now: start.addingTimeInterval(3))
+        expectEqual(next, "Two. " + claudeMarker)
+    }
+
+    private static func testAnAnimatedTerminalTitleIsTheSamePrompt() {
+        // Agents animate a glyph at the front of the title while working.
+        var flags = PromptOriginFlag()
+        _ = flags.text(for: "One.", target: terminalTarget(title: "✳ Fix the tests"), now: start)
+        let spinning = flags.text(for: "Two.", target: terminalTarget(title: "⠐ Fix the tests"), now: start.addingTimeInterval(8))
+        expectEqual(spinning, "Two.")
+        let again = flags.text(for: "Three.", target: terminalTarget(title: "⠂ Fix the tests"), now: start.addingTimeInterval(16))
+        expectEqual(again, "Three.")
     }
 
     private static func testDifferentWindowsAreIndependent() {
         var flags = PromptOriginFlag()
-        _ = flags.text(for: "One.", vendor: .claude, destination: terminal, textBeforeCaret: nil, now: start)
-        let other = PromptOriginFlag.Destination(processID: 100, windowTitle: "another session")
-        let text = flags.text(for: "Two.", vendor: .claude, destination: other, textBeforeCaret: nil,
-                              now: start.addingTimeInterval(3))
-        expectEqual(text, #"Two. {"text_not_typed":true}"#)
+        _ = flags.text(for: "One.", target: terminalTarget(), now: start)
+        let other = flags.text(for: "Two.", target: terminalTarget(title: "✳ Write the docs"), now: start.addingTimeInterval(3))
+        expectEqual(other, "Two. " + claudeMarker)
     }
 
     private static func testNothingIsAddedToEmptyText() {
         var flags = PromptOriginFlag()
-        expectEqual(flags.text(for: "  ", vendor: .claude, destination: terminal, textBeforeCaret: nil, now: start), "  ")
+        expectEqual(flags.text(for: "  ", target: terminalTarget(), now: start), "  ")
+        // And it does not count as the prompt's first dictation.
+        expectEqual(flags.text(for: "One.", target: terminalTarget(), now: start.addingTimeInterval(2)), "One. " + claudeMarker)
     }
 
-    private static func testVendorComesFromTheSurface() {
-        expectEqual(PromptOriginFlag.vendor(for: .claude(.cli)), .claude)
-        expectEqual(PromptOriginFlag.vendor(for: .claude(.web)), .claude)
-        expectEqual(PromptOriginFlag.vendor(for: .openAI(.app)), .openAI)
-        // Anything not identified with certainty gets no flag.
-        expectEqual(PromptOriginFlag.vendor(for: .none), nil)
-    }
+    // MARK: Text helpers
 
     private static func testFlaggedTextIsRecognised() {
         // Text ending in a flag needs a space after it before the next
         // dictation, just as text ending in a full stop does.
-        expectEqual(PromptOriginFlag.endsWithMarker(#"Ship it. {"text_not_typed":true}"#), true)
-        expectEqual(PromptOriginFlag.endsWithMarker(#"Ship it. {"codex_app_used_dictation":"true"}"#), true)
+        expectEqual(PromptOriginFlag.endsWithMarker("Ship it. " + claudeMarker), true)
+        expectEqual(PromptOriginFlag.endsWithMarker("Ship it. " + openAIMarker), true)
         expectEqual(PromptOriginFlag.endsWithMarker("Ship it."), false)
         expectEqual(PromptOriginFlag.endsWithMarker(#"the config is {"debug":true}"#), false)
+    }
+
+    private static func testMarkersAreRemovedFromText() {
+        // What sits before the caret is shown to the cleanup model and
+        // reused by follow-up commands; the flag is not something the user
+        // wrote, so it is taken out first.
+        expectEqual(PromptOriginFlag.removingMarkers(from: "Fix the failing test. " + claudeMarker + " "), "Fix the failing test. ")
+        expectEqual(PromptOriginFlag.removingMarkers(from: "Ship it. " + openAIMarker), "Ship it.")
+        expectEqual(PromptOriginFlag.removingMarkers(from: "One. " + claudeMarker + " Two."), "One. Two.")
+        expectEqual(PromptOriginFlag.removingMarkers(from: "Nothing to remove."), "Nothing to remove.")
+        expectEqual(PromptOriginFlag.removingMarkers(from: #"keep {"debug":true} as typed"#), #"keep {"debug":true} as typed"#)
+    }
+
+    private static func testReplacementKeepsTheFlag() {
+        // "Make that shorter" or a revert replaces the earlier paste, flag
+        // and all; the prompt is still a spoken one.
+        expectEqual(PromptOriginFlag.keepingMarker(of: "Fix the failing test. " + claudeMarker, on: "Fix the test."),
+                    "Fix the test. " + claudeMarker)
+        expectEqual(PromptOriginFlag.keepingMarker(of: "Ship it. " + openAIMarker, on: "Ship."), "Ship. " + openAIMarker)
+        expectEqual(PromptOriginFlag.keepingMarker(of: "No flag here.", on: "Shorter."), "Shorter.")
+        // A flag in the middle belongs to an earlier chunk that stays put.
+        expectEqual(PromptOriginFlag.keepingMarker(of: "One. " + claudeMarker + " Two.", on: "Dos."), "Dos.")
+        // Nothing replaces it: nothing to flag.
+        expectEqual(PromptOriginFlag.keepingMarker(of: "One. " + claudeMarker, on: ""), "")
     }
 
     private static func testSettingDefaultsOn() {

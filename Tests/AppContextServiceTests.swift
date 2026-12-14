@@ -278,6 +278,16 @@ struct AppContextServiceTests {
         )
         expect(afterSentence.contains("capitalize its first word"), "Sentence-ending caret context must direct a fresh sentence")
 
+        // A spoken-prompt flag left by an earlier dictation is not the
+        // user's text: with it in place the previous sentence looked
+        // unfinished and its quotes broke the quoted hint.
+        let afterFlag = AppleFoundationModelsPostProcessor.cleanupPrompt(
+            for: request(textBeforeCaret: #"Let me check the logs. {"text_not_typed":true} "#)
+        )
+        expect(!afterFlag.contains("text_not_typed"), "A spoken-prompt flag must not reach the cleanup model")
+        expect(afterFlag.contains("\"Let me check the logs.\""), "The text before the flag is still the caret context")
+        expect(afterFlag.contains("capitalize its first word"), "The sentence before the flag had ended")
+
         let multiline = AppleFoundationModelsPostProcessor.cleanupPrompt(
             for: request(textBeforeCaret: "Meeting notes:\nI think we should")
         )
