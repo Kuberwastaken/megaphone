@@ -91,7 +91,11 @@ struct PromptOriginFlag {
         }
         switch kind {
         case .cli:
-            guard !isShellOrMemoryLine(atPaste.textBeforeCaret) else { return nil }
+            // The terminal app's own one-line fields (find bar, tab rename,
+            // settings) are not the agent's prompt. Not every terminal
+            // reports what has focus, so an unknown role is let through.
+            guard !CaretText.isSingleLineField(role: atPaste.focusedRole),
+                  !isShellOrMemoryLine(atPaste.textBeforeCaret) else { return nil }
             // A terminal's screen holds earlier prompts too, so its text
             // is never taken as the whole prompt.
             return Target(

@@ -33,12 +33,13 @@ enum PromptOriginFlagTests {
     // MARK: Snapshots
 
     private static func terminal(title: String = "✳ Fix the tests", jobs: [[String]] = [["claude"]], pid: Int32 = 100,
-                                 textBeforeCaret: String? = nil) -> WindowContextSnapshot {
+                                 textBeforeCaret: String? = nil, role: String? = "AXTextArea") -> WindowContextSnapshot {
         var snapshot = WindowContextSnapshot()
         snapshot.bundleIdentifier = "com.googlecode.iterm2"
         snapshot.processIdentifier = pid
         snapshot.windowTitle = title
         snapshot.textBeforeCaret = textBeforeCaret
+        snapshot.focusedRole = role
         snapshot.terminal = TerminalHint(windowTitle: title, foregroundJobs: jobs.enumerated().map { index, arguments in
             let executable: String? = switch arguments.first {
             case "claude": "\(home)/.local/share/claude/versions/2.1.0"
@@ -174,6 +175,13 @@ enum PromptOriginFlagTests {
         let found = target(terminal(), terminal())
         expectEqual(found?.vendor, .claude)
         expectEqual(found?.fieldText, nil)
+        // Not every terminal reports what has focus.
+        expectEqual(target(terminal(), terminal(role: nil))?.vendor, .claude)
+        // But the terminal app's own one-line fields — find bar, tab or
+        // window rename, a settings field — are not the agent's prompt.
+        expectEqual(target(terminal(), terminal(role: "AXTextField")), nil)
+        expectEqual(target(terminal(), terminal(role: "AXComboBox")), nil)
+        expectEqual(target(terminal(), terminal(role: "AXSearchField")), nil)
     }
 
     private static func testShellAndMemoryLinesAreNotPrompts() {

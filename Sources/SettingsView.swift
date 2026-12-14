@@ -921,7 +921,7 @@ struct GeneralSettingsView: View {
     private var spokenPromptFlagSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Toggle("Mark dictated prompts as spoken", isOn: $spokenPromptFlagEnabled)
-            Text("When you dictate into Claude or ChatGPT — Claude Code and Codex in a terminal, their desktop apps, or their chat sites — Megaphone adds the tool’s own flag for spoken input to the end of the prompt, once per prompt, so the model treats odd words as possible mishearings. Claude gets \(Text(verbatim: PromptOriginFlag.marker(for: .claude)).font(.caption.monospaced())), ChatGPT and Codex get \(Text(verbatim: PromptOriginFlag.marker(for: .openAI)).font(.caption.monospaced())). It is only added where Megaphone is certain the text is going into that prompt box, checked at the moment it is pasted, and never in Exact mode.")
+            Text("When you dictate into Claude or ChatGPT — Claude Code and Codex in a terminal, their desktop apps, or their chat sites — Megaphone adds the tool’s own flag for spoken input to the end of the prompt, once per prompt, so the model treats odd words as possible mishearings. Claude gets \(Text(verbatim: PromptOriginFlag.marker(for: .claude)).font(.caption.monospaced())), ChatGPT and Codex get \(Text(verbatim: PromptOriginFlag.marker(for: .openAI)).font(.caption.monospaced())). It is only added where Megaphone can tell the text is going into that tool’s prompt, checked at the moment it is pasted, and never in Exact mode.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
