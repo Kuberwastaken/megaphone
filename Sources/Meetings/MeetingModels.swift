@@ -20,7 +20,7 @@ enum MeetingSpeaker: String, Codable, Sendable {
 
 enum MeetingPerson {
     /// A short display name for a calendar attendee:
-    /// "swami.r@razorpay.com" → "Swami", "Priya Shah" → "Priya".
+    /// "sam.r@example.com" → "Sam", "Priya Shah" → "Priya".
     static func shortName(_ attendee: String) -> String {
         let trimmed = attendee.trimmingCharacters(in: .whitespaces)
         let token: String

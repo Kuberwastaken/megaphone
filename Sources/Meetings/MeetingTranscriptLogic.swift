@@ -429,7 +429,7 @@ enum MeetingVocabulary {
     ] + ai).joined(separator: "\n")
 
     /// AI / ML proper nouns the recogniser mangles badly ("DeepSeek" → "deep
-    /// sea", "Sarvam" → "Swami", "Hugging Face" → "rugging face"). Biasing
+    /// sea", "Sarvam" → "serve them", "Hugging Face" → "rugging face"). Biasing
     /// toward them heads off the error at the source.
     static let ai = [
         "Hugging Face", "DeepSeek", "Sarvam", "Qwen", "Llama", "Mistral", "Gemma", "LoRA",

@@ -313,8 +313,8 @@ final class MeetingRecorder: ObservableObject {
             CalendarMatch(title: $0.title, attendees: $0.attendees, seriesID: $0.seriesID,
                           isWeakMatch: MeetingTitleResolver.isWeakMatch(eventStart: $0.start, eventEnd: $0.end, callStart: startedAt))
         }
-        // Slack's window title is the workspace name ("Razorpay Software
-        // Limited"), never the huddle — skip it so the generic "Slack huddle"
+        // Slack's window title is the workspace name ("Acme Corporation"),
+        // never the huddle — skip it so the generic "Slack huddle"
         // title stands until the AI retitles from the transcript.
         let windowTitle = app.flatMap { $0.id == "slack" ? nil : MeetingWindowTitle.current(for: $0) }
         let identity = MeetingTitleResolver.resolve(
