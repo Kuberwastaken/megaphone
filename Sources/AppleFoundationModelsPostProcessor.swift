@@ -942,6 +942,19 @@ actor AppleFoundationModelsPostProcessor {
         if !allowsExpansion && output.count * 2 < sourceCount {
             throw SmartCleanupError.invalidOutput("dropped most of the transcript")
         }
+        // On a long passage the model sometimes returns only part of it, or a
+        // summary: shorter, fluent, and well inside the "half" rule above.
+        // Cleanup keeps what was said, so nearly every distinctive word of
+        // the source must still be there.
+        if !allowsExpansion, sourceCount >= Self.partialDropMinimumLength {
+            let spoken = Self.distinctiveWords(source)
+            if spoken.count >= 12 {
+                let kept = spoken.intersection(Self.distinctiveWords(output))
+                if Double(kept.count) < Self.partialDropKeptShare * Double(spoken.count) {
+                    throw SmartCleanupError.invalidOutput("dropped part of the transcript")
+                }
+            }
+        }
         if !allowsExpansion {
             let dropped = Self.words(source)
                 .intersection(Self.mustPreserveTerms)
@@ -1017,6 +1030,20 @@ actor AppleFoundationModelsPostProcessor {
         "dick", "cock", "cunt", "prick", "twat", "wanker", "bollocks", "bugger",
         "slut", "whore", "douche", "jackass", "dumbass", "motherfucker"
     ]
+
+    /// Below this length a dictation is short enough that the "half" rule
+    /// and legitimate tightening ("yeah so ship it" -> "Ship it.") overlap.
+    private static let partialDropMinimumLength = 160
+    /// Share of the source's distinctive words cleanup must keep. Resolved
+    /// self-corrections and spoken-symbol conversions cost a few; dropping a
+    /// sentence or summarising costs far more.
+    private static let partialDropKeptShare = 0.85
+
+    /// Words of four letters or more: long enough to carry content, so the
+    /// measure is not swamped by function words the model may rephrase.
+    private static func distinctiveWords(_ text: String) -> Set<String> {
+        words(text).filter { $0.count >= 4 }
+    }
 
     private static func words(_ text: String) -> Set<String> {
         Set(text.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init))
