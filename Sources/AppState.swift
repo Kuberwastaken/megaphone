@@ -3133,7 +3133,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// `streaming_smart_cleanup_enabled` to false turns it off.
     private func makeStreamingSmartCleanup() -> StreamingSmartCleanup? {
         guard smartCleanupMode == .smart, case .dictation = currentSessionIntent,
-              UserDefaults.standard.object(forKey: Self.streamingSmartCleanupStorageKey) as? Bool ?? true else {
+              StreamingSmartCleanup.isEnabled() else {
             return nil
         }
         return StreamingSmartCleanup(
@@ -3171,8 +3171,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
             )
         )
     }
-
-    private static let streamingSmartCleanupStorageKey = "streaming_smart_cleanup_enabled"
 
     /// The settings processTranscript is given on release, read now.
     private func liveCleanupSettings(for context: AppContext) -> DictationCleanupSettings {

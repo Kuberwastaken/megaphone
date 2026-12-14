@@ -85,6 +85,17 @@ actor StreamingSmartCleanup {
     /// streaming only starts once a dictation has clearly outgrown that.
     static let defaultMinimumToStream = 900
 
+    /// Setting this `UserDefaults` key to false turns streaming off without
+    /// a release; there is no UI for it.
+    static let enabledDefaultsKey = "streaming_smart_cleanup_enabled"
+
+    /// On unless the key holds a false value, of whatever type it was
+    /// written as: `-bool NO`, the string "false" or "NO" (as a launch
+    /// argument gives it), or 0.
+    static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: enabledDefaultsKey) == nil || defaults.bool(forKey: enabledDefaultsKey)
+    }
+
     private let operations: Operations
     private let wakePhrases: WakePhrases?
     private let minimumToStream: Int

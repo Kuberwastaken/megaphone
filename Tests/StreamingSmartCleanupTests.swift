@@ -15,6 +15,7 @@ enum StreamingSmartCleanupTests {
         testFinishWaitsOnlyBrieflyForAPartInFlight()
         testFinishWaitsForAPartThatIsAboutToComplete()
         testFinishDoesNotWaitForAPartThatCannotFinishInTime()
+        testTheKillSwitchReadsAnyFalseValue()
         testIdentityCleanupThroughTheCoordinatorReassemblesTheTranscript()
         testASessionIsPrewarmedBeforeEachPartIsNeeded()
         testPartsKeepTheirOwnBudgetPerDictation()
@@ -418,6 +419,24 @@ enum StreamingSmartCleanupTests {
         expect(await_ { await eventually { await next.partsSoFar.count >= 2 } }, "the next dictation still streams")
         expect(await_ { await next.partsSoFar.allSatisfy(\.cleanedByModel) }, "and its parts reach the model")
         next.cancel()
+    }
+
+    private static func testTheKillSwitchReadsAnyFalseValue() {
+        let suite = "streaming-smart-cleanup-tests-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { fail("could not make a defaults suite") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = StreamingSmartCleanup.enabledDefaultsKey
+        expect(StreamingSmartCleanup.isEnabled(in: defaults), "on when never set")
+        // `defaults write … -bool NO`, `-string false`, a launch argument
+        // (`-streaming_smart_cleanup_enabled NO`, read as a string) and 0.
+        for off: Any in [false, "false", "NO", "no", 0] {
+            defaults.set(off, forKey: key)
+            expect(!StreamingSmartCleanup.isEnabled(in: defaults), "off for \(off)")
+        }
+        for on: Any in [true, "YES", "true", 1] {
+            defaults.set(on, forKey: key)
+            expect(StreamingSmartCleanup.isEnabled(in: defaults), "on for \(on)")
+        }
     }
 
     // MARK: - Async helpers
