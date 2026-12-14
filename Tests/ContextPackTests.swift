@@ -13,6 +13,10 @@ enum ContextPackTests {
         testAliasesAndTheCorrectorCompose()
         testEveryCatalogAliasIsSafe()
         testTheCatalogKnowsTheReportedMishearing()
+        testTheCatalogIsWellFormed()
+        testTheCatalogCoversTheMainDomains()
+        testPhrasesPeopleSaySurviveEveryPack()
+        testCatalogAliasesFixTheirMishearings()
         if !failures.isEmpty {
             fatalError("ContextPackTests: \(failures.count) failed\n" + failures.joined(separator: "\n"))
         }
@@ -184,7 +188,7 @@ enum ContextPackTests {
     rag token prompt agent model attention vector lambda bucket queue pipeline deploy branch commit merge review \
     ship test check mode free flow store post page phone file files today app apple window chrome stripe \
     spring post latex rest yarn snowflake looker tableau segment amplitude clay outreach buffer canva \
-    jenkins vault consul helm pod pods mesh render heroku caddy grafana elastic iceberg delta
+    jenkins vault consul helm pod pods mesh render heroku caddy grafana elastic iceberg delta jupiter
     """.split(whereSeparator: \.isWhitespace).map(String.init))
 
     /// Phrases people genuinely say. No pack may ever claim one.
@@ -268,5 +272,99 @@ enum ContextPackTests {
         // Outside the apps the pack is for, the words are left as spoken.
         let inMail = PackResolver.packs(forApp: "com.apple.mail", url: nil, enabledPacks: ContextPackCatalog.builtIn)
         expectEqual(dictate("the cloud code review", packs: inMail), "the cloud code review")
+    }
+
+    // MARK: - Catalog
+
+    /// What the corrector matches a term on: its letters and digits.
+    private static func matchKey(_ term: String) -> String {
+        term.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    private static func testTheCatalogIsWellFormed() {
+        let catalog = ContextPackCatalog.builtIn
+        expectEqual(Set(catalog.map(\.id)).count, catalog.count)
+        for pack in catalog {
+            // Packs stack and the recogniser's hint list is capped, so a pack
+            // that tries to hold a whole domain only crowds out the others.
+            expect(pack.terms.count <= 120, "\(pack.id) has \(pack.terms.count) terms; keep it under 120")
+            var keys = Set<String>()
+            for term in pack.terms {
+                expect(term == term.trimmingCharacters(in: .whitespacesAndNewlines) && !term.isEmpty,
+                       "\(pack.id): \"\(term)\" is not trimmed")
+                expect(keys.insert(matchKey(term)).inserted || matchKey(term).count < 2,
+                       "\(pack.id): \"\(term)\" duplicates another term")
+            }
+            expectEqual(Set(pack.appBundleIDs).count, pack.appBundleIDs.count)
+            expectEqual(Set(pack.urlPatterns).count, pack.urlPatterns.count)
+            for pattern in pack.urlPatterns {
+                expect(PackResolver.urlMatches(pattern, "https://" + pattern.replacingOccurrences(of: "*.", with: "x.")),
+                       "\(pack.id): pattern \(pattern) does not match its own site")
+            }
+            expect(pack.isBuiltIn && pack.enabled && !pack.alwaysOn, "\(pack.id) ships enabled and app-scoped")
+        }
+    }
+
+    private static func testTheCatalogCoversTheMainDomains() {
+        let ids = Set(ContextPackCatalog.builtIn.map(\.id))
+        for id in ["software", "ai", "marketing", "data", "devops"] {
+            expect(ids.contains(id), "missing the \(id) pack")
+        }
+        let packs = Dictionary(uniqueKeysWithValues: ContextPackCatalog.builtIn.map { ($0.id, $0) })
+        let expected: [String: [String]] = [
+            "software": ["kubectl", "PostgreSQL", "TypeScript", "Next.js", "FastAPI"],
+            "ai": ["Claude Code", "ChatGPT", "Anthropic", "LangChain", "Ollama", "RLHF"],
+            "marketing": ["SEO", "CAC", "LTV", "ROAS", "CTR", "HubSpot", "GA4"],
+            "data": ["Snowflake", "BigQuery", "dbt", "Tableau", "p-value", "DuckDB"],
+            "devops": ["Terraform", "CloudWatch", "GitHub Actions", "Datadog", "OpenTelemetry"],
+        ]
+        for (id, terms) in expected {
+            for term in terms {
+                expect(packs[id]?.terms.contains(term) == true, "\(id) should know \(term)")
+            }
+        }
+        // The reported terminal mishearing is fixed in every terminal the
+        // software pack already switches on in.
+        let ai = packs["ai"]
+        for terminal in ["com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty"] {
+            expect(ai?.appBundleIDs.contains(terminal) == true, "ai pack should switch on in \(terminal)")
+        }
+    }
+
+    private static func testPhrasesPeopleSaySurviveEveryPack() {
+        // Every pack active at once, every word treated as one the spell
+        // checker knows: only aliases and exact joins could change these,
+        // and none may.
+        let everything = ContextPackCatalog.builtIn
+        let terms = PackResolver.mergedTerms(dictionary: [], packs: everything, limit: 5000)
+        let aliases = PackResolver.aliasCorrections(packs: everything, userCorrections: [])
+        var changed: [String] = []
+        for sentence in [
+            "let me open code review now", "the home brew is ready", "open router settings",
+            "tune the weights and biases of the model", "save some cash", "Jason will read me the notes",
+            "the button is red is that fine", "my sequel comes out soon", "there is no sequel",
+            "the client is happy", "pull me the latest numbers", "we go to market next month",
+            "at the back end of the year", "the queen spoke", "a pseudo random seed",
+            "the cloud is down", "engine running", "the cube is blue", "a pie chart", "keep it in sync",
+            "lambda functions", "the long tail of the cat", "we will view the files", "an open rate limit",
+            "roll back the release", "I am on call this week", "we rented a lake house",
+            "the blue green logo",
+        ] {
+            let aliased = TranscriptTidier.apply(corrections: aliases, to: sentence)
+            // No term counts as everyday, so every exact join is allowed.
+            let fixed = TermCorrector.correct(aliased, userTerms: [], packTerms: terms,
+                                              isOrdinary: { _ in true }, isEverydayTerm: { _ in false })
+            if fixed != sentence { changed.append("\(sentence) -> \(fixed)") }
+        }
+        expectEqual(changed, [])
+    }
+
+    private static func testCatalogAliasesFixTheirMishearings() {
+        // Each alias, said mid-sentence in the pack it belongs to.
+        for pack in ContextPackCatalog.builtIn {
+            for alias in pack.aliases {
+                expectEqual(dictate("so \(alias.heard) then", packs: [pack]), "so \(alias.written) then")
+            }
+        }
     }
 }
