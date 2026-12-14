@@ -36,7 +36,10 @@ enum MeetingWindowTitle {
     /// Strips app chrome and rejects generic titles. "Launch sync - Google Meet"
     /// → "Launch sync"; "Zoom Meeting" → nil.
     static func clean(_ raw: String, appName: String) -> String? {
-        var title = raw.replacingOccurrences(of: "\u{2014}", with: "-").replacingOccurrences(of: "\u{2013}", with: "-")
+        // The browser's own name and any profile suffix after it first
+        // ("… - Google Chrome - Work (example.com)"), which the suffix list
+        // below cannot express.
+        var title = BrowserTitle.clean(raw).replacingOccurrences(of: "\u{2014}", with: "-").replacingOccurrences(of: "\u{2013}", with: "-")
         // Trailing " - <service>" / " | <service>" chrome, applied repeatedly
         // ("Launch - Google Meet - Google Chrome").
         let suffixes = [

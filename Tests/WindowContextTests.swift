@@ -5,6 +5,7 @@ enum WindowContextTests {
         testBrowserTitleStripsBrowserSuffix()
         testBrowserTitleStripsProfileSuffixAfterBrowser()
         testBrowserTitleLeavesOrdinaryTitlesAlone()
+        testMeetingWindowTitleDoesNotLeakBrowserName()
     }
 
     // MARK: BrowserTitle
@@ -49,6 +50,36 @@ enum WindowContextTests {
         expectEqual(BrowserTitle.clean("Why Google Chrome is slow"), "Why Google Chrome is slow")
         expectEqual(BrowserTitle.clean("Google Chrome"), "")
         expectEqual(BrowserTitle.clean(""), "")
+    }
+
+    // MARK: MeetingWindowTitle
+
+    private static func testMeetingWindowTitleDoesNotLeakBrowserName() {
+        expectEqual(
+            MeetingWindowTitle.clean("Launch sync - Google Meet - Google Chrome - Work (example.com)", appName: "Google Meet"),
+            "Launch sync"
+        )
+        expectEqual(
+            MeetingWindowTitle.clean("Design review - Google Chrome - Personal", appName: "Google Meet"),
+            "Design review"
+        )
+        expectEqual(
+            MeetingWindowTitle.clean("Weekly sync | Microsoft Teams - Personal - Microsoft\u{200B} Edge", appName: "Microsoft Teams"),
+            "Weekly sync"
+        )
+        expectEqual(
+            MeetingWindowTitle.clean("Standup — Mozilla Firefox Private Browsing", appName: "Google Meet"),
+            "Standup"
+        )
+        // Existing behaviour is unchanged.
+        expectEqual(MeetingWindowTitle.clean("Launch sync - Google Meet", appName: "Google Meet"), "Launch sync")
+        expectEqual(MeetingWindowTitle.clean("Launch - Google Meet - Google Chrome", appName: "Google Meet"), "Launch")
+        expect(MeetingWindowTitle.clean("Zoom Meeting", appName: "Zoom") == nil, "Generic Zoom title must stay rejected")
+        expect(
+            MeetingWindowTitle.clean("abc-defg-hij - Google Chrome - Work (example.com)", appName: "Google Meet") == nil,
+            "A bare room code behind a profile suffix must stay rejected"
+        )
+        expect(MeetingWindowTitle.clean("Google Chrome", appName: "Google Meet") == nil, "A bare browser name is not a title")
     }
 
     // MARK: Helpers
