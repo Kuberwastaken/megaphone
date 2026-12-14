@@ -41,6 +41,20 @@ enum MeetingTrackClockTests {
         let unstamped = MeetingCaptureStamp(hostSeconds: nil, arrivalHostSeconds: 1_005.2, origin: 970)
         expect(unstamped.captured == nil, "no host time means no capture time")
         expectEqual(rounded(unstamped.arrived), 35.2)
+
+        // What capture hands over: host ticks from the callback (0 when the
+        // flag said invalid) and the ticks read on arrival.
+        let now = mach_absolute_time()
+        let uptime = ProcessInfo.processInfo.systemUptime
+        expect(abs(MeetingCaptureStamp.seconds(hostTime: now) - uptime) < 0.05, "host ticks convert to host seconds")
+        let origin = MeetingCaptureStamp.seconds(hostTime: now) - 10
+        let fromTicks = MeetingCaptureStamp(hostTime: now, arrivalHostTime: now, origin: origin)
+        expectEqual(fromTicks.captured.map(rounded), 10)
+        expectEqual(rounded(fromTicks.arrived), 10)
+        for invalid in [nil, 0] as [UInt64?] {
+            expect(MeetingCaptureStamp(hostTime: invalid, arrivalHostTime: now, origin: origin).captured == nil,
+                   "an invalid host time is no capture time")
+        }
     }
 
     // MARK: - Mapping

@@ -18,6 +18,27 @@ extension MeetingCaptureStamp {
     init(hostSeconds: TimeInterval?, arrivalHostSeconds: TimeInterval, origin: TimeInterval) {
         self.init(captured: hostSeconds.map { $0 - origin }, arrived: arrivalHostSeconds - origin)
     }
+
+    /// From host ticks as audio callbacks give them: `hostTime` is nil or 0
+    /// when the callback had no valid host time.
+    init(hostTime: UInt64?, arrivalHostTime: UInt64, origin: TimeInterval) {
+        self.init(
+            hostSeconds: hostTime.flatMap { $0 > 0 ? Self.seconds(hostTime: $0) : nil },
+            arrivalHostSeconds: Self.seconds(hostTime: arrivalHostTime),
+            origin: origin
+        )
+    }
+
+    /// Host ticks (`mach_absolute_time`) in seconds.
+    static func seconds(hostTime ticks: UInt64) -> TimeInterval {
+        Double(ticks) * timebase
+    }
+
+    private static let timebase: Double = {
+        var info = mach_timebase_info_data_t()
+        mach_timebase_info(&info)
+        return Double(info.numer) / Double(info.denom) / 1_000_000_000
+    }()
 }
 
 /// Maps a consumer's timeline (seconds of audio it has been given: the
