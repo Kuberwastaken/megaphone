@@ -16,6 +16,8 @@ enum StreamingSmartCleanupTests {
         testFinishWaitsForAPartThatIsAboutToComplete()
         testIdentityCleanupThroughTheCoordinatorReassemblesTheTranscript()
         testASessionIsPrewarmedBeforeEachPartIsNeeded()
+        testPartsKeepTheirOwnBudgetPerDictation()
+        testATimeoutWhileSpeakingOnlyStopsThatDictation()
     }
 
     // MARK: - Fixtures
@@ -84,14 +86,14 @@ enum StreamingSmartCleanupTests {
             isAvailable: { available },
             prepareSession: { await recorder.prepared() },
             basicCleanup: { raw, _ in "basic(" + raw.trimmingCharacters(in: .whitespacesAndNewlines) + ")" },
-            smartCleanup: { input, _, before in
+            smartCleanup: { input, _, before, _ in
                 await recorder.began(input, before: before)
                 let index = await recorder.inputs.count - 1
                 do {
                     try await Task.sleep(for: delay)
                 } catch {
                     await recorder.ended(cancelled: true)
-                    return .failed(reason: "cancelled", modelIsStruggling: true)
+                    return .failed(reason: "cancelled", kind: .cancelled)
                 }
                 await recorder.ended(cancelled: false)
                 return attempts(index, input) ?? .cleaned(text: "smart(" + input + ")", prompt: "prompt \(index)", elapsed: 0.01)
@@ -164,7 +166,7 @@ enum StreamingSmartCleanupTests {
     private static func testAFailedPartFallsBackToItsBasicText() {
         let recorder = Recorder()
         let coordinator = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: recorder) { index, _ in
-            index == 1 ? .failed(reason: "rejected", modelIsStruggling: false) : nil
+            index == 1 ? .failed(reason: "rejected", kind: .rejected) : nil
         })
         coordinator.provide(context: context)
         feed(dictation(sentenceCount: 30), to: coordinator)
@@ -207,7 +209,7 @@ enum StreamingSmartCleanupTests {
     private static func testATimeoutStopsStreaming() {
         let recorder = Recorder()
         let coordinator = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: recorder) { _, _ in
-            .failed(reason: "timed out", modelIsStruggling: true)
+            .failed(reason: "timed out", kind: .timedOut)
         })
         coordinator.provide(context: context)
         feed(dictation(sentenceCount: 40), to: coordinator)
@@ -291,7 +293,7 @@ enum StreamingSmartCleanupTests {
             isAvailable: { true },
             prepareSession: {},
             basicCleanup: { raw, _ in raw.trimmingCharacters(in: .whitespacesAndNewlines) },
-            smartCleanup: { input, _, _ in .cleaned(text: input, prompt: "", elapsed: 0) }
+            smartCleanup: { input, _, _, _ in .cleaned(text: input, prompt: "", elapsed: 0) }
         )
         for count in [10, 40] {
             let coordinator = StreamingSmartCleanup(wakePhrases: nil, operations: identity)
@@ -327,6 +329,38 @@ enum StreamingSmartCleanupTests {
         expect(prepares >= result.parts.count - 1, "and again for the parts after it (\(prepares) for \(result.parts.count) parts)")
         expect(!zip(events, events.dropFirst()).contains { $0 == "prepare" && $1 == "prepare" },
                "never twice without a part using it")
+    }
+
+    private static func testPartsKeepTheirOwnBudgetPerDictation() {
+        // A model that needs 30 s for a part: the dictation's own budget
+        // learns that, and the next part is not even attempted.
+        let recorder = Recorder()
+        let coordinator = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: recorder) { _, input in
+            .cleaned(text: input, prompt: "", elapsed: 30)
+        })
+        coordinator.provide(context: context)
+        feed(dictation(sentenceCount: 30), to: coordinator)
+        guard let result = await_({ await eventuallyFinish(coordinator, partsAtLeast: 2) }) else { fail("expected parts") }
+        expectEqual(await_ { await recorder.inputs.count }, 1, "after a very slow part the next is not sent to the model")
+        expect(result.parts[0].cleanedByModel && !result.parts[1].cleanedByModel, "the next part keeps its basic text")
+    }
+
+    private static func testATimeoutWhileSpeakingOnlyStopsThatDictation() {
+        let first = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: Recorder()) { _, _ in
+            .failed(reason: "timed out", kind: .timedOut)
+        })
+        first.provide(context: context)
+        feed(dictation(sentenceCount: 30), to: first)
+        expect(await_ { await eventually { await first.partsSoFar.count == 1 } }, "the first dictation's part times out")
+        first.cancel()
+        // The next dictation starts with a fresh budget: no cool-down.
+        let recorder = Recorder()
+        let next = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: recorder))
+        next.provide(context: context)
+        feed(dictation(sentenceCount: 30), to: next)
+        expect(await_ { await eventually { await next.partsSoFar.count >= 2 } }, "the next dictation still streams")
+        expect(await_ { await next.partsSoFar.allSatisfy(\.cleanedByModel) }, "and its parts reach the model")
+        next.cancel()
     }
 
     // MARK: - Async helpers

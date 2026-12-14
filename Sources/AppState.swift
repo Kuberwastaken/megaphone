@@ -3163,12 +3163,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         bundleID: context.bundleIdentifier
                     )
                 },
-                smartCleanup: { [weak self] input, context, precedingPart in
-                    guard let self else { return .failed(reason: "dictation ended", modelIsStruggling: true) }
+                smartCleanup: { [weak self] input, context, precedingPart, timeout in
+                    guard let self else { return .failed(reason: "dictation ended", kind: .cancelled) }
                     // A fresh session per part (sessions keep their
-                    // transcript), with the allowance for parts cleaned
-                    // while nobody is waiting yet.
-                    return await AppleFoundationModelsPostProcessor.shared.attemptCleanup(
+                    // transcript), timed by the dictation's own budget.
+                    return await AppleFoundationModelsPostProcessor.shared.attemptPartCleanup(
                         input,
                         context: context,
                         settings: self.liveCleanupSettings(for: context),
@@ -3176,8 +3175,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         // the previous part, which is never stripped.
                         textBeforeCaret: precedingPart == nil ? context.textBeforeCaret : nil,
                         precedingDictation: precedingPart,
-                        sessionID: nil,
-                        whileSpeaking: true
+                        timeout: timeout
                     )
                 }
             )

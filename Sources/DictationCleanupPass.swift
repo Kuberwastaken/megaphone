@@ -90,69 +90,94 @@ struct DictationCleanupSettings: Sendable {
 
 /// How one request to the on-device model went.
 enum SmartCleanupAttempt: Sendable {
+    enum Failure: Sendable, Equatable {
+        /// The output was rejected by validation; the model itself is fine.
+        case rejected
+        case timedOut
+        case unavailable
+        case cancelled
+
+        /// Whether retrying soon is pointless.
+        var modelIsStruggling: Bool { self != .rejected }
+    }
+
     /// The model's text, not yet run through `enforcingPreferences(on:)`.
     case cleaned(text: String, prompt: String, elapsed: TimeInterval)
     /// The budget decided the model could not finish in time.
     case skipped(SmartCleanupBudget.SkipReason)
     /// The model failed, timed out, or its output was rejected.
-    /// `modelIsStruggling` is true when retrying soon is pointless —
-    /// a timeout, unavailability or cancellation, not a rejected output.
-    case failed(reason: String, modelIsStruggling: Bool)
+    case failed(reason: String, kind: Failure)
 }
 
 extension AppleFoundationModelsPostProcessor {
-    /// Smart cleanup of `input` within the budget: decides up front whether
-    /// the model can finish in time, because waiting on it only to fall back
-    /// anyway is the worst outcome. A nil `sessionID` uses a fresh session.
-    /// A part cleaned while the user is still speaking (`whileSpeaking`)
-    /// gets the budget's longer allowance and the next-part session.
+    /// Smart cleanup of `input` within the release budget: decides up front
+    /// whether the model can finish in time, because waiting on it only to
+    /// fall back anyway is the worst outcome. A nil `sessionID` uses a fresh
+    /// session.
     func attemptCleanup(
         _ input: String,
         context: AppContext,
         settings: DictationCleanupSettings,
         textBeforeCaret: String?,
         precedingDictation: String? = nil,
-        sessionID: UUID?,
-        whileSpeaking: Bool = false
+        sessionID: UUID?
     ) async -> SmartCleanupAttempt {
         // A cancelled caller — a release abandoned because the next
         // dictation started — must not reach cleanup, which hands out and
         // clears the sessions prepared for the dictation now in progress.
-        guard !Task.isCancelled else {
-            return .failed(reason: "cancelled", modelIsStruggling: true)
-        }
-        let timeout: TimeInterval
-        let decision = whileSpeaking
-            ? cleanupDecisionWhileSpeaking(characters: input.count)
-            : cleanupDecision(characters: input.count)
-        switch decision {
+        guard !Task.isCancelled else { return .failed(reason: "cancelled", kind: .cancelled) }
+        switch cleanupDecision(characters: input.count) {
         case .skip(let reason):
             return .skipped(reason)
-        case .run(let budgeted):
-            timeout = budgeted
-        }
-        do {
-            let response = try await cleanup(
-                settings.request(
-                    for: input,
-                    context: context,
-                    textBeforeCaret: textBeforeCaret,
-                    precedingDictation: precedingDictation
-                ),
+        case .run(let timeout):
+            return await attempt(
+                settings.request(for: input, context: context, textBeforeCaret: textBeforeCaret, precedingDictation: precedingDictation),
                 sessionID: sessionID,
                 timeout: timeout,
-                partWhileSpeaking: whileSpeaking
+                partWhileSpeaking: false
             )
+        }
+    }
+
+    /// One part of a dictation cleaned while the user is still speaking, in
+    /// the prewarmed next-part session. The caller's own budget chose
+    /// `timeout`, and the outcome is never recorded in the release budget:
+    /// a slow or timed-out part must not change what release attempts.
+    func attemptPartCleanup(
+        _ input: String,
+        context: AppContext,
+        settings: DictationCleanupSettings,
+        textBeforeCaret: String?,
+        precedingDictation: String?,
+        timeout: TimeInterval
+    ) async -> SmartCleanupAttempt {
+        guard !Task.isCancelled else { return .failed(reason: "cancelled", kind: .cancelled) }
+        return await attempt(
+            settings.request(for: input, context: context, textBeforeCaret: textBeforeCaret, precedingDictation: precedingDictation),
+            sessionID: nil,
+            timeout: timeout,
+            partWhileSpeaking: true
+        )
+    }
+
+    private func attempt(
+        _ request: SmartCleanupRequest,
+        sessionID: UUID?,
+        timeout: TimeInterval,
+        partWhileSpeaking: Bool
+    ) async -> SmartCleanupAttempt {
+        do {
+            let response = try await cleanup(request, sessionID: sessionID, timeout: timeout, partWhileSpeaking: partWhileSpeaking)
             return .cleaned(text: response.text, prompt: response.prompt, elapsed: response.elapsed)
         } catch {
-            let struggling: Bool
+            let kind: SmartCleanupAttempt.Failure
             switch error {
-            case SmartCleanupError.timedOut, SmartCleanupError.unavailable, is CancellationError:
-                struggling = true
-            default:
-                struggling = false
+            case SmartCleanupError.timedOut: kind = .timedOut
+            case SmartCleanupError.unavailable: kind = .unavailable
+            case is CancellationError: kind = .cancelled
+            default: kind = .rejected
             }
-            return .failed(reason: error.localizedDescription, modelIsStruggling: struggling)
+            return .failed(reason: error.localizedDescription, kind: kind)
         }
     }
 }

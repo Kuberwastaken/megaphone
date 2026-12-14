@@ -24,10 +24,15 @@ actor StreamingSmartCleanup {
         var prepareSession: @Sendable () async -> Void
         /// The deterministic pass for one part's raw text.
         var basicCleanup: @Sendable (_ raw: String, _ context: AppContext) async -> String
-        /// One model request, in a fresh session, within the cleanup budget.
+        /// One model request in a fresh session, given up after `timeout`.
         /// `precedingPart` is the cleaned part before this one, nil for the
         /// first part (which continues the text before the caret instead).
-        var smartCleanup: @Sendable (_ input: String, _ context: AppContext, _ precedingPart: String?) async -> SmartCleanupAttempt
+        var smartCleanup: @Sendable (
+            _ input: String,
+            _ context: AppContext,
+            _ precedingPart: String?,
+            _ timeout: TimeInterval
+        ) async -> SmartCleanupAttempt
     }
 
     struct WakePhrases: Sendable {
@@ -83,6 +88,10 @@ actor StreamingSmartCleanup {
     private var nextPartID = 0
     private var sessionRequestedForNextPart = false
     private var phase = Phase.streaming
+    /// This dictation's own view of the model's speed and timeouts. Parts
+    /// never touch the release budget, so a slow or timed-out part cannot
+    /// make the release (or the next dictation) skip Smart cleanup.
+    private var partBudget = SmartCleanupBudget()
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
     /// - Parameter wakePhrases: nil when wake commands are off, so no
@@ -189,7 +198,14 @@ actor StreamingSmartCleanup {
             }
             let basic = await operations.basicCleanup(raw, context)
             guard self.recordBasic(basic, forPart: id) else { return }
-            let attempt = await operations.smartCleanup(basic, context, precedingPart)
+            let attempt: SmartCleanupAttempt
+            switch self.partBudget.decisionWhileSpeaking(characters: basic.count, now: Date()) {
+            case .skip(let reason):
+                attempt = .skipped(reason)
+            case .run(let timeout):
+                attempt = await operations.smartCleanup(basic, context, precedingPart, timeout)
+                self.record(attempt, characters: basic.count)
+            }
             self.completePart(id, with: attempt)
         }
     }
@@ -210,13 +226,24 @@ actor StreamingSmartCleanup {
         case .skipped(let reason):
             completed.append(Part(raw: part.raw, output: basic, cleanedByModel: false, prompt: ""))
             if reason == .modelIsNotKeepingUp { stop(.modelNotKeepingUp) }
-        case .failed(_, let modelIsStruggling):
+        case .failed(_, let kind):
             completed.append(Part(raw: part.raw, output: basic, cleanedByModel: false, prompt: ""))
-            if modelIsStruggling { stop(.modelNotKeepingUp) }
+            if kind.modelIsStruggling { stop(.modelNotKeepingUp) }
         }
         resumeWaiters()
         requestSessionForNextPart()
         startNextPartIfReady()
+    }
+
+    private func record(_ attempt: SmartCleanupAttempt, characters: Int) {
+        switch attempt {
+        case .cleaned(_, _, let elapsed):
+            partBudget.recordSuccess(characters: characters, elapsed: elapsed)
+        case .failed(_, .timedOut):
+            partBudget.recordTimeout(now: Date())
+        case .failed, .skipped:
+            break
+        }
     }
 
     private func requestSessionForNextPart() {

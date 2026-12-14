@@ -290,11 +290,6 @@ actor AppleFoundationModelsPostProcessor {
         cleanupBudget.decision(characters: characters, now: Date())
     }
 
-    /// The same for a part cleaned while the user is still speaking.
-    func cleanupDecisionWhileSpeaking(characters: Int) -> SmartCleanupBudget.Decision {
-        cleanupBudget.decisionWhileSpeaking(characters: characters, now: Date())
-    }
-
     /// Prewarms a fresh session for the next part cleaned while speaking.
     func prewarmSessionForNextPart() {
         guard nextPartSession == nil, case .available = availability() else { return }
@@ -331,7 +326,8 @@ actor AppleFoundationModelsPostProcessor {
 
     /// - Parameter partWhileSpeaking: the request is for a part of a
     ///   dictation still being spoken; it runs in the prewarmed next-part
-    ///   session (or a fresh one), and `sessionID` is ignored.
+    ///   session (or a fresh one), `sessionID` is ignored, and the outcome
+    ///   is left out of the release budget — the caller keeps its own.
     func cleanup(
         _ request: SmartCleanupRequest,
         sessionID: UUID?,
@@ -363,11 +359,13 @@ actor AppleFoundationModelsPostProcessor {
         do {
             responseText = try await respond(session: session, prompt: prompt, timeout: timeout)
         } catch SmartCleanupError.timedOut(let seconds) {
-            cleanupBudget.recordTimeout(now: Date())
+            if !partWhileSpeaking { cleanupBudget.recordTimeout(now: Date()) }
             throw SmartCleanupError.timedOut(seconds)
         }
         let elapsed = started.duration(to: .now).timeInterval
-        cleanupBudget.recordSuccess(characters: request.transcript.count, elapsed: elapsed)
+        if !partWhileSpeaking {
+            cleanupBudget.recordSuccess(characters: request.transcript.count, elapsed: elapsed)
+        }
         let cleaned = try Self.finishCleanup(responseText, for: request)
         return SmartCleanupResponse(text: cleaned, prompt: prompt, elapsed: elapsed)
     }

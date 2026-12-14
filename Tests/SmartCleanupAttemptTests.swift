@@ -3,6 +3,33 @@ import Foundation
 enum SmartCleanupAttemptTests {
     static func run() {
         testACancelledCallerLeavesTheNextDictationsSessionAlone()
+        testAPartTimingOutWhileSpeakingLeavesReleaseDecisionsAlone()
+    }
+
+    /// Parts cleaned while the user speaks are judged by their dictation's
+    /// own budget. A timeout there must not put the release budget into a
+    /// cool-down (skipping the release tail and the next dictations).
+    private static func testAPartTimingOutWhileSpeakingLeavesReleaseDecisionsAlone() {
+        let processor = AppleFoundationModelsPostProcessor()
+        let (before, attempt, after) = await_ { () -> (SmartCleanupBudget.Decision, SmartCleanupAttempt, SmartCleanupBudget.Decision) in
+            let before = await processor.cleanupDecision(characters: 300)
+            // A timeout no model can meet: times out when the model is
+            // available, fails as unavailable otherwise.
+            let attempt = await processor.attemptPartCleanup(
+                "We should write the rollback steps down before the upgrade.",
+                context: context, settings: settings,
+                textBeforeCaret: nil, precedingDictation: nil, timeout: 0.001
+            )
+            return (before, attempt, await processor.cleanupDecision(characters: 300))
+        }
+        guard case .failed = attempt else {
+            print("SmartCleanupAttemptTests failure: expected the part to fail, got \(attempt)")
+            exit(1)
+        }
+        if before != after {
+            print("SmartCleanupAttemptTests failure: a part's timeout changed the release decision: \(before) -> \(after)")
+            exit(1)
+        }
     }
 
     private static let settings = DictationCleanupSettings(
