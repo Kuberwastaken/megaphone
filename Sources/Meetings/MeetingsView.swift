@@ -764,7 +764,10 @@ private struct MeetingDetailView: View {
         Menu {
             Button("Copy Notes as Markdown") {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(MeetingMarkdown.render(meeting), forType: .string)
+                NSPasteboard.general.setString(
+                    MeetingMarkdown.render(meeting, punctuation: MeetingTranscript.savedPunctuationStyle),
+                    forType: .string
+                )
                 banner = "Copied"
             }
             Button("Fix a Word…") { wordFix = WordFix(heard: "") }
@@ -1330,7 +1333,7 @@ private struct MeetingSettingsView: View {
     }
 }
 
-/// The merged, echo-free transcript. Equatable on its segments so it isn't
+/// The echo-free transcript, built into turns. Equatable on its segments so it isn't
 /// recomputed on every unrelated update of the meeting page.
 private struct TranscriptLines: View, Equatable {
     let segments: [MeetingSegment]
@@ -1345,7 +1348,7 @@ private struct TranscriptLines: View, Equatable {
     }
 
     var body: some View {
-        let lines = MeetingTranscript.readable(segments)
+        let lines = MeetingTranscript.readable(segments, punctuation: MeetingTranscript.savedPunctuationStyle)
         if lines.isEmpty {
             Text(isLive ? "Listening…" : "No speech was captured.").foregroundStyle(.secondary)
         } else {
@@ -1438,7 +1441,11 @@ private struct SelectableTranscript: NSViewRepresentable {
         for (index, line) in lines.enumerated() {
             if index > 0 { result.append(NSAttributedString(string: "\n")) }
             result.append(NSAttributedString(string: MeetingTranscript.timestamp(line.start) + "  ", attributes: stamp))
-            let speaker = line.speakerLabel ?? (line.speaker == .me ? "You" : remoteLabel)
+            // A paragraph continuing the same speaker's turn shows only its
+            // timestamp.
+            let continues = index > 0 && lines[index - 1].speaker == line.speaker
+                && lines[index - 1].speakerLabel == line.speakerLabel
+            let speaker = continues ? "" : line.speakerLabel ?? (line.speaker == .me ? "You" : remoteLabel)
             result.append(NSAttributedString(string: speaker + "\n", attributes: header))
             result.append(NSAttributedString(string: line.text, attributes: body))
         }

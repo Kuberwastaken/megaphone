@@ -31,7 +31,10 @@ final class MeetingAssistant: ObservableObject {
         let pool = meeting.map { [$0] } ?? MeetingRetrieval.rank(MeetingStore.shared.meetings, question: question)
         // One meeting gets the whole budget; several share it.
         let perMeeting = meeting == nil ? 1_800 : 7_000
-        let blocks = pool.map { MeetingRetrieval.contextBlock(for: $0, terms: terms, maxCharacters: perMeeting) }
+        let punctuation = MeetingTranscript.savedPunctuationStyle
+        let blocks = pool.map {
+            MeetingRetrieval.contextBlock(for: $0, terms: terms, maxCharacters: perMeeting, punctuation: punctuation)
+        }
         sources = pool
         answer = ""
         isAnswering = true

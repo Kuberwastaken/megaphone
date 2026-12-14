@@ -21,6 +21,7 @@ enum MeetingTurnBuilderTests {
         testWordTimingsFindPausesInsideOneResult()
         testOrderingBetweenTracksIsDeterministic()
         testSpeakersOnOneTrackAreKeptApart()
+        testEveryReaderGetsTheSameTurns()
         if !failures.isEmpty {
             fatalError("MeetingTurnBuilderTests: \(failures.count) failed\n" + failures.joined(separator: "\n"))
         }
@@ -320,6 +321,41 @@ enum MeetingTurnBuilderTests {
         ])
         expectEqual(turns.map(\.text), ["The budget is approved for the quarter and hiring starts next month.", "Nice."])
         expectEqual(turns.map(\.speakerLabel), ["Speaker 1", "Speaker 2"])
+    }
+
+    // MARK: - Readers
+
+    private static func testEveryReaderGetsTheSameTurns() {
+        var record = MeetingRecord(title: "Release sync", startedAt: Date(timeIntervalSince1970: 0))
+        record.segments = [
+            seg(.them, 0, 3, "We should move the launch"),
+            seg(.me, 2.5, 3.0, "Yeah."),
+            seg(.them, 3, 6, "to Thursday... Because the vendor is late."),
+            seg(.me, 6.5, 7, "Mm."),
+            seg(.me, 8, 11, "Okay, then I will tell support today."),
+        ]
+        // The app transcript: one turn per speaker, the noise left out, and
+        // the backchannel leading into the user's reply.
+        let shown = MeetingTranscript.readable(record.segments)
+        expectEqual(shown.map(\.text), [
+            "We should move the launch to Thursday... Because the vendor is late.",
+            "Yeah. Okay, then I will tell support today.",
+        ])
+        // The user's pause-punctuation setting applies per turn.
+        let restrained = MeetingTranscript.readable(record.segments, punctuation: .noEllipses)
+        expectEqual(restrained.first?.text, "We should move the launch to Thursday because the vendor is late.")
+        // The stored segments are untouched.
+        expectEqual(record.segments.count, 5)
+
+        // The Markdown export and the search context read the same turns.
+        let markdown = MeetingMarkdown.render(record, punctuation: .noEllipses)
+        expect(markdown.contains("**[00:00] Them:** We should move the launch to Thursday because the vendor is late."),
+               "the export shows whole turns")
+        expect(markdown.contains("**[00:08] You:** Yeah. Okay, then I will tell support today."), "the reply is one line")
+        expect(!markdown.contains("Mm."), "noise is not exported")
+        let context = MeetingRetrieval.contextBlock(for: record, terms: ["vendor"], maxCharacters: 2_000)
+        expect(context.contains("[00:00] Them: We should move the launch to Thursday... Because the vendor is late."),
+               "search context quotes the whole turn")
     }
 
     // MARK: - Helpers
