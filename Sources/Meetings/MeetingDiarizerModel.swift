@@ -98,7 +98,9 @@ final class MeetingDiarizerModel: ObservableObject {
             for (bundleName, file) in allFiles {
                 let url = Self.downloadURL(bundle: bundleName, file: file)
                 var request = URLRequest(url: url)
-                request.setValue("OpenAI File Downloader, XaiImageApiFetch/1.0", forHTTPHeaderField: "User-Agent")
+                // Identify honestly, the same way the update check does.
+                let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
+                request.setValue("Megaphone/\(appVersion)", forHTTPHeaderField: "User-Agent")
                 let (temp, response) = try await URLSession.shared.download(for: request)
                 guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                     throw Failure.badStatus((response as? HTTPURLResponse)?.statusCode ?? -1)
