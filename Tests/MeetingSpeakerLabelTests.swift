@@ -6,6 +6,7 @@ import Foundation
 enum MeetingSpeakerLabelTests {
     static func run() {
         testSingleRemoteAttendeeIsOneSpeaker()
+        testSecondMicVoiceNeedsSubstanceToBeInRoom()
     }
 
     // MARK: Rule 1 — one known remote attendee means one remote speaker
@@ -47,7 +48,68 @@ enum MeetingSpeakerLabelTests {
         expect(!contradicted.hasSingleRemote, "Three named attendees override a 1:1 title")
     }
 
+    // MARK: Rule 2 — do not invent a second person in the room
+
+    private static func testSecondMicVoiceNeedsSubstanceToBeInRoom() {
+        func micLabels(_ turns: [Turn]) -> [String?] {
+            let (lines, result) = track(.me, turns)
+            return MeetingDiarizer.labelSpeakers(lines, system: .empty, mic: result, context: MeetingSpeakerContext())
+                .map(\.speakerLabel)
+        }
+        // The user's own backchannels and bleed split off as a second cluster:
+        // 42 s and 17% of mic speech, but every line a 4-word fragment.
+        var fragments: [Turn] = []
+        var t: TimeInterval = 0
+        for i in 0..<20 {
+            fragments.append((t, t + 10, "S0", words(15)))
+            t += 10.4
+            if i < 14 { fragments.append((t, t + 3, "S1", words(4))); t += 3.4 }
+        }
+        expect(micLabels(fragments).allSatisfy { $0 == nil }, "A fragment-only second mic cluster stays You")
+
+        // Full sentences, but only 20 s of them: too little to be a person.
+        let brief = run(8, from: 0, speaker: "S0") + run(2, from: 100, speaker: "S1")
+        expect(micLabels(brief).allSatisfy { $0 == nil }, "20 s of a second voice stays You")
+
+        // 40 s of sentences in a ten-minute monologue: only 6% of mic speech.
+        let minor = run(60, from: 0, speaker: "S0") + run(4, from: 700, speaker: "S1")
+        expect(micLabels(minor).allSatisfy { $0 == nil }, "A 6% second voice stays You")
+
+        // A colleague really in the room: a minute of full sentences, 23% of
+        // mic speech. Shown, numbered from 1.
+        let colleague = run(20, from: 0, speaker: "S0") + run(6, from: 300, speaker: "S1")
+        let labels = micLabels(colleague)
+        expectEqual(labels.filter { $0 == "You" }.count, 20)
+        expectEqual(labels.filter { $0 == "In-room 1" }.count, 6)
+    }
+
     // MARK: Helpers
+
+    typealias Turn = (start: TimeInterval, end: TimeInterval, speaker: String, text: String)
+
+    /// Transcript lines on one track plus a diarization whose turns coincide
+    /// with them, so each line's true speaker is the turn it came from.
+    private static func track(_ speaker: MeetingSpeaker, _ turns: [Turn]) -> ([MeetingSegment], DiarResult) {
+        (turns.map { line(speaker, $0.start, $0.end, $0.text) },
+         diar(turns.map { ($0.start, $0.end, $0.speaker) }))
+    }
+
+    /// `count` back-to-back turns by one speaker, each `length` seconds long
+    /// with a short pause after it and `wordCount` words of text.
+    private static func run(_ count: Int, from start: TimeInterval, speaker: String,
+                            length: TimeInterval = 10, pause: TimeInterval = 1, wordCount: Int = 15) -> [Turn] {
+        (0..<count).map { i -> Turn in
+            let s = start + Double(i) * (length + pause)
+            return (s, s + length, speaker, words(wordCount))
+        }
+    }
+
+    /// An invented sentence of exactly `count` words.
+    private static func words(_ count: Int) -> String {
+        let pool = ["we", "could", "move", "the", "pilot", "to", "next", "month", "and", "keep",
+                    "scope", "small", "so", "review", "goes", "faster", "for", "everyone", "on", "it"]
+        return (0..<count).map { pool[$0 % pool.count] }.joined(separator: " ")
+    }
 
     private static func line(_ speaker: MeetingSpeaker, _ start: TimeInterval, _ end: TimeInterval, _ text: String) -> MeetingSegment {
         MeetingSegment(speaker: speaker, start: start, end: end, text: text)

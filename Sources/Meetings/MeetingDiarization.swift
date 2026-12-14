@@ -252,16 +252,88 @@ enum MeetingDiarizer {
         return assign(lines, diarization: prefixed(system, track: .system), names: names)
     }
 
-    /// Mic lines: the dominant voice is "You", other voices "In-room N".
+    /// Mic lines: the user is "You"; another voice becomes "In-room N" only
+    /// when it is substantial and distinct (`genuineInRoomKeys`). Otherwise
+    /// every mic line stays the user's.
     static func labelMic(_ lines: [MeetingSegment], mic: DiarResult) -> [MeetingSegment] {
         guard isMultiSpeaker(mic.speakingTimes) else { return withLabel(nil, lines) }
-        let dominant = mic.speakingTimes.max { $0.value < $1.value }.map { DiarSpeakerKey(track: .mic, id: $0.key).encoded }
-        var names: [String: String] = [:]
-        for raw in Set(mic.segments.map(\.speaker)) {
-            let key = DiarSpeakerKey(track: .mic, id: raw).encoded
-            names[key] = displayName(for: key, dominantMicKey: dominant)
+        let keyed = assign(lines, diarization: prefixed(mic, track: .mic))
+        let stats = lineStats(keyed)
+        guard let dominant = stats.max(by: { ($0.value.speech, $1.key) < ($1.value.speech, $0.key) })?.key else {
+            return withLabel(nil, lines)
         }
-        return assign(lines, diarization: prefixed(mic, track: .mic), names: names)
+        let genuine = genuineInRoomKeys(stats, dominant: dominant)
+        guard !genuine.isEmpty else { return withLabel(nil, lines) }
+        // Every voice that is not a genuine second person folds into the user.
+        var names: [String: String] = [:]
+        for (index, key) in firstAppearanceOrder(keyed).filter(genuine.contains).enumerated() {
+            names[key] = "In-room \(index + 1)"
+        }
+        return keyed.map { line in
+            var labelled = line
+            labelled.speakerLabel = line.speakerLabel.map { names[$0] ?? "You" }
+            return labelled
+        }
+    }
+
+    // MARK: In-room gate
+
+    /// A second mic voice needs this much of its own speech to be a person.
+    /// Half a minute is a couple of real contributions; the diarizer's stray
+    /// second clusters (backchannels, breaths, far-side bleed) rarely reach it.
+    static let inRoomMinSpeech: TimeInterval = 30
+    /// …and this share of all mic-track speech. Someone really in the room
+    /// with the user takes a real part of the conversation; speaker bleed and
+    /// a split-off slice of the user's own voice do not.
+    static let inRoomMinShare = 0.15
+    /// A line of at most this many words is a fragment ("yeah", "so I think
+    /// this"). A cluster made mostly of fragments is the user's own
+    /// interjections split off by tone, not another person.
+    static let fragmentMaxWords = 5
+
+    /// What one speaker key holds on one track, measured on the transcript
+    /// lines it was assigned (what the reader will actually see).
+    struct LineStats: Equatable {
+        var lines = 0
+        var fragments = 0
+        var speech: TimeInterval = 0
+    }
+
+    static func lineStats(_ keyed: [MeetingSegment]) -> [String: LineStats] {
+        var stats: [String: LineStats] = [:]
+        for line in keyed {
+            guard let key = line.speakerLabel else { continue }
+            stats[key, default: LineStats()].lines += 1
+            stats[key, default: LineStats()].speech += max(0, line.end - line.start)
+            if wordCount(line.text) <= fragmentMaxWords { stats[key, default: LineStats()].fragments += 1 }
+        }
+        return stats
+    }
+
+    /// The non-dominant mic voices that are substantial and distinct enough to
+    /// be shown as another person in the room: at least `inRoomMinSpeech` of
+    /// speech, at least `inRoomMinShare` of the mic track, and fewer than half
+    /// of their lines fragments. A diarizer's small second mic cluster is far
+    /// more often bleed or the user than a colleague, so the bar is high.
+    static func genuineInRoomKeys(_ stats: [String: LineStats], dominant: String) -> Set<String> {
+        let total = stats.values.reduce(0) { $0 + $1.speech }
+        guard total > 0 else { return [] }
+        return Set(stats.filter { key, s in
+            key != dominant
+                && s.speech >= inRoomMinSpeech
+                && s.speech / total >= inRoomMinShare
+                && s.fragments * 2 < s.lines
+        }.keys)
+    }
+
+    /// Speaker keys in the order they first speak.
+    static func firstAppearanceOrder(_ keyed: [MeetingSegment]) -> [String] {
+        var seen = Set<String>()
+        return keyed.sorted { $0.start < $1.start }.compactMap(\.speakerLabel).filter { seen.insert($0).inserted }
+    }
+
+    static func wordCount(_ text: String) -> Int {
+        text.split(whereSeparator: { $0.isWhitespace }).count
     }
 
     private static func withLabel(_ label: String?, _ lines: [MeetingSegment]) -> [MeetingSegment] {
