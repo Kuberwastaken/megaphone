@@ -367,8 +367,8 @@ enum MeetingTermCorrection {
 }
 
 /// Deterministic, safe cleanup of a spoken line before it becomes notes:
-/// drop universal filler words, collapse stutters/immediate repeats, and strip
-/// speech-recognition artifacts. No model, no language guess beyond fillers
+/// drop universal filler words, collapse stutters the way dictation does, and
+/// strip speech-recognition artifacts. No model, no language guess beyond fillers
 /// that are filler in every language ("uh", "um", "hmm"), so it never eats a
 /// real word. Pure and tested.
 enum MeetingTranscriptCleanup {
@@ -393,7 +393,6 @@ enum MeetingTranscriptCleanup {
             if token.isWord {
                 let lower = token.letters.lowercased()
                 if fillers.contains(lower) { continue }                                  // drop filler + its trailing sep
-                if let last = kept.last(where: \.isWord), last.letters.lowercased() == lower { continue }  // immediate repeat
                 kept.append(token)
             } else if !kept.isEmpty {
                 kept.append(token)                                                       // keep interior separators, drop leading ones
@@ -401,6 +400,9 @@ enum MeetingTranscriptCleanup {
         }
         var result = kept.map(\.text).joined()
         result = result.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+        // Only a short function word repeated within a clause is a stutter;
+        // "it. It", "five five" and "very very" are what was said.
+        result = TranscriptTidier.collapseSafeRepeatedWords(in: result)
         result = result.replacingOccurrences(of: #"\s+([,.!?;:])"#, with: "$1", options: .regularExpression)
         result = result.trimmingCharacters(in: .whitespacesAndNewlines)
         if let first = result.first, first.isLowercase {                                 // an utterance starts with a capital

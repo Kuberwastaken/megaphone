@@ -384,7 +384,10 @@ struct TranscriptTidier {
         text.replaceCharacters(in: NSRange(location: index, length: firstLength), with: String(first).uppercased())
     }
 
-    private static func collapseSafeRepeatedWords(in text: String) -> String {
+    /// Collapses a short function word said twice in a row with only
+    /// whitespace between ("the the" -> "the"). Never touches content words,
+    /// numbers, emphasis ("very very") or repeats across punctuation.
+    static func collapseSafeRepeatedWords(in text: String) -> String {
         var result = text
         for word in safelyCollapsibleWords {
             guard let regex = try? NSRegularExpression(

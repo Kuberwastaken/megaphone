@@ -11,6 +11,7 @@ enum MeetingTranscriptRewriteTests {
         testTermsSaidLaterNeverRewriteEarlierLines()
         testMisheardNamesAndTermsAreStillFixed()
         testTechnicalContextNeverRewritesOrdinaryWordsOrNames()
+        testOnlyGenuineStuttersAreCollapsed()
         if !failures.isEmpty {
             fatalError("MeetingTranscriptRewriteTests: \(failures.count) failed\n" + failures.joined(separator: "\n"))
         }
@@ -128,6 +129,35 @@ enum MeetingTranscriptRewriteTests {
         expectEqual(MeetingTermCorrection.correct("move it to post gres"), "move it to Postgres")
         expectEqual(MeetingTermCorrection.correct("push it to git hub"), "push it to GitHub")
         expectEqual(MeetingTermCorrection.correct("file it in fresh discuss"), "file it in Freshdesk")
+    }
+
+    // MARK: - Repeated words
+
+    private static func testOnlyGenuineStuttersAreCollapsed() {
+        // A short function word said twice in a row is a stutter.
+        expectEqual(MeetingTranscriptCleanup.clean("So the the cache is ready"), "So the cache is ready")
+        expectEqual(MeetingTranscriptCleanup.clean("I I think we we should ship"), "I think we should ship")
+        expectEqual(MeetingTranscriptCleanup.clean("It it works"), "It works")
+        // A filler between the two still leaves a stutter.
+        expectEqual(MeetingTranscriptCleanup.clean("the um the cache"), "The cache")
+
+        for line in [
+            // Never across sentence punctuation or a comma.
+            "We shipped it. It works.",
+            "Is it? It is.",
+            "Do that, that is the plan.",
+            // Never digits or number words.
+            "Call five five two zero.",
+            "The code is 5 5 2 0.",
+            "It was one one hundred.",
+            // Never emphasis, and never content words.
+            "That is very very good.",
+            "No no no, the other one.",
+            "She had had enough.",
+            "We need more more tests.",
+        ] {
+            expectEqual(MeetingTranscriptCleanup.clean(line), line)
+        }
     }
 
     // MARK: - Helpers
