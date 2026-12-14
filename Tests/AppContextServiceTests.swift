@@ -38,6 +38,7 @@ struct AppContextServiceTests {
         MeetingTranscriptRewriteTests.run()
         SmartCleanupBudgetTests.run()
         AccidentalTapTests.run()
+        ContextPackTests.run()
         print("MegaphoneTests passed")
     }
 

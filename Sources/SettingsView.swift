@@ -1397,10 +1397,19 @@ struct DictionarySettingsView: View {
                             .foregroundStyle(.secondary)
                         ForEach(packStore.packs) { pack in
                             HStack(spacing: 10) {
-                                Toggle(pack.name, isOn: Binding(
+                                Toggle(isOn: Binding(
                                     get: { pack.enabled },
                                     set: { packStore.setEnabled($0, for: pack.id) }
-                                ))
+                                )) {
+                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                        Text(pack.name)
+                                        Text(pack.terms.count == 1 ? "1 term" : "\(pack.terms.count) terms")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .monospacedDigit()
+                                    }
+                                }
+                                .help(pack.terms.prefix(8).joined(separator: ", ") + (pack.terms.count > 8 ? ", \u{2026}" : ""))
                                 Spacer()
                                 Toggle("Always", isOn: Binding(
                                     get: { pack.alwaysOn },
@@ -1414,7 +1423,7 @@ struct DictionarySettingsView: View {
                         }
                         Divider()
                         Toggle("Fix misheard terms in dictation", isOn: $appState.misheardTermCorrectionEnabled)
-                        Text("Rewrites a word only when it is clearly one of your own Dictionary words or an active pack term \u{2014} \u{201C}fresh disk\u{201D} becomes \u{201C}Freshdesk\u{201D}. Correctly spelled words are never changed, words Megaphone learned by itself are never used as replacements, and Exact mode is left untouched.")
+                        Text("Rewrites a word only when it is clearly one of your own Dictionary words or an active pack term \u{2014} \u{201C}fresh disk\u{201D} becomes \u{201C}Freshdesk\u{201D}. Packs also fix a few known mishearings, like \u{201C}cloud code\u{201D} for \u{201C}Claude Code\u{201D} in your terminal; an Exact Correction you write for the same words wins. Correctly spelled words are otherwise never changed, words Megaphone learned by itself are never used as replacements, and Exact mode is left untouched.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
