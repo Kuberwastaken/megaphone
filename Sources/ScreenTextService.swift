@@ -17,6 +17,11 @@ final class ScreenTextService {
     private static let maxElementVisits = 900
     private static let maxDepth = 24
     private static let collectionBudget = maxLength * 3
+    /// Per-message timeout for the walk. WindowContextProvider lowers the
+    /// process-wide default to 0.25 s for its quick reads; a wake command
+    /// waits on this walk anyway, and a slow read must not silently drop a
+    /// whole subtree, so every element gets its own, longer limit.
+    static let messagingTimeout: Float = 2
 
     func visibleText() async -> String? {
         guard let frontmost = NSWorkspace.shared.frontmostApplication else { return nil }
@@ -93,6 +98,7 @@ final class ScreenTextService {
 
     private func element(of element: AXUIElement, attribute: CFString) -> AXUIElement? {
         var value: CFTypeRef?
+        AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
         guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success,
               let rawValue = value,
               CFGetTypeID(rawValue) == AXUIElementGetTypeID() else {
@@ -103,6 +109,7 @@ final class ScreenTextService {
 
     private func elementArray(of element: AXUIElement, attribute: CFString) -> [AXUIElement]? {
         var value: CFTypeRef?
+        AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
         guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success,
               let array = value as? [AnyObject] else {
             return nil
@@ -115,6 +122,7 @@ final class ScreenTextService {
 
     private func string(of element: AXUIElement, attribute: CFString) -> String? {
         var value: CFTypeRef?
+        AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
         guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success,
               let stringValue = value as? String,
               !stringValue.isEmpty else {
