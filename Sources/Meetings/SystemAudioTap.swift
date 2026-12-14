@@ -60,8 +60,9 @@ final class SystemAudioTap {
         var maxPendingBuffers = 500
     }
 
-    /// Called on the delivery queue with a private copy of each IO cycle's audio.
-    var onBuffer: ((AVAudioPCMBuffer) -> Void)?
+    /// Called on the delivery queue with a private copy of each IO cycle's
+    /// audio and the host time of its first sample, when the HAL supplies one.
+    var onBuffer: ((AVAudioPCMBuffer, UInt64?) -> Void)?
 
     private struct State {
         var running = false
@@ -169,8 +170,10 @@ final class SystemAudioTap {
 
         // 4. IOProc. Runs on ioQueue, synchronously with the HAL's IO cycle: copy, don't block.
         var newProcID: AudioDeviceIOProcID?
-        status = AudioDeviceCreateIOProcIDWithBlock(&newProcID, newAggregateID, ioQueue) { [weak self] _, inputData, _, _, _ in
-            self?.handleInput(inputData, generation: generation)
+        status = AudioDeviceCreateIOProcIDWithBlock(&newProcID, newAggregateID, ioQueue) { [weak self] _, inputData, inputTime, _, _ in
+            let stamp = inputTime.pointee
+            let hostTime = stamp.mFlags.contains(.hostTimeValid) && stamp.mHostTime > 0 ? stamp.mHostTime : nil
+            self?.handleInput(inputData, hostTime: hostTime, generation: generation)
         }
         guard status == noErr, let procID = newProcID else {
             throw SystemAudioTapError.ioProcCreationFailed(status)
@@ -222,7 +225,7 @@ final class SystemAudioTap {
 
     // MARK: IO path
 
-    private func handleInput(_ inputData: UnsafePointer<AudioBufferList>, generation: UInt64) {
+    private func handleInput(_ inputData: UnsafePointer<AudioBufferList>, hostTime: UInt64?, generation: UInt64) {
         stateLock.lock()
         let live = state.running && state.generation == generation
         let currentFormat = state.format
@@ -245,7 +248,7 @@ final class SystemAudioTap {
             let current = self.state.running && self.state.generation == generation
             if self.state.generation == generation { self.state.pending -= 1 }
             self.stateLock.unlock()
-            if current { self.onBuffer?(buffer) }
+            if current { self.onBuffer?(buffer, hostTime) }
         }
     }
 

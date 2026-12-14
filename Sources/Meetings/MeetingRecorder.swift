@@ -344,8 +344,14 @@ final class MeetingRecorder: ObservableObject {
         // Names and the user's own terms rank first so they survive the term
         // cap; the general technical glossary is lowest priority.
         let vocabulary = (names + [config.vocabulary, MeetingVocabulary.technical]).filter { !$0.isEmpty }.joined(separator: "\n")
-        let me = MeetingTranscriptionTrack(speaker: .me, localePreference: config.language, vocabulary: vocabulary, meetingStart: startedAt)
-        let them = MeetingTranscriptionTrack(speaker: .them, localePreference: config.language, vocabulary: vocabulary, meetingStart: startedAt)
+        // One host-clock origin for both tracks: each buffer is placed by its
+        // capture time on that clock, so a gap in either track's audio can't
+        // shift its lines, or shift them against the other track.
+        let hostClockStart = MeetingTranscriptionTrack.hostOrigin(meetingStart: startedAt)
+        let me = MeetingTranscriptionTrack(speaker: .me, localePreference: config.language, vocabulary: vocabulary,
+                                           meetingStart: startedAt, hostClockStart: hostClockStart)
+        let them = MeetingTranscriptionTrack(speaker: .them, localePreference: config.language, vocabulary: vocabulary,
+                                             meetingStart: startedAt, hostClockStart: hostClockStart)
         for track in [me, them] {
             track.onSegment = { [weak self] segment in
                 Task { @MainActor in self?.ingest(segment) }
@@ -372,14 +378,14 @@ final class MeetingRecorder: ObservableObject {
         let micWriter = micAudioWriter
         let systemWriter = systemAudioWriter
         let microphone = MeetingMicrophoneCapture()
-        microphone.onBuffer = { buffer in
-            me.append(buffer)
+        microphone.onBuffer = { buffer, hostTime in
+            me.append(buffer, hostTime: hostTime)
             meter.add(buffer)
             micWriter?.append(buffer)
         }
         let systemAudio = SystemAudioTap()
-        systemAudio.onBuffer = { buffer in  // already a private copy
-            them.append(buffer)
+        systemAudio.onBuffer = { buffer, hostTime in  // already a private copy
+            them.append(buffer, hostTime: hostTime)
             meter.add(buffer)
             systemWriter?.append(buffer)
         }
