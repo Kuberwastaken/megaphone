@@ -7,6 +7,7 @@ enum MeetingSpeakerLabelTests {
     static func run() {
         testSingleRemoteAttendeeIsOneSpeaker()
         testSecondMicVoiceNeedsSubstanceToBeInRoom()
+        testPhantomRemoteSpeakersAreAbsorbed()
     }
 
     // MARK: Rule 1 — one known remote attendee means one remote speaker
@@ -38,8 +39,12 @@ enum MeetingSpeakerLabelTests {
         expect(anonymous.allSatisfy { $0.speakerLabel == nil }, "A known 1:1 never shows Speaker N")
 
         // Several known attendees: the far side is still split by voice.
+        let groupTurns = (0..<3).flatMap { i in
+            ["S0", "S1", "S2"].enumerated().flatMap { j, s in run(1, from: Double(i * 33 + j * 11), speaker: s) }
+        }
+        let (groupLines, groupSystem) = track(.them, groupTurns)
         let group = MeetingDiarizer.labelSpeakers(
-            them, system: system, mic: .empty,
+            groupLines, system: groupSystem, mic: .empty,
             context: MeetingSpeakerContext(remoteNames: ["Priya", "Sam", "Lee", "Dana"]))
         expect(Set(group.compactMap(\.speakerLabel)).count > 1, "A group call keeps its remote clusters")
 
@@ -81,6 +86,43 @@ enum MeetingSpeakerLabelTests {
         let labels = micLabels(colleague)
         expectEqual(labels.filter { $0 == "You" }.count, 20)
         expectEqual(labels.filter { $0 == "In-room 1" }.count, 6)
+    }
+
+    // MARK: Rule 3 — absorb phantom speakers
+
+    private static func testPhantomRemoteSpeakersAreAbsorbed() {
+        // Two real remote voices alternate; S1 speaks first. Two phantom
+        // clusters hold one or two short lines; S3 has only five lines but
+        // 30 s of real speech, so it is a person, not a phantom.
+        var turns: [Turn] = []
+        for i in 0..<3 {
+            let base = Double(i) * 60
+            turns += run(1, from: base, speaker: "S1") + run(1, from: base + 11, speaker: "S0")
+            turns += run(1, from: base + 22, speaker: "S1") + run(1, from: base + 33, speaker: "S0")
+        }
+        turns.append((44, 45, "S5", "Direct."))             // 1 s after S0's line -> S0
+        turns.append((46.5, 47.5, "S5", "Right."))          // still nearest S0
+        turns.append((117, 119, "S7", "Right, yes."))       // 1 s before S1's line at 120 -> S1
+        turns += run(5, from: 200, speaker: "S3", length: 6, pause: 1)
+        turns.sort { $0.start < $1.start }
+        let (lines, system) = track(.them, turns)
+
+        let labelled = MeetingDiarizer.labelSpeakers(lines, system: system, mic: .empty, context: MeetingSpeakerContext())
+        func label(at start: TimeInterval) -> String? { labelled.first { $0.start == start }?.speakerLabel }
+        expectEqual(label(at: 44), "Speaker 2")      // folded into S0, the second voice to speak
+        expectEqual(label(at: 46.5), "Speaker 2")
+        expectEqual(label(at: 117), "Speaker 1")     // folded into S1
+        expectEqual(label(at: 0), "Speaker 1")       // first to speak is Speaker 1 whatever its raw id
+        expectEqual(label(at: 200), "Speaker 3")     // contiguous numbering, no gaps
+        expectEqual(Set(labelled.compactMap(\.speakerLabel)), ["Speaker 1", "Speaker 2", "Speaker 3"])
+
+        // The phantom rule on its own: when every cluster is tiny, the busiest
+        // one anchors the rest instead of everything vanishing.
+        let tiny = [
+            MeetingSegment(speaker: .them, start: 0, end: 4, text: "Okay.", speakerLabel: "R_S0"),
+            MeetingSegment(speaker: .them, start: 5, end: 6, text: "Yes.", speakerLabel: "R_S1"),
+        ]
+        expectEqual(MeetingDiarizer.absorbPhantomSpeakers(tiny).map(\.speakerLabel), ["R_S0", "R_S0"])
     }
 
     // MARK: Helpers

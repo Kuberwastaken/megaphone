@@ -236,20 +236,25 @@ enum MeetingDiarizer {
         if context.hasSingleRemote { return withLabel(context.singleRemoteName, lines) }
         // Only split a track that genuinely had more than one voice.
         guard isMultiSpeaker(system.speakingTimes) else { return withLabel(nil, lines) }
-        let remoteKeys = Set(system.segments.map { DiarSpeakerKey(track: .system, id: $0.speaker).encoded })
-        let remoteTimes = Dictionary(uniqueKeysWithValues: system.speakingTimes.map {
-            (DiarSpeakerKey(track: .system, id: $0.key).encoded, $0.value)
-        })
+        let ordered = lines.sorted { $0.start < $1.start }
+        let keyed = absorbPhantomSpeakers(assign(ordered, diarization: prefixed(system, track: .system)))
+        // Name and number only the voices that survived the merge.
+        let remoteKeys = firstAppearanceOrder(keyed)
+        let remoteTimes = lineStats(keyed).mapValues(\.speech)
         let matched = preMatchRoster(
             mapping: Dictionary(uniqueKeysWithValues: remoteKeys.map { ($0, $0) }),
             speakingTimes: remoteTimes, roster: context.remoteNames
         )
         var names: [String: String] = [:]
-        for key in remoteKeys {
+        for (index, key) in remoteKeys.enumerated() {
             let name = matched[key] ?? key
-            names[key] = name == key ? displayName(for: key, dominantMicKey: nil) : name
+            names[key] = name == key ? "Speaker \(index + 1)" : name
         }
-        return assign(lines, diarization: prefixed(system, track: .system), names: names)
+        return keyed.map { line in
+            var labelled = line
+            labelled.speakerLabel = line.speakerLabel.map { names[$0] ?? $0 }
+            return labelled
+        }
     }
 
     /// Mic lines: the user is "You"; another voice becomes "In-room N" only
@@ -259,7 +264,7 @@ enum MeetingDiarizer {
         guard isMultiSpeaker(mic.speakingTimes) else { return withLabel(nil, lines) }
         let keyed = assign(lines, diarization: prefixed(mic, track: .mic))
         let stats = lineStats(keyed)
-        guard let dominant = stats.max(by: { ($0.value.speech, $1.key) < ($1.value.speech, $0.key) })?.key else {
+        guard let dominant = busiestKey(stats) else {
             return withLabel(nil, lines)
         }
         let genuine = genuineInRoomKeys(stats, dominant: dominant)
@@ -274,6 +279,46 @@ enum MeetingDiarizer {
             labelled.speakerLabel = line.speakerLabel.map { names[$0] ?? "You" }
             return labelled
         }
+    }
+
+    // MARK: Phantom speakers
+
+    /// A remote cluster with at most this many lines…
+    static let phantomMaxLines = 5
+    /// …and less than this much speech in them is a phantom: the diarizer
+    /// splitting a sliver off a real voice (a laugh, a one-word answer, a
+    /// codec glitch), not a person who took part. Both must hold, so a quiet
+    /// participant who said a few full sentences still counts.
+    static let phantomMaxSpeech: TimeInterval = 15
+
+    /// Merges phantom clusters into the speaker of the nearest line in time on
+    /// the same track (prev or next, the closer one; the earlier on a tie),
+    /// since a sliver is almost always split off whoever was talking around
+    /// it. Input lines carry raw keys. If every cluster is a phantom the
+    /// busiest one anchors the rest. Unlabelled lines are left alone.
+    static func absorbPhantomSpeakers(_ keyed: [MeetingSegment]) -> [MeetingSegment] {
+        let stats = lineStats(keyed)
+        var phantoms = Set(stats.filter { $0.value.lines <= phantomMaxLines && $0.value.speech < phantomMaxSpeech }.keys)
+        if phantoms.count == stats.count, let busiest = busiestKey(stats) { phantoms.remove(busiest) }
+        guard !phantoms.isEmpty else { return keyed }
+        let anchors = keyed.filter { $0.speakerLabel.map { !phantoms.contains($0) } ?? false }
+        guard !anchors.isEmpty else { return keyed }
+        return keyed.map { line in
+            guard let key = line.speakerLabel, phantoms.contains(key) else { return line }
+            var nearest: (gap: TimeInterval, start: TimeInterval, key: String?) = (.infinity, .infinity, nil)
+            for anchor in anchors {
+                let gap = max(0, anchor.start - line.end, line.start - anchor.end)
+                if (gap, anchor.start) < (nearest.gap, nearest.start) { nearest = (gap, anchor.start, anchor.speakerLabel) }
+            }
+            var merged = line
+            merged.speakerLabel = nearest.key ?? key
+            return merged
+        }
+    }
+
+    /// The key with the most line speech (ties broken by key, so it is stable).
+    static func busiestKey(_ stats: [String: LineStats]) -> String? {
+        stats.max { ($0.value.speech, $1.key) < ($1.value.speech, $0.key) }?.key
     }
 
     // MARK: In-room gate
