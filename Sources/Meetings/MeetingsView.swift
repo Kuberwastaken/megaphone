@@ -84,6 +84,9 @@ private struct GlassGroup<Content: View>: View {
                 .foregroundStyle(.secondary)
                 .padding(.leading, 4)
             VStack(alignment: alignment, spacing: 0) { content }
+                // Rows draw square hover highlights; keep them inside the
+                // card's rounded corners.
+                .clipShape(groupShape)
                 .glassEffect(.regular, in: groupShape)
         }
     }
@@ -159,6 +162,12 @@ private struct MeetingsHomeView: View {
                 if !recorder.isEnabled, store.meetings.isEmpty {
                     OffStateCard()
                 } else {
+                    if recorder.isEnabled {
+                        ScreenContextNotice()
+                    }
+                    if query.isEmpty, person == nil {
+                        MissingNotesNotice(count: store.meetings.filter(\.needsNotes).count)
+                    }
                     if recorder.isEnabled, diarizer.status != .installed, !diarizerPromoHidden {
                         DiarizerPromoCard(hidden: $diarizerPromoHidden)
                     }
@@ -580,6 +589,89 @@ private struct GettingStartedCard: View {
     }
 }
 
+/// Shown in the meetings feed while Megaphone cannot read the call window,
+/// which is where a call's title and the people on it come from when the
+/// calendar does not have them.
+private struct ScreenContextNotice: View {
+    @AppStorage(OnScreenContext.storageKey) private var enabled = true
+    @State private var accessibilityTrusted = AXIsProcessTrusted()
+
+    private var status: OnScreenContext.Status {
+        OnScreenContext.status(enabled: enabled, accessibilityTrusted: accessibilityTrusted)
+    }
+
+    var body: some View {
+        Group {
+            switch status {
+            case .ready:
+                EmptyView()
+            case .turnedOff:
+                notice(
+                    title: "On-screen context is off",
+                    detail: "Megaphone can’t read the call window, so meetings get their title and people only from your calendar.",
+                    action: "Turn On"
+                ) { enabled = true }
+            case .needsAccessibility:
+                notice(
+                    title: "Megaphone can’t see the call window",
+                    detail: "Allow Accessibility so meetings can pick up their title and the people on the call.",
+                    action: "Open Settings"
+                ) { openPrivacy("Privacy_Accessibility") }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            accessibilityTrusted = AXIsProcessTrusted()
+        }
+    }
+
+    private func notice(title: String, detail: String, action: String, perform: @escaping () -> Void) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.orange)
+                .font(.title3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 14, weight: .semibold))
+                Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button(action, action: perform).buttonStyle(.glass)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassEffect(.regular, in: groupShape)
+    }
+}
+
+/// Offers to write notes for saved meetings that only have a transcript.
+private struct MissingNotesNotice: View {
+    let count: Int
+    @ObservedObject private var recorder = MeetingRecorder.shared
+
+    var body: some View {
+        if count > 0 || recorder.isWritingMissingNotes {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: "sparkles").foregroundStyle(.secondary).font(.title3)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(count == 1 ? "1 meeting is missing its notes" : "\(count) meetings are missing their notes")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text("Their transcripts are saved. Megaphone can write the notes now, on this Mac.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                if recorder.isWritingMissingNotes {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button("Write Notes") { Task { await recorder.writeMissingNotes() } }.buttonStyle(.glass)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glassEffect(.regular, in: groupShape)
+        }
+    }
+}
+
 private struct OffStateCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -912,7 +1004,12 @@ private struct MeetingDetailView: View {
                 bulletSection("Open questions", meeting.rollingState.openQuestions)
             }
         } else {
-            Text(emptyNotesMessage).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 12) {
+                Text(emptyNotesMessage).foregroundStyle(.secondary)
+                if meeting.needsNotes {
+                    Button("Write Notes") { regenerate(with: meeting.template) }.buttonStyle(.glass)
+                }
+            }
         }
     }
 
@@ -921,7 +1018,7 @@ private struct MeetingDetailView: View {
         switch meeting.status {
         case .live: return "Notes start appearing a few minutes in. Keep talking — or type in the notepad."
         case .processing: return "Writing notes…"
-        case .transcriptOnly: return "Apple Intelligence wasn't available, so only the transcript and your notes were saved. Turn it on in System Settings, then choose Regenerate Notes from the … menu."
+        case .transcriptOnly: return "Notes couldn't be written for this meeting, so only the transcript and your own notes were saved. If Apple Intelligence is turned on in System Settings, Megaphone can write them now."
         case .ready: return "Nothing was said in this meeting."
         }
     }
