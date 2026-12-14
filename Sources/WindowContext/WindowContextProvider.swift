@@ -29,13 +29,7 @@ final class WindowContextProvider: @unchecked Sendable {
     /// How much longer than a capture's deadline a synchronous caller waits
     /// for the queue before taking a partial snapshot.
     static let queueSlack: TimeInterval = 0.03
-    /// The selection change gets this much longer than a capture.
-    static let selectionExtraTime: TimeInterval = 0.1
-    static let selectionPolicy = CapturePolicy(
-        deadline: CapturePolicy.synchronous.deadline + selectionExtraTime,
-        readBudget: CapturePolicy.synchronous.readBudget,
-        valueReadBudget: CapturePolicy.synchronous.valueReadBudget
-    )
+
     /// A timed-out synchronous caller borrows title and URL from a capture
     /// of the same app at most this old.
     static let partialSnapshotBorrowAge: TimeInterval = 2
@@ -155,8 +149,11 @@ final class WindowContextProvider: @unchecked Sendable {
 
     /// Selects `text` only when it is still immediately before the caret in
     /// the focused editable element, so a follow-up edit never touches text
-    /// the user has since changed. Runs on the provider's queue with short
-    /// timeouts; if the queue does not answer in time nothing is selected.
+    /// the user has since changed. Runs on the provider's queue with
+    /// generous timeouts (about a second each for the reads and the change):
+    /// the user is already waiting, and a failed selection turns a
+    /// replacement into an append. If the reads do not finish in time
+    /// nothing is selected.
     func selectTextImmediatelyBeforeCaret(matching text: String) -> Bool {
         guard let target = Target.frontmost() else { return false }
         let gate = CommitGate()
@@ -164,14 +161,15 @@ final class WindowContextProvider: @unchecked Sendable {
             return performSelection(matching: text, in: target, gate: gate, onQueue: false)
         }
         let pending = enqueue { self.performSelection(matching: text, in: target, gate: gate, onQueue: true) }
-        if let selected = pending.wait(timeout: Self.selectionPolicy.deadline + Self.queueSlack) {
+        let policy = SelectionChangePolicy.standard
+        if let selected = pending.wait(timeout: policy.reads.deadline + Self.queueSlack) {
             return selected
         }
         if gate.cancel() {
             return false
         }
-        // The selection is already being applied; its own timeout bounds this.
-        return pending.wait(timeout: Double(Self.globalMessagingTimeout)) ?? false
+        // The change is already being sent; its own timeouts bound this.
+        return pending.wait(timeout: policy.setTimeout + policy.confirmTimeout + Self.queueSlack) ?? false
     }
 
     /// Runs `work` on the provider's queue; the caller decides how long to
@@ -244,7 +242,7 @@ final class WindowContextProvider: @unchecked Sendable {
         guard AXIsProcessTrusted() else { return false }
         let app = applicationElement(for: target.pid, onQueue: onQueue)
         return AccessibilityCapture(backend: LiveAccessibility())
-            .selectTextBeforeCaret(app: app, matching: text, gate: gate, policy: Self.selectionPolicy)
+            .selectTextBeforeCaret(app: app, matching: text, gate: gate, policy: .standard)
     }
 
     // MARK: Helpers

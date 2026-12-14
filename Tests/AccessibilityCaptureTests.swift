@@ -18,6 +18,8 @@ enum AccessibilityCaptureTests {
         testSelectionChangeWhenTextIsStillBeforeCaret()
         testSelectionChangeSkippedWhenGateCancelled()
         testSelectionChangeSkipsValueReadWithExistingSelection()
+        testSelectionChangeToleratesSlowReads()
+        testTimedOutSelectionChangeIsConfirmedByReading()
         testPendingWaits()
         testCommitGate()
     }
@@ -207,7 +209,7 @@ enum AccessibilityCaptureTests {
     // MARK: Selection change
 
     private static func select(_ fake: FakeAX, _ text: String, gate: CommitGate = CommitGate()) -> Bool {
-        AccessibilityCapture(backend: fake).selectTextBeforeCaret(app: app, matching: text, gate: gate, policy: .synchronous)
+        AccessibilityCapture(backend: fake).selectTextBeforeCaret(app: app, matching: text, gate: gate, policy: .standard)
     }
 
     private static func testSelectionChangeWhenTextIsStillBeforeCaret() {
@@ -233,6 +235,29 @@ enum AccessibilityCaptureTests {
         fake.answer(field, "AXSelectedTextRange", .range(location: 6, length: 6))
         expect(!select(fake, "world."), "An existing selection is left alone")
         expect(!fake.log.contains("\(field).AXValue"), "The document is not read when a selection exists")
+    }
+
+    private static func testSelectionChangeToleratesSlowReads() {
+        // The user is already waiting on the edit; a slow app still gets it.
+        let fake = responsiveBrowser()
+        for key in fake.answers.keys { fake.answers[key]?.cost = 0.3 }
+        expect(select(fake, "world."), "Slow reads still lead to the selection")
+        expect(fake.writes.count == 1, "The selection is applied once")
+    }
+
+    private static func testTimedOutSelectionChangeIsConfirmedByReading() {
+        // The app applies the change after our timeout: reading the range back
+        // tells us it did, so the caller replaces instead of appending.
+        let late = responsiveBrowser()
+        late.writeCost = 5
+        late.writeAppliesLate = true
+        expect(select(late, "world."), "A change applied after the timeout counts")
+
+        let lost = responsiveBrowser()
+        lost.writeCost = 5
+        lost.writeAppliesLate = false
+        expect(!select(lost, "world."), "A change that did not land reports failure")
+        expect(lost.log.filter { $0.hasSuffix("AXSelectedTextRange") }.count == 2, "The range is read back once after the timeout")
     }
 
     // MARK: Pending and CommitGate

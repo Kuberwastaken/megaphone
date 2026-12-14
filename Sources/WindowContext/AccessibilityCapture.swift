@@ -81,6 +81,25 @@ struct CapturePolicy: Sendable, Equatable {
     static let background = CapturePolicy(deadline: 1.5, readBudget: 0.25, valueReadBudget: 0.5)
 }
 
+/// Time limits for selecting the previous dictation before replacing it.
+/// The user is already waiting on the edit, and a selection that fails or
+/// lands late turns a replacement into an append, so these are generous.
+struct SelectionChangePolicy: Sendable, Equatable {
+    var reads: CapturePolicy
+    var setTimeout: TimeInterval
+    /// Reading the range back after a set that timed out.
+    var confirmTimeout: TimeInterval
+
+    static let standard = SelectionChangePolicy(
+        reads: CapturePolicy(deadline: 1.0, readBudget: 1.0, valueReadBudget: 1.0),
+        setTimeout: 1.0,
+        confirmTimeout: 0.5
+    )
+
+    /// The longest the whole change can take.
+    var worstCase: TimeInterval { reads.deadline + setTimeout + confirmTimeout }
+}
+
 /// What one capture read.
 struct CaptureResult: Equatable {
     var windowTitle: String?
@@ -266,13 +285,16 @@ struct AccessibilityCapture<Backend: AccessibilityBackend> {
 
     /// Selects `text` only when it is still immediately before an empty
     /// selection in the focused element. `gate` lets a caller that stopped
-    /// waiting prevent the change if it has not been sent yet.
+    /// waiting prevent the change if it has not been sent yet. A set that
+    /// times out may still be applied when the app unblocks, so the range
+    /// is read back before reporting failure.
     func selectTextBeforeCaret(
         app: Backend.Element,
         matching text: String,
         gate: CommitGate,
-        policy: CapturePolicy
+        policy changePolicy: SelectionChangePolicy
     ) -> Bool {
+        let policy = changePolicy.reads
         var reader = AccessibilityReader(backend: backend, deadline: backend.now() + policy.deadline)
         // The range before the (possibly whole-document) value: a non-empty
         // selection means no match, so skip the expensive read.
@@ -287,12 +309,21 @@ struct AccessibilityCapture<Backend: AccessibilityBackend> {
                   matching: text
               ),
               gate.commit() else { return false }
-        return backend.setSelectedRange(
+        switch backend.setSelectedRange(
             location: range.location,
             length: range.length,
             of: focused,
-            timeout: Float(policy.valueReadBudget)
-        ) == .success
+            timeout: Float(changePolicy.setTimeout)
+        ) {
+        case .success:
+            return true
+        case .disabled:
+            return false
+        case .failed:
+            var confirm = AccessibilityReader(backend: backend, deadline: backend.now() + changePolicy.confirmTimeout)
+            guard let now = confirm.range(focused, Self.selectedTextRange, budget: changePolicy.confirmTimeout) else { return false }
+            return now.location == range.location && now.length == range.length
+        }
     }
 }
 
