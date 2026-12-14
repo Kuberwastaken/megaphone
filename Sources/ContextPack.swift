@@ -189,7 +189,10 @@ enum ContextPackCatalog {
             "Hugging Face", "DeepSeek", "Sarvam", "Qwen", "Llama", "Mistral", "Gemma", "LoRA",
             "fine-tuning", "fine-tune", "embeddings", "tokenizer", "quantization", "inference",
             "dataset", "benchmark", "eval", "evals", "RLHF", "distillation", "Claude", "GPT",
-            "Gemini", "abliterated", "checkpoint", "prompt", "inference", "GPU", "CUDA", "PyTorch",
+            "Gemini", "abliterated", "checkpoint", "prompt", "GPU", "CUDA", "PyTorch", "Claude Code",
+        ], aliases: [
+            ContextPack.Alias(heard: "cloud code", written: "Claude Code"),
+            ContextPack.Alias(heard: "clawed code", written: "Claude Code"),
         ], appBundleIDs: [
             "com.microsoft.VSCode", "com.apple.Terminal", "com.googlecode.iterm2",
             "com.todesktop.230313mzl4w4u92", "dev.warp.Warp-Stable",

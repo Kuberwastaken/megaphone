@@ -10,6 +10,9 @@ enum ContextPackTests {
         testUserPacksKeepTheirSavedContents()
         testFreshInstallAndUnreadableStateUseTheCatalog()
         testTogglesSurviveAReload()
+        testAliasesAndTheCorrectorCompose()
+        testEveryCatalogAliasIsSafe()
+        testTheCatalogKnowsTheReportedMishearing()
         if !failures.isEmpty {
             fatalError("ContextPackTests: \(failures.count) failed\n" + failures.joined(separator: "\n"))
         }
@@ -151,5 +154,119 @@ enum ContextPackTests {
         expectEqual(reloaded.packs.first { $0.id == "design" }?.enabled, false)
         expectEqual(reloaded.packs.first { $0.id == "ai" }?.alwaysOn, true)
         expectEqual(reloaded.packs.first { $0.id == "ai" }?.enabled, true)
+    }
+
+    // MARK: - Aliases in dictation
+
+    /// Common English words, including the ones tech terms are misheard as.
+    /// A single-word alias may never start from one of these: a fuzzy
+    /// matcher leaves real words alone for good reason, and an alias would
+    /// rewrite every honest use of them.
+    private static let commonWords: Set<String> = Set("""
+    the be to of and a in that have i it for not on with he as you do at this but his by from they we say her \
+    she or an will my one all would there their what so up out if about who get which go me when make can like \
+    time no just him know take people into year your good some could them see other than then now look only \
+    come its over think also back after use two how our work first well way even new want because any these \
+    give day most us is are was were been has had did does said made went got came took saw knew need should \
+    may might must very much many more less few little big small long short high low old young great right \
+    wrong same different next last early late soon still again always never often here where why while before \
+    between under around through during without within near far off down away together yes maybe please thanks \
+    okay sure really actually already almost enough each every both either another such own house home school \
+    world life hand part place case week company system program question number night point city story fact \
+    month lot study book eye job word business issue side kind head service friend hour game line end member \
+    law car room water area money moment team idea body information level office door health person art result \
+    change morning reason research paper name thing man woman child state family student group country problem \
+    help talk turn start show hear play run move live hold bring write sit stand lose pay meet set learn lead \
+    watch follow stop create speak read allow add grow open walk win offer love buy wait serve send build stay \
+    fall cut reach remain cloud code clawed claude cash cache jason json read me readme cube pie pi torch engine \
+    sequel sink sync rust ruby swift go python java spark docker node view react angular express jest mocha \
+    chat lang chain graph llama index whisper cursor copilot cohere anthropic sonnet haiku opus gemini mistral \
+    rag token prompt agent model attention vector lambda bucket queue pipeline deploy branch commit merge review \
+    ship test check mode free flow store post page phone file files today app apple window chrome stripe \
+    spring post latex rest yarn snowflake looker tableau segment amplitude clay outreach buffer canva \
+    jenkins vault consul helm pod pods mesh render heroku caddy grafana elastic iceberg delta
+    """.split(whereSeparator: \.isWhitespace).map(String.init))
+
+    /// Phrases people genuinely say. No pack may ever claim one.
+    private static let refusedHeardPhrases: Set<String> = [
+        "cash", "jason", "read me", "red is", "my sequel", "no sequel", "weights and biases",
+        "open code", "open router", "home brew", "pseudo", "queen", "laura", "dino",
+    ]
+
+    private static let isCommonWord: (String) -> Bool = { commonWords.contains($0.lowercased()) }
+
+    /// The dictation order in `AppState.correctMisheardTerms`: pack aliases
+    /// first, then the term corrector.
+    private static func dictate(_ text: String, packs: [ContextPack]) -> String {
+        let aliased = TranscriptTidier.apply(
+            corrections: PackResolver.aliasCorrections(packs: packs, userCorrections: []),
+            to: text
+        )
+        return TermCorrector.correct(aliased, userTerms: [], packTerms: PackResolver.mergedTerms(
+            dictionary: [], packs: packs, limit: 600
+        ), isOrdinary: isCommonWord, isEverydayTerm: isCommonWord)
+    }
+
+    private static func testAliasesAndTheCorrectorCompose() {
+        let pack = ContextPack(id: "ai", name: "AI", terms: ["Claude Code", "GitHub", "ChatGPT", "PyTorch"], aliases: [
+            Alias(heard: "cloud code", written: "Claude Code"),
+            Alias(heard: "pie torch", written: "PyTorch"),
+        ])
+        // The alias fixes what the corrector must not; the corrector still
+        // joins and recases what it already handled.
+        let fixed = dictate("open cloud code and push to git hub, then ask chat gpt about pie torch", packs: [pack])
+        expectEqual(fixed, "open Claude Code and push to GitHub, then ask ChatGPT about PyTorch")
+        // Running the whole thing again changes nothing: neither step
+        // re-applies to the other's output.
+        expectEqual(dictate(fixed, packs: [pack]), fixed)
+        expectEqual(dictate("Cloud Code is open", packs: [pack]), "Claude Code is open")
+        // Whole words only, never across code-like punctuation.
+        expectEqual(dictate("cd cloud-code and run cloudcode", packs: [pack]), "cd cloud-code and run cloudcode")
+        // Without the alias the corrector leaves the real words alone.
+        var noAliases = pack
+        noAliases.aliases = []
+        expectEqual(dictate("open cloud code now", packs: [noAliases]), "open cloud code now")
+        // An inactive pack contributes nothing.
+        expectEqual(dictate("open cloud code now", packs: []), "open cloud code now")
+    }
+
+    private static func testEveryCatalogAliasIsSafe() {
+        for pack in ContextPackCatalog.builtIn {
+            var heardInPack = Set<String>()
+            for alias in pack.aliases {
+                let label = "\(pack.id): \"\(alias.heard)\" -> \"\(alias.written)\""
+                let words = alias.heard.split(separator: " ").map(String.init)
+                expect(!words.isEmpty && words.joined(separator: " ") == alias.heard,
+                       "\(label): heard side must be single-spaced words")
+                expect(words.allSatisfy { $0.allSatisfy { $0.isLetter || $0.isNumber } },
+                       "\(label): heard side must be plain words")
+                expect(alias.heard == alias.heard.lowercased(), "\(label): heard side is written lowercase")
+                if words.count == 1 {
+                    expect(!commonWords.contains(alias.heard), "\(label): a single heard word must not be an English word")
+                }
+                expect(!refusedHeardPhrases.contains(alias.heard), "\(label): people say this and mean it")
+                expect(alias.heard.lowercased() != alias.written.lowercased(), "\(label): changes only casing")
+                expect(pack.terms.contains(alias.written), "\(label): written side must be one of the pack's terms")
+                expect(heardInPack.insert(alias.heard).inserted, "\(label): heard twice in one pack")
+                // The corrector already joins exact splits and fixes casing;
+                // an alias for those would only be a second way to do it.
+                let corrected = TermCorrector.correct(alias.heard, userTerms: [], packTerms: pack.terms,
+                                                      isOrdinary: isCommonWord, isEverydayTerm: isCommonWord)
+                expect(corrected != alias.written, "\(label): the term corrector already does this")
+            }
+        }
+    }
+
+    private static func testTheCatalogKnowsTheReportedMishearing() {
+        // Reported: dictating into a terminal produced "cloud code".
+        let inTerminal = PackResolver.packs(forApp: "com.apple.Terminal", url: nil,
+                                            enabledPacks: ContextPackCatalog.builtIn)
+        expectEqual(dictate("ask cloud code to fix the build", packs: inTerminal),
+                    "ask Claude Code to fix the build")
+        expectEqual(dictate("ask clawed code to fix the build", packs: inTerminal),
+                    "ask Claude Code to fix the build")
+        // Outside the apps the pack is for, the words are left as spoken.
+        let inMail = PackResolver.packs(forApp: "com.apple.mail", url: nil, enabledPacks: ContextPackCatalog.builtIn)
+        expectEqual(dictate("the cloud code review", packs: inMail), "the cloud code review")
     }
 }

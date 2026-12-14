@@ -427,31 +427,41 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// their Dictionary and the context packs active for the target app are
     /// replacement targets — never auto-learned words, which stay recogniser
     /// hints. `TermCorrector` leaves correctly spelled words alone.
+    ///
+    /// The active packs' curated aliases run first ("cloud code" -> "Claude
+    /// Code" in a terminal): exact phrases made of real words, which the
+    /// corrector rightly never rewrites. The user's own Exact Corrections
+    /// have already run, and an alias never claims a phrase they wrote a
+    /// rule for.
     private func correctMisheardTerms(in text: String, bundleID: String?) async -> String {
         guard misheardTermCorrectionEnabled else { return text }
         // NSSpellChecker is AppKit, so the lookups happen on the main actor;
         // the matching itself stays off it.
-        let (userTerms, packTerms, unknown, everydayTerms) = await MainActor.run {
-            () -> ([String], [String], Set<String>, Set<String>) in
+        let (aliased, userTerms, packTerms, unknown, everydayTerms) = await MainActor.run {
+            () -> (String, [String], [String], Set<String>, Set<String>) in
             let userTerms = DictionaryStore.shared.activeManualTerms
-            let packTerms = PackResolver.mergedTerms(
-                dictionary: [],
-                packs: ContextPackStore.shared.resolved(forApp: bundleID),
-                limit: 600
+            let packs = ContextPackStore.shared.resolved(forApp: bundleID)
+            let aliased = TranscriptTidier.apply(
+                corrections: PackResolver.aliasCorrections(
+                    packs: packs,
+                    userCorrections: TranscriptTidier.CorrectionMapping.parse(wordCorrections)
+                ),
+                to: text
             )
-            guard !userTerms.isEmpty || !packTerms.isEmpty else { return ([], [], [], []) }
-            var unknown = wordsUnknownToSpellChecker(in: text)
-            let words = Set(text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
+            let packTerms = PackResolver.mergedTerms(dictionary: [], packs: packs, limit: 600)
+            guard !userTerms.isEmpty || !packTerms.isEmpty else { return (aliased, [], [], [], []) }
+            var unknown = wordsUnknownToSpellChecker(in: aliased)
+            let words = Set(aliased.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
             if !TermCorrector.spellCheckIsInformative(unknownWords: unknown.count, totalWords: words.count) {
                 // Dictating in a language the spell checker is not set up
                 // for: nothing in the text counts as misheard.
                 unknown = []
             }
-            return (userTerms, packTerms, unknown, everydayPackTerms(in: packTerms))
+            return (aliased, userTerms, packTerms, unknown, everydayPackTerms(in: packTerms))
         }
-        guard !userTerms.isEmpty || !packTerms.isEmpty else { return text }
+        guard !userTerms.isEmpty || !packTerms.isEmpty else { return aliased }
         return TermCorrector.correct(
-            text,
+            aliased,
             userTerms: userTerms,
             packTerms: packTerms,
             isOrdinary: { !unknown.contains($0) },
