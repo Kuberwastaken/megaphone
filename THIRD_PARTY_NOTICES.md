@@ -99,7 +99,7 @@ Speaker detection is an optional, user-initiated download. When enabled, Megapho
 
 ## Hyprnote (MIT)
 
-Design and pipeline reference (re-implemented, not copied) for the layered diarization strategy, the summarization prompt structure, and greedy on-device generation. https://github.com/fastrepl/hyprnote
+Design and pipeline reference (re-implemented, not copied) for the layered diarization strategy, the summarization prompt structure, and greedy on-device generation; and for the bounded Accessibility snapshot in `Sources/WindowContext/WindowContextProvider.swift` (per-message timeouts under one capture deadline, a `complete` flag for partial reads, and falling back to the main/focused window when `AXWindows` is empty). https://github.com/fastrepl/hyprnote
 
 ## VoiceInk (GPL-3.0 — behavioral reference only)
 

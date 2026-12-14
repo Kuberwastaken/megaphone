@@ -18,6 +18,10 @@ enum WindowContextTests {
         testPromptSurfaceCLINearMisses()
         testPromptSurfaceWeb()
         testPromptSurfaceApps()
+        testCaretTextBeforeCaret()
+        testCaretTextSelectionRange()
+        testWindowTitleFlattening()
+        testCaptureBudget()
     }
 
     // MARK: BrowserTitle
@@ -354,6 +358,57 @@ enum WindowContextTests {
         expect(PromptSurface.classify(app("com.anthropic.other")) == .none, "Unknown vendor app")
         expect(PromptSurface.classify(app("com.openai.chat.helper")) == .none, "Prefix is not a match")
         expect(PromptSurface.classify(WindowContextSnapshot()) == .none, "Empty snapshot")
+    }
+
+    // MARK: Caret text and capture budget
+
+    private static func testCaretTextBeforeCaret() {
+        expectEqual(CaretText.textBeforeCaret(value: "Hello world", selectionLocation: 11), "Hello world")
+        expectEqual(CaretText.textBeforeCaret(value: "Hello world", selectionLocation: 5), "Hello")
+        expectEqual(CaretText.textBeforeCaret(value: "Hello world", selectionLocation: 99), "Hello world")
+        expect(CaretText.textBeforeCaret(value: "Hello", selectionLocation: 0) == nil, "Caret at start")
+        expect(CaretText.textBeforeCaret(value: "   \n", selectionLocation: 4) == nil, "Whitespace only")
+        let long = String(repeating: "a", count: 300) + "END"
+        expectEqual(CaretText.textBeforeCaret(value: long, selectionLocation: 303)?.count ?? 0, CaretText.defaultLimit)
+        expect(CaretText.textBeforeCaret(value: long, selectionLocation: 303)?.hasSuffix("END") == true, "Keeps the text nearest the caret")
+        // Never split a surrogate pair: UTF-16 offset 3 is inside the emoji.
+        expectEqual(CaretText.textBeforeCaret(value: "ab\u{1F600}cd", selectionLocation: 3), "ab")
+        expect(CaretText.isSecure(role: "AXTextField", subrole: "AXSecureTextField"), "Secure subrole")
+        expect(CaretText.isSecure(role: "AXSecureTextField", subrole: nil), "Secure role")
+        expect(!CaretText.isSecure(role: "AXTextArea", subrole: nil), "Plain text area")
+    }
+
+    private static func testCaretTextSelectionRange() {
+        // A convenience space after the dictation is included in the selection.
+        let range = CaretText.rangeSelectingTextBeforeCaret(
+            value: "Hello world. ", selectionLocation: 13, selectionLength: 0, matching: "world."
+        )
+        expect(range?.location == 6 && range?.length == 7, "Expected (6, 7), got \(String(describing: range))")
+        let exact = CaretText.rangeSelectingTextBeforeCaret(
+            value: "Hello world.", selectionLocation: 12, selectionLength: 0, matching: " world. "
+        )
+        expect(exact?.location == 6 && exact?.length == 6, "Target is trimmed; got \(String(describing: exact))")
+        expect(CaretText.rangeSelectingTextBeforeCaret(value: "Hello world.", selectionLocation: 12, selectionLength: 3, matching: "world.") == nil, "Existing selection")
+        expect(CaretText.rangeSelectingTextBeforeCaret(value: "Hello world.", selectionLocation: 12, selectionLength: 0, matching: "planet.") == nil, "Text changed")
+        expect(CaretText.rangeSelectingTextBeforeCaret(value: "Hello world.", selectionLocation: 5, selectionLength: 0, matching: "world.") == nil, "Caret moved")
+        expect(CaretText.rangeSelectingTextBeforeCaret(value: "Hi", selectionLocation: 2, selectionLength: 0, matching: "  ") == nil, "Blank target")
+        expect(CaretText.rangeSelectingTextBeforeCaret(value: "Hi", selectionLocation: 2, selectionLength: 0, matching: "Oh, Hi") == nil, "Target longer than text")
+        expect(CaretText.rangeSelectingTextBeforeCaret(value: "Hi", selectionLocation: 9, selectionLength: 0, matching: "Hi") == nil, "Caret out of range")
+    }
+
+    private static func testWindowTitleFlattening() {
+        expectEqual(CaretText.flattened("  Notes\nDraft \n"), "Notes Draft")
+        expect(CaretText.flattened(" \n ") == nil, "Blank title")
+        expect(CaretText.flattened(nil) == nil, "Missing title")
+    }
+
+    private static func testCaptureBudget() {
+        expectEqual(CaptureBudget.timeout(remaining: 0.15, perCall: 0.05), Float(0.05))
+        expectEqual(CaptureBudget.timeout(remaining: 0.02, perCall: 0.05), Float(0.02))
+        expect(CaptureBudget.timeout(remaining: 0.001, perCall: 0.05) == nil, "Deadline passed")
+        expect(CaptureBudget.timeout(remaining: -1, perCall: 0.05) == nil, "Deadline passed")
+        expect(CaptureBudget.looksLikeTimeout(elapsed: 0.049, timeout: 0.05), "Took the whole timeout")
+        expect(!CaptureBudget.looksLikeTimeout(elapsed: 0.001, timeout: 0.05), "Fast failure is not a hang")
     }
 
     // MARK: Helpers
