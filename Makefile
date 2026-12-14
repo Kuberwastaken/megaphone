@@ -16,6 +16,11 @@ TEST_RUNNER = $(BUILD_DIR)/MegaphoneTests
 RESOURCES = $(CONTENTS)/Resources
 ARCH ?= $(shell uname -m)
 
+# Release builds are optimised. The transcript pipeline (term correction,
+# cleanup, meeting post-processing) is pure Swift string work that runs many
+# times slower unoptimised. Use `make OPTIMIZATION=-Onone` for a debug build.
+OPTIMIZATION ?= -O
+
 # The bundle's main executable is a small launcher that deploys back to
 # macOS 13. Older systems can actually run it and get told that macOS 26 is
 # required, instead of Launch Services failing with error -10825; on
@@ -43,12 +48,14 @@ $(APP_EXECUTABLE_TARGET): $(SOURCES) $(LAUNCHER_SOURCES) Info.plist $(ICON_ICNS)
 ifeq ($(ARCH),universal)
 	swiftc \
 		-parse-as-library \
+		$(OPTIMIZATION) \
 		-o "$(MACOS_DIR)/$(CORE_NAME)-arm64" \
 		-sdk $(shell xcrun --show-sdk-path) \
 		-target arm64-apple-macosx26.0 \
 		$(SOURCES)
 	swiftc \
 		-parse-as-library \
+		$(OPTIMIZATION) \
 		-o "$(MACOS_DIR)/$(CORE_NAME)-x86_64" \
 		-sdk $(shell xcrun --show-sdk-path) \
 		-target x86_64-apple-macosx26.0 \
@@ -76,6 +83,7 @@ ifeq ($(ARCH),universal)
 else
 	swiftc \
 		-parse-as-library \
+		$(OPTIMIZATION) \
 		-o "$(CORE_EXECUTABLE)" \
 		-sdk $(shell xcrun --show-sdk-path) \
 		-target $(ARCH)-apple-macosx26.0 \
