@@ -191,8 +191,8 @@ enum StreamedCleanupAssembly {
     }
 
     /// Joins cleaned parts in order with single spaces, dropping empty parts.
-    /// A list the model formatted keeps its lines: the part after it starts on
-    /// a new line, and a list that starts a part starts on its own line.
+    /// A list the model formatted keeps its lines: prose after it starts a
+    /// new paragraph, and a list that starts a part starts on its own line.
     static func join(_ parts: [String]) -> String {
         var result = ""
         for part in parts {
@@ -204,7 +204,17 @@ enum StreamedCleanupAssembly {
             }
             let previousLine = result.split(separator: "\n", omittingEmptySubsequences: false).last.map(String.init) ?? ""
             let nextLine = trimmed.split(separator: "\n", omittingEmptySubsequences: false).first.map(String.init) ?? ""
-            let separator = isListLine(previousLine) || isListLine(nextLine) ? "\n" : " "
+            let separator: String
+            switch (isListLine(previousLine), isListLine(nextLine)) {
+            case (true, false):
+                // A blank line, or Markdown reads the prose as a continuation
+                // of the last list item.
+                separator = "\n\n"
+            case (_, true):
+                separator = "\n"
+            case (false, false):
+                separator = " "
+            }
             result += separator + trimmed
         }
         return result

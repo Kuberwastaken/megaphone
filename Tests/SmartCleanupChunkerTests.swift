@@ -319,9 +319,16 @@ enum SmartCleanupChunkerTests {
     }
 
     private static func testAssemblyKeepsListLinesOnTheirOwnLines() {
+        // A blank line, or Markdown reads the prose as part of the last item.
         expectEqual(StreamedCleanupAssembly.join(["Things to buy:\n- Milk\n- Bread", "Then we head home."]),
-                    "Things to buy:\n- Milk\n- Bread\nThen we head home.",
-                    "prose after a list starts a new line")
+                    "Things to buy:\n- Milk\n- Bread\n\nThen we head home.",
+                    "prose after a list starts a new paragraph")
+        expectEqual(StreamedCleanupAssembly.join(["The steps:\n1. Freeze\n2. Tag", "After that we ship."]),
+                    "The steps:\n1. Freeze\n2. Tag\n\nAfter that we ship.",
+                    "prose after a numbered list starts a new paragraph")
+        expectEqual(StreamedCleanupAssembly.join(["Buy:\n- Milk", "- Bread\n- Eggs"]),
+                    "Buy:\n- Milk\n- Bread\n- Eggs",
+                    "a list continued in the next part stays one list")
         expectEqual(StreamedCleanupAssembly.join(["We need three things.", "1. Milk\n2. Bread"]),
                     "We need three things.\n1. Milk\n2. Bread",
                     "a list after prose starts on a new line")
