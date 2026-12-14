@@ -173,13 +173,20 @@ source — it's a clean-room reimpl of Char, GPL-3.0; the thresholds are facts):
 
 ## Notes quality
 
-- **Map-reduce the final summary** over even-sized transcript windows (Meetily's
-  `rough_token_count = ceil(chars*0.35)`, chunk at `context−300`, ~100 overlap,
-  snap to sentence then word), map each window to structured notes, then reduce.
-  Fixes the start-bias better than the rolling digest alone, and beats Hyprnote,
-  which sends the whole transcript in one shot and breaks past ~15 min on a 4k
-  model. Scale output section budget by transcript length (Hyprnote
-  `summary_length_policy`: ~6k chars → 2–4 sections, 30k → 5–8).
+- **Map → store → reduce** (done; `MeetingNotesPipeline`). The rolling digest
+  the model re-emitted every few minutes is gone: it plateaued at the reply-token
+  cap, so late topics never made it in, and a failed fold silently dropped its
+  chunk. Now every ~3 minutes of conversation (cut at speaker turns) is
+  summarised on its own into a stored record; a failed window is retried as
+  smaller, stricter halves, then stored as failed and retried after the call
+  ("notes incomplete" if it still fails). After speaker labelling and
+  corrections, changed or failed windows are re-summarised, the records are
+  reduced (hierarchically when they don't fit) into the final notes, and every
+  line is grounded against the transcript by content-word overlap. Speakers and
+  owners are constrained to the labels in the window. Structured output runs
+  under stricter safety checks than plain text and refuses ordinary work talk
+  as "sensitive", so a refused window falls back to a plain-text item format.
+  Open: scale the section budget with length (Hyprnote `summary_length_policy`).
 - **Fixed-section templates** as the anti-recency lever (Hyprnote): force
   Decisions / Action Items / Next Steps sections so the model must cover the
   whole meeting. We already have `MeetingTemplate.sections`; use them in the

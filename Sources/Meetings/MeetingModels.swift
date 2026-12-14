@@ -100,6 +100,89 @@ struct MeetingRollingState: Codable, Equatable, Sendable {
     }
 }
 
+/// One line of a window's notes — a key point, decision, task, or open
+/// question — tied to the transcript line that supports it.
+struct MeetingNoteLine: Codable, Equatable, Sendable {
+    var text: String
+    /// The speaker label exactly as the transcript shows it ("You", a name,
+    /// "Speaker 2"). For a task it is the person who took it on; nil means
+    /// unassigned (or, for a question, nobody in particular).
+    var speaker: String?
+    /// Transcript time of the supporting line, so notes link back into the
+    /// transcript and coverage can be measured.
+    var seconds: TimeInterval
+    /// A short title of what a key point is about; nil for other lines.
+    var topic: String?
+
+    init(text: String, speaker: String? = nil, seconds: TimeInterval, topic: String? = nil) {
+        self.text = text
+        self.speaker = speaker
+        self.seconds = seconds
+        self.topic = topic
+    }
+}
+
+/// The notes for one stretch (about three minutes of speech) of a meeting,
+/// summarised on its own and stored on the meeting. Windows are never
+/// rewritten by later ones, so nothing said early can be crowded out or
+/// overwritten as the call goes on.
+struct MeetingWindowNotes: Codable, Equatable, Sendable {
+    enum State: String, Codable, Sendable {
+        case mapped
+        /// The model couldn't summarise this stretch; retried when the call
+        /// ends, and reported as "notes incomplete" if it still fails.
+        case failed
+    }
+
+    /// Meeting time of the window's first and last transcript lines.
+    var start: TimeInterval
+    var end: TimeInterval
+    var state: State
+    /// Model calls spent on this stretch so far.
+    var attempts: Int
+    /// The transcript lines the window was summarised from. Lets the final
+    /// pass tell whether speaker labelling or corrections changed the text
+    /// enough to summarise it again, and is what every line is checked against.
+    var sourceText: String
+    var points: [MeetingNoteLine] = []
+    var decisions: [MeetingNoteLine] = []
+    var tasks: [MeetingNoteLine] = []
+    var questions: [MeetingNoteLine] = []
+
+    init(start: TimeInterval, end: TimeInterval, state: State, attempts: Int, sourceText: String,
+         points: [MeetingNoteLine] = [], decisions: [MeetingNoteLine] = [],
+         tasks: [MeetingNoteLine] = [], questions: [MeetingNoteLine] = []) {
+        self.start = start
+        self.end = end
+        self.state = state
+        self.attempts = attempts
+        self.sourceText = sourceText
+        self.points = points
+        self.decisions = decisions
+        self.tasks = tasks
+        self.questions = questions
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case start, end, state, attempts, sourceText, points, decisions, tasks, questions
+    }
+
+    /// Tolerant decoding, like `MeetingRecord`, so fields added later never
+    /// stop a saved meeting from loading.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        start = try c.decodeIfPresent(TimeInterval.self, forKey: .start) ?? 0
+        end = try c.decodeIfPresent(TimeInterval.self, forKey: .end) ?? start
+        state = try c.decodeIfPresent(State.self, forKey: .state) ?? .failed
+        attempts = try c.decodeIfPresent(Int.self, forKey: .attempts) ?? 0
+        sourceText = try c.decodeIfPresent(String.self, forKey: .sourceText) ?? ""
+        points = try c.decodeIfPresent([MeetingNoteLine].self, forKey: .points) ?? []
+        decisions = try c.decodeIfPresent([MeetingNoteLine].self, forKey: .decisions) ?? []
+        tasks = try c.decodeIfPresent([MeetingNoteLine].self, forKey: .tasks) ?? []
+        questions = try c.decodeIfPresent([MeetingNoteLine].self, forKey: .questions) ?? []
+    }
+}
+
 struct MeetingNotesSection: Codable, Equatable, Sendable {
     var heading: String
     var bullets: [String]
@@ -207,9 +290,18 @@ struct MeetingRecord: Codable, Equatable, Identifiable, Sendable {
     var seriesKey: String?
     var userNotes: String = ""
     var segments: [MeetingSegment] = []
+    /// Live notes shown during the call. For meetings recorded with window
+    /// notes this is derived from `noteWindows`; older meetings stored it
+    /// directly, so it stays persisted for them (and for older app versions).
     var rollingState = MeetingRollingState()
+    /// The per-window notes the final notes are built from, in time order.
+    /// Empty for meetings recorded before window notes existed.
+    var noteWindows: [MeetingWindowNotes] = []
     var notes: MeetingNotes?
     var status: MeetingNotesStatus = .live
+    /// Why the notes are missing or incomplete, in words for the reader
+    /// (e.g. part of the call couldn't be summarised). nil when all is well.
+    var notesIssue: String?
     /// Path of the Markdown file relative to the notes folder, once written.
     var markdownPath: String?
 
@@ -246,7 +338,7 @@ struct MeetingRecord: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, titleSource, template, startedAt, endedAt, sourceApp, sourceBundleID, calendarEventTitle
-        case attendees, seriesKey, userNotes, segments, rollingState, notes, status, markdownPath
+        case attendees, seriesKey, userNotes, segments, rollingState, noteWindows, notes, status, notesIssue, markdownPath
     }
 
     /// Tolerant decoding: fields added in later versions fall back to their
@@ -267,8 +359,10 @@ struct MeetingRecord: Codable, Equatable, Identifiable, Sendable {
         userNotes = try c.decodeIfPresent(String.self, forKey: .userNotes) ?? ""
         segments = try c.decodeIfPresent([MeetingSegment].self, forKey: .segments) ?? []
         rollingState = try c.decodeIfPresent(MeetingRollingState.self, forKey: .rollingState) ?? MeetingRollingState()
+        noteWindows = try c.decodeIfPresent([MeetingWindowNotes].self, forKey: .noteWindows) ?? []
         notes = try c.decodeIfPresent(MeetingNotes.self, forKey: .notes)
         status = try c.decodeIfPresent(MeetingNotesStatus.self, forKey: .status) ?? .ready
+        notesIssue = try c.decodeIfPresent(String.self, forKey: .notesIssue)
         markdownPath = try c.decodeIfPresent(String.self, forKey: .markdownPath)
     }
 }

@@ -411,6 +411,8 @@ private struct MeetingRow: View {
             Text("Writing notes…").font(.caption).foregroundStyle(.secondary)
         } else if meeting.status == .transcriptOnly {
             Text("Transcript only").font(.caption).foregroundStyle(.secondary)
+        } else if meeting.notesIssue != nil, meeting.notes != nil {
+            Text("Notes incomplete").font(.caption).foregroundStyle(.secondary)
         } else if hovering {
             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
         }
@@ -861,8 +863,21 @@ private struct MeetingDetailView: View {
         meeting.notes?.actionItems ?? meeting.rollingState.actionItems
     }
 
-    @ViewBuilder
     private var notesBody: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Part of the call couldn't be summarised, or the summary pass
+            // failed: say so instead of quietly showing less.
+            if let issue = meeting.notesIssue, !isLive, meeting.notes != nil {
+                Label(issue, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            notesContent
+        }
+    }
+
+    @ViewBuilder
+    private var notesContent: some View {
         let writing = isLive && recorder.isWritingNotes
         if let notes = meeting.notes, !(writing && notes.summary.isEmpty && notes.sections.isEmpty) {
             VStack(alignment: .leading, spacing: 22) {
@@ -902,6 +917,7 @@ private struct MeetingDetailView: View {
     }
 
     private var emptyNotesMessage: String {
+        if let issue = meeting.notesIssue, !isLive { return issue }
         switch meeting.status {
         case .live: return "Notes start appearing a few minutes in. Keep talking — or type in the notepad."
         case .processing: return "Writing notes…"

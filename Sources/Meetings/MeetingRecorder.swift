@@ -12,11 +12,14 @@ private let meetingRecorderLog = OSLog(subsystem: "com.kuberwastaken.megaphone",
 ///    when a calendar event with a meeting link is happening, otherwise the
 ///    user gets a one-tap prompt.
 /// 3. The mic ("You") and the call's system audio ("Them") stream into two
-///    on-device transcription tracks; every few minutes the newest transcript
-///    is folded into rolling notes, and everything is saved as it goes.
-/// 4. When the call app lets go of the mic the meeting ends, the final notes
-///    are written in seconds, the title is upgraded if it was generic, and the
-///    Markdown lands in the notes folder.
+///    on-device transcription tracks; every ~3 minutes of conversation is
+///    summarised on its own into a stored window record (see
+///    `MeetingNotesPipeline`), and everything is saved as it goes.
+/// 4. When the call app lets go of the mic the meeting ends; once speaker
+///    labels and corrections are applied, changed or failed windows are
+///    summarised again, the records are reduced into the final notes, the
+///    title is upgraded if it was generic, and the Markdown lands in the
+///    notes folder.
 @MainActor
 final class MeetingRecorder: ObservableObject {
     static let shared = MeetingRecorder()
@@ -218,7 +221,7 @@ final class MeetingRecorder: ObservableObject {
     private var micAudioWriter: MeetingTrackAudioWriter?
     private var systemAudioWriter: MeetingTrackAudioWriter?
     private var tracks: [MeetingTranscriptionTrack] = []
-    private var foldTask: Task<Void, Never>?
+    private var mapTask: Task<Void, Never>?
     private var heartbeat: Timer?
     private var activeCallApp: MeetingApp?
     private var startedAutomatically = false
@@ -409,12 +412,13 @@ final class MeetingRecorder: ObservableObject {
         store.save(record)
         readScreenRosterIfNeeded(app: app)
 
-        // Crash safety and rolling notes: persist and try a fold every 30s.
+        // Crash safety and live notes: persist and check for a ready window
+        // every 30s.
         heartbeat = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, let current = self.current, self.phase == .recording else { return }
                 self.store.save(current)
-                self.scheduleFold()
+                self.scheduleMap()
             }
         }
         os_log(.info, log: meetingRecorderLog, "meeting started (%{public}@, automatic: %d)", app?.displayName ?? "manual", automatic ? 1 : 0)
@@ -453,6 +457,10 @@ final class MeetingRecorder: ObservableObject {
         phase = .finishing
         heartbeat?.invalidate()
         heartbeat = nil
+        // An in-flight window would hold up the final pass (and read the
+        // transcript before speaker labels exist); drop it, and the final
+        // pass summarises that stretch with everything else that's left.
+        mapTask?.cancel()
         microphone?.stop()
         systemAudio?.stop()
         microphone = nil
@@ -512,8 +520,8 @@ final class MeetingRecorder: ObservableObject {
         segment.text = MeetingTranscriptCleanup.clean(segment.text)
         guard !segment.text.isEmpty else { return }
         current?.segments.append(segment)
-        // While finishing, the final flush owns the rolling notes.
-        if phase == .recording { scheduleFold() }
+        // While finishing, the final pass owns the window notes.
+        if phase == .recording { scheduleMap() }
     }
 
     private func updateCaption(_ speaker: MeetingSpeaker, _ text: String) {
@@ -525,42 +533,36 @@ final class MeetingRecorder: ObservableObject {
             .joined(separator: "\n")
     }
 
-    private func scheduleFold() {
-        guard foldTask == nil, current != nil else { return }
-        foldTask = Task { @MainActor in
-            defer { foldTask = nil }
-            await foldAvailableChunks(force: false)
+    private func scheduleMap() {
+        guard mapTask == nil, current != nil else { return }
+        mapTask = Task { @MainActor in
+            defer { mapTask = nil }
+            await mapReadyWindows()
         }
     }
 
-    /// Folds ready transcript into the rolling notes, one chunk at a time.
-    /// While live, segments from the last few seconds are held back because
-    /// the two tracks finalize at slightly different times.
-    private func foldAvailableChunks(force: Bool) async {
+    /// Summarises each full window of new transcript on its own and stores
+    /// the record on the meeting. A window that fails is stored as failed
+    /// (and retried when the call ends), so the cursor never skips speech.
+    private func mapReadyWindows() async {
         guard await summarizer.isAvailable else { return }
-        while let record = current, !Task.isCancelled {
-            let elapsed = (record.endedAt ?? Date()).timeIntervalSince(record.startedAt)
-            // Echo removal only pairs a mic line with call audio that was
-            // playing within a second of it, so the already-folded past can be
-            // skipped without changing the result.
-            let recent = record.segments.filter { $0.end >= record.rollingState.coveredUntil - 3 }
-            let pending = MeetingTranscript.removingEchoes(recent)
-                .filter { $0.start >= record.rollingState.coveredUntil && (force || $0.end < elapsed - 10) }
-                .sorted { $0.start < $1.start }
-            guard !pending.isEmpty else { return }
-            let budget = await summarizer.chunkBudget(for: record.rollingState)
-            guard let chunk = MeetingChunker.nextChunk(pending: pending, budgetTokens: budget, force: force) else { return }
-            let context = MeetingContextInfo(title: record.title, attendees: record.attendees, app: record.sourceApp)
-            do {
-                let next = try await summarizer.fold(chunk, into: record.rollingState, context: context)
-                current?.rollingState = next
-                if let current { store.save(current) }
-            } catch {
-                os_log(.error, log: meetingRecorderLog, "rolling notes failed: %{public}@", error.localizedDescription)
-                // Skip past this chunk so one bad stretch can't stall the notes.
-                current?.rollingState.coveredUntil = chunk.endTime
-                if !force { return }
+        let budget = await summarizer.windowBudget()
+        while let record = current, phase == .recording, !Task.isCancelled {
+            let context = MeetingNotesContext(record: record)
+            let elapsed = Date().timeIntervalSince(record.startedAt)
+            let pending = MeetingNotesPipeline.pendingSegments(record, elapsed: elapsed)
+            guard let window = MeetingWindowPlanner.nextWindow(pending: pending, budgetTokens: budget, force: false, label: context.label) else { return }
+            let notes = await MeetingNotesPipeline.summarize(
+                window, context: context, earlierTopics: MeetingNotesPipeline.earlierTopics(record.noteWindows), mapper: summarizer
+            )
+            guard !Task.isCancelled, var updated = current, updated.id == record.id else { return }
+            if notes.contains(where: { $0.state == .failed }) {
+                os_log(.error, log: meetingRecorderLog, "a notes window failed; it will be retried when the call ends")
             }
+            updated.noteWindows.append(contentsOf: notes)
+            updated.rollingState = MeetingNotesPipeline.rollingState(from: updated.noteWindows)
+            current = updated
+            store.save(updated)
         }
     }
 
@@ -568,9 +570,9 @@ final class MeetingRecorder: ObservableObject {
         // The tracks' last segments hop to the main actor asynchronously;
         // give them a moment to land before summarizing.
         try? await Task.sleep(for: .milliseconds(300))
-        // Let any in-flight live fold finish, then flush the tail.
-        if let running = foldTask { await running.value }
-        await foldAvailableChunks(force: true)
+        // Let the cancelled live window unwind; the final pass maps the tail
+        // once speaker labels and corrections are in.
+        if let running = mapTask { await running.value }
         guard var record = current else { return }
         record.userNotes = notepad
 
@@ -599,7 +601,9 @@ final class MeetingRecorder: ObservableObject {
         applyTermCorrection(to: &record)
 
         // Acoustic speaker detection on the recorded tracks (if installed),
-        // before notes so the summarizer sees the labelled transcript.
+        // before notes so the final pass sees the labelled, corrected
+        // transcript: windows whose words changed are summarised again, and
+        // the rest move onto the new speaker labels.
         await applyDiarization(to: &record)
 
         current = record
@@ -734,64 +738,52 @@ final class MeetingRecorder: ObservableObject {
 
     /// Writes the final notes, and an AI title when the current one is
     /// generic. `onPartial` receives the notes as they stream. On failure the
-    /// record keeps whatever notes it already had, so regenerating never
-    /// loses them.
+    /// record keeps its window notes and whatever notes it already had, so
+    /// regenerating never loses them.
     static func withFinalNotes(
         _ record: MeetingRecord,
         summarizer: MeetingSummarizer,
         onPartial: ((MeetingNotes) -> Void)? = nil
     ) async -> MeetingRecord {
         var record = record
-        guard await summarizer.isAvailable, !(record.rollingState.isEmpty && record.userNotes.isEmpty) else {
+        guard await summarizer.isAvailable else {
             record.status = .transcriptOnly
             return record
         }
-        let context = MeetingContextInfo(
-            title: record.title,
-            attendees: record.attendees,
-            app: record.sourceApp,
-            template: record.template,
-            duration: record.duration
+        let previousTitle = record.title
+        let windowBudget = await summarizer.windowBudget()
+        let digestBudget = await summarizer.digestBudget()
+        record = await MeetingNotesPipeline.buildNotes(
+            record, mapper: summarizer, reducer: summarizer,
+            windowBudget: windowBudget, digestBudget: digestBudget, onPartial: onPartial
         )
-        do {
-            var latest: MeetingNotes?
-            for try await partial in try await summarizer.streamFinalNotes(state: record.rollingState, userNotes: record.userNotes, context: context) {
-                latest = partial
-                onPartial?(partial)
-            }
-            guard let notes = latest else { throw MeetingSummarizer.Failure.timedOut }
-            record.notes = notes
-            if record.titleSource.isReplaceable, !notes.title.isEmpty, notes.title != context.title {
-                record.title = notes.title
-                record.titleSource = .ai
-            }
-            record.status = .ready
-        } catch {
-            os_log(.error, log: meetingRecorderLog, "final notes failed: %{public}@", error.localizedDescription)
-            record.status = .transcriptOnly
+        if let issue = record.notesIssue {
+            os_log(.error, log: meetingRecorderLog, "notes incomplete: %{public}@", issue)
+        }
+        if let notes = record.notes, record.titleSource.isReplaceable, !notes.title.isEmpty, notes.title != previousTitle {
+            record.title = notes.title
+            record.titleSource = .ai
         }
         return record
     }
 
-    /// Rebuilds the notes for a saved meeting from its transcript.
+    /// Rebuilds the notes for a saved meeting from its transcript, summarising
+    /// every window afresh.
     func regenerateNotes(for record: MeetingRecord) async {
         var record = record
         record.rollingState = MeetingRollingState()
+        record.noteWindows = []
+        record.notesIssue = nil
         record.status = .processing
         store.save(record)
-        let segments = MeetingTranscript.removingEchoes(record.segments).sorted { $0.start < $1.start }
-        let context = MeetingContextInfo(title: record.title, attendees: record.attendees, app: record.sourceApp)
-        var cursor = 0
-        while cursor < segments.count, await summarizer.isAvailable {
-            let budget = await summarizer.chunkBudget(for: record.rollingState)
-            guard let chunk = MeetingChunker.nextChunk(pending: Array(segments[cursor...]), budgetTokens: budget, force: true),
-                  !chunk.segments.isEmpty else { break }
-            if let next = try? await summarizer.fold(chunk, into: record.rollingState, context: context) {
-                record.rollingState = next
-            }
-            cursor += chunk.segments.count
-        }
         record = await Self.withFinalNotes(record, summarizer: summarizer)
+        store.save(record)
+    }
+
+    /// Finishes a meeting interrupted mid-call: windows already stored are
+    /// kept, and only the rest (plus any that failed) is summarised.
+    private func finishInterrupted(_ record: MeetingRecord) async {
+        let record = await Self.withFinalNotes(record, summarizer: summarizer)
         store.save(record)
     }
 
@@ -804,7 +796,7 @@ final class MeetingRecorder: ObservableObject {
                 record.endedAt = record.segments.map(\.end).max().map { record.startedAt.addingTimeInterval($0) } ?? record.startedAt
             }
             store.save(record)
-            Task { await regenerateNotes(for: record) }
+            Task { await finishInterrupted(record) }
         }
     }
 
