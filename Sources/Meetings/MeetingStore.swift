@@ -131,7 +131,8 @@ final class MeetingStore: ObservableObject {
                 removeEmptyFolders(above: notesFolder.appendingPathComponent(oldPath))
             }
             record.markdownPath = relative
-            try MeetingMarkdown.render(record, includeTranscript: includeTranscriptInMarkdown)
+            try MeetingMarkdown.render(record, includeTranscript: includeTranscriptInMarkdown,
+                                       punctuation: MeetingTranscript.savedPunctuationStyle)
                 .write(to: markdownURL, atomically: true, encoding: .utf8)
             try encoder.encode(record).write(to: recordURL(record.id), options: .atomic)
         } catch {

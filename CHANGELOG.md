@@ -10,23 +10,44 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 - `MINOR` changes add user-visible features and improvements.
 - `PATCH` changes fix bugs, polish existing behavior, or make small internal improvements.
 
-## [Unreleased]
+## [1.4.2] - 2026-12-14
+
+A reliability release for dictation, with a first round of fixes for meeting notes.
 
 ### Fixed
 
-- **Dictation no longer rewrites words you said correctly.** 1.4.1 started running a fuzzy vocabulary matcher over every dictation, and it swapped ordinary words for terms that merely looked or sounded similar: "my" → "Ma", "use" → "USA", "would" → "Could", "couldn't" → "Could't", "throughout" → "throughput". It is replaced by a matcher that leaves text alone unless it is clearly one of your terms. A correctly spelled word is never changed; contractions, names the spell checker knows, URLs, emails, paths and other code-like text are never touched; nothing is matched across punctuation; and when two terms fit about equally well it does nothing rather than guess. ([#23](https://github.com/kuberwastaken/megaphone/issues/23))
+- **Dictation no longer rewrites words you said correctly.** 1.4.1 started running a fuzzy vocabulary matcher over every dictation, and it swapped ordinary words for terms that merely looked or sounded similar: "my" → "Ma", "use" → "USA", "would" → "Could", "couldn't" → "Could't", "throughout" → "throughput". It is replaced by a matcher that leaves text alone unless it is clearly one of your terms. A correctly spelled word is never changed; contractions, names the spell checker knows, URLs, emails, paths and other code-like text are never touched; nothing is matched across punctuation; a word must sound like a term, not just look like it; and when two terms fit about equally well it does nothing rather than guess. ([#23](https://github.com/kuberwastaken/megaphone/issues/23))
 - **Words Megaphone learned by itself are never used as replacements.** Automatically learned words only help the recogniser hear you. Text is rewritten only toward words you added to your Dictionary yourself and the context packs active for the app you are in.
 - **Exact mode is exact again.** It applies your own Exact Corrections and nothing else.
-- **Your Exact Corrections run before the automatic term fix**, so a rule you wrote can no longer be pre-empted.
+- **Your Exact Corrections run once, before the automatic term fix.** A rule you wrote can no longer be pre-empted, and a rule whose replacement contains what was heard ("Rao → Priya Rao") is no longer applied twice.
+- **Long dictations no longer spin, show a failure mark, and then paste anyway.** Smart cleanup had a fixed time limit, so every long passage waited out the limit and fell back. The wait is now sized to the passage and to how fast the model is running on your Mac; a passage it cannot finish in time is pasted straight away with basic cleanup, and falling back is no longer shown as a failure.
+- **Smart cleanup can no longer silently drop part of a long dictation.** If the model returns only part of what you said, or a summary, the result is rejected and the full text is pasted.
+- **Filler words are always removed** outside Exact mode. They used to survive whenever Smart cleanup succeeded. Removing one no longer damages the punctuation or capitalisation around it.
+- **Ordinary sentences are no longer swallowed as "Hey Megaphone" commands.** "Hey, make a form for the signup page" is a dictation, not a command.
+- **Dictations that begin "I can't…", "Here's…" or "Sure," are no longer rejected** as if the model had replied instead of transcribing.
+- **The Dictionary no longer learns junk.** Words capitalised only because they followed a pause ("Could", "Write"), contractions ("I'm"), interjections and words with trailing punctuation ("API.") were being learned. Learning now reads what you actually said rather than the app's own corrected text, and existing learned junk is cleaned up once on first launch. Words you added or starred are never touched.
+- **Accidental taps of the hotkey no longer fill the Run Log** with empty entries.
+- **Meetings: ordinary words are no longer rewritten into attendee names or terms.** "I mean" could become "I" plus an attendee's name, "as" could become "AWS", and "we'll" could be mangled by a term said elsewhere in the call. Meetings now use the same conservative matcher as dictation, and words harvested from the transcript are never used as replacements.
+- **Meetings: your own lines are no longer deleted as "echo".** A reply that shared a few everyday words with what the other side had just said was dropped. Only a near-verbatim repeat of a long line is now treated as echo.
+- **Meetings: repeated words are no longer collapsed across sentences or in numbers** ("We shipped it. It works", "five five two zero").
+- **Meetings: speaker labels.** On a call with one other person every far-side line is that person rather than "Speaker 1, 2, 3"; your own voice is no longer split into "You" and "In-room 1"; speakers with only a few words are merged into their neighbours; a label no longer flips mid-sentence.
+- **Meetings: notes cover the whole call.** Notes used to be rebuilt from a single running summary that stopped growing after a few minutes, so long calls were summarised from their opening and some calls produced no notes at all. Each stretch of the call is now summarised on its own and stored, a stretch that fails is retried instead of skipped, and the final notes are assembled after speaker labels and corrections are applied. Every decision, task and question is checked against the transcript and dropped if nothing supports it; tasks keep the speaker who took them on; and when part of a call could not be summarised the note says so.
+- **Meetings: the transcript reads as turns.** One- and two-word fragments are folded into the sentence they belong to, an acknowledgement no longer cuts the other person's sentence in half, pure noise ("Mm") is hidden, and long monologues are split into paragraphs with their own timestamps.
+- **Meetings: calendar details are kept** when the call window's title does not match the event, instead of saving the meeting with no attendees and a raw window title.
+- **The speaker-detection model download identifies itself as Megaphone.**
 
 ### Improved
 
-- **Split and mis-cased terms are joined up.** "git hub" → "GitHub", "github" → "GitHub", "fine tuning" → "fine-tuning", "check points" → "checkpoints", alongside near-misses such as "fresh disk" → "Freshdesk".
-- **Your own Dictionary words now come first when the recogniser's hint list is full**, followed by the active context packs; automatically learned words only fill what is left.
-- **Faster.** The term fix checks spelling once per dictation instead of once per word and no longer runs on the main thread.
+- **Split and mis-cased terms are joined up.** "git hub" → "GitHub", "github" → "GitHub", "fine tuning" → "fine-tuning", "check points" → "checkpoints".
+- **Heard-as aliases in context packs.** Mishearings that are themselves real words can now be fixed where they are unambiguous: in a terminal or editor, "cloud code" → "Claude Code".
+- **Your own Dictionary words come first when the recogniser's hint list is full**, followed by the active context packs taking turns; learned words keep a share. Accepting a suggestion makes it your own word.
+- **Context pack updates reach everyone.** Built-in packs used to freeze at the version you had when you first changed a pack setting.
+- **Faster.** The app is now built with compiler optimisation; the term fix checks spelling once per dictation instead of once per word and no longer runs on the main thread.
 
 ### Added
 
+- **Onboarding in Liquid Glass.** The setup window is translucent with glass tiles, clear white buttons, a single progress track and no accent colours.
+- **Larger and new context packs**: Software & Engineering and AI & ML are much broader, and DevOps & Cloud, Data & Analytics and Marketing & Growth are new. Settings shows how many terms each pack carries.
 - **Fix misheard terms in dictation** (Settings → Dictionary → Context Packs) turns the automatic term fix off if you would rather not have it.
 
 ## [1.4.1] - 2026-12-02

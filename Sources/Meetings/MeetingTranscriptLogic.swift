@@ -6,6 +6,8 @@ import Foundation
 enum MeetingTranscript {
     /// Orders segments from both sources by time and joins consecutive lines
     /// from the same speaker that are less than `joinGap` seconds apart.
+    /// The older, segment-level assembly: what a person reads goes through
+    /// `readable`, which builds turns instead.
     static func merged(_ segments: [MeetingSegment], joinGap: TimeInterval = 2.0) -> [MeetingSegment] {
         let ordered = segments
             .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -31,10 +33,44 @@ enum MeetingTranscript {
         return lhs.speaker == .me && rhs.speaker == .them
     }
 
-    /// The transcript as the reader sees it, in the app and in the Markdown
-    /// export: echoes removed, then consecutive lines merged.
-    static func readable(_ segments: [MeetingSegment]) -> [MeetingSegment] {
-        merged(removingEchoes(segments))
+    /// The transcript as the reader sees it, in the app, the Markdown export
+    /// and search context: echoes removed, then built into turns (see
+    /// `MeetingTurnBuilder.turns`), with the user's pause-punctuation style
+    /// applied to each turn as dictation applies it.
+    static func readable(
+        _ segments: [MeetingSegment],
+        punctuation: TranscriptTidier.PunctuationStyle = .standard
+    ) -> [MeetingSegment] {
+        let turns = MeetingTurnBuilder.turns(removingEchoes(segments))
+        guard punctuation != .standard else { return turns }
+        return turns.map { turn in
+            var turn = turn
+            turn.text = restrained(turn.text, style: punctuation)
+            return turn
+        }
+    }
+
+    /// The pause-punctuation style the user chose for dictation, which the
+    /// meeting transcript follows too. Same key AppState stores it under.
+    static var savedPunctuationStyle: TranscriptTidier.PunctuationStyle {
+        TranscriptTidier.PunctuationStyle(rawValue: UserDefaults.standard.string(forKey: "punctuation_style") ?? "") ?? .standard
+    }
+
+    /// Turns are rebuilt on every transcript update while a meeting is live,
+    /// but only the newest ones change; earlier turns' restrained text is
+    /// reused rather than re-tagged.
+    private static let restrainedCache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 4_000
+        return cache
+    }()
+
+    private static func restrained(_ text: String, style: TranscriptTidier.PunctuationStyle) -> String {
+        let key = "\(style.rawValue)\u{1}\(text)" as NSString
+        if let hit = restrainedCache.object(forKey: key) { return hit as String }
+        let result = TranscriptTidier.restrainPunctuation(text, style: style)
+        restrainedCache.setObject(result as NSString, forKey: key)
+        return result
     }
 
     /// A mic line shorter than this is never treated as an echo: short
@@ -164,7 +200,11 @@ enum MeetingOrganizer {
 }
 
 enum MeetingMarkdown {
-    static func render(_ record: MeetingRecord, includeTranscript: Bool = true) -> String {
+    static func render(
+        _ record: MeetingRecord,
+        includeTranscript: Bool = true,
+        punctuation: TranscriptTidier.PunctuationStyle = .standard
+    ) -> String {
         var out: [String] = []
         let dateFormatter = ISO8601DateFormatter()
         dateFormatter.formatOptions = [.withInternetDateTime]
@@ -250,7 +290,7 @@ enum MeetingMarkdown {
         if includeTranscript, !record.segments.isEmpty {
             out.append("## Transcript")
             out.append("")
-            for segment in MeetingTranscript.readable(record.segments) {
+            for segment in MeetingTranscript.readable(record.segments, punctuation: punctuation) {
                 out.append("**[\(MeetingTranscript.timestamp(segment.start))] \(segment.speakerLabel ?? record.label(for: segment.speaker)):** \(segment.text)")
                 out.append("")
             }
@@ -773,7 +813,12 @@ enum MeetingRetrieval {
 
     /// One meeting as compact context: its notes, then transcript lines that
     /// mention the question's words, cut to `maxCharacters`.
-    static func contextBlock(for record: MeetingRecord, terms: Set<String>, maxCharacters: Int) -> String {
+    static func contextBlock(
+        for record: MeetingRecord,
+        terms: Set<String>,
+        maxCharacters: Int,
+        punctuation: TranscriptTidier.PunctuationStyle = .standard
+    ) -> String {
         var lines: [String] = []
         let date = record.startedAt.formatted(date: .abbreviated, time: .shortened)
         lines.append("MEETING: \(record.title) — \(date)\(record.sourceApp.map { " (\($0))" } ?? "")")
@@ -790,7 +835,7 @@ enum MeetingRetrieval {
         }
         if !record.userNotes.isEmpty { lines.append("MY NOTES: " + record.userNotes.replacingOccurrences(of: "\n", with: "; ")) }
 
-        let merged = MeetingTranscript.readable(record.segments)
+        let merged = MeetingTranscript.readable(record.segments, punctuation: punctuation)
         let relevant = terms.isEmpty ? [] : merged.filter { !MeetingNotesCleanup.significantWords($0.text).isDisjoint(with: terms) }
         if !relevant.isEmpty {
             lines.append("RELEVANT TRANSCRIPT:")

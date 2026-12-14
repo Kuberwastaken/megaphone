@@ -236,8 +236,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             defer: false
         )
         window.title = AppName.displayName
+        window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = true
+        // The content draws its own glass over the blurred desktop.
+        window.isOpaque = false
+        window.backgroundColor = .clear
         window.contentView = NSHostingView(rootView: setupView)
         window.minSize = NSSize(width: 520, height: 680)
         window.center()
