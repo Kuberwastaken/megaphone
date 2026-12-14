@@ -162,12 +162,15 @@ private enum CommandInvocation: String {
 private enum SessionIntent {
     case dictation
     case command(invocation: CommandInvocation, selectedText: String)
+    /// Edit mode might apply but the selection could not be read at the
+    /// hotkey; resolved from the session's context before processing.
+    case selectionPending(invocation: CommandInvocation)
 
     var isCommandMode: Bool {
         switch self {
         case .dictation:
             return false
-        case .command:
+        case .command, .selectionPending:
             return true
         }
     }
@@ -176,7 +179,7 @@ private enum SessionIntent {
         switch self {
         case .dictation:
             return .dictation
-        case .command(let invocation, _):
+        case .command(let invocation, _), .selectionPending(let invocation):
             switch invocation {
             case .automatic:
                 return .commandAutomatic
@@ -188,7 +191,7 @@ private enum SessionIntent {
 
     var persistedSelectedText: String? {
         switch self {
-        case .dictation:
+        case .dictation, .selectionPending:
             return nil
         case .command(_, let selectedText):
             return selectedText
@@ -197,7 +200,7 @@ private enum SessionIntent {
 
     var isManualCommand: Bool {
         switch self {
-        case .command(invocation: .manual, _):
+        case .command(invocation: .manual, _), .selectionPending(invocation: .manual):
             return true
         default:
             return false
@@ -395,8 +398,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
         // packs active for whatever app they're dictating into (software pack
         // in VS Code, design in Figma…), so jargon is right before it's
         // misheard — not only in meetings.
+        // The page URL comes from the latest capture (the hotkey's, just
+        // before recording starts) rather than a blocking read here.
         let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        let packs = ContextPackStore.shared.resolved(forApp: bundleID)
+        let packs = ContextPackStore.shared.resolved(forApp: bundleID, url: AppContextService.recentDocumentURL(forBundleID: bundleID))
         let dictionary = DictionaryStore.shared
         var terms = PackResolver.biasingTerms(
             manual: dictionary.activeManualTerms,
@@ -432,14 +437,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// corrector rightly never rewrites. The user's own Exact Corrections
     /// have already run, and an alias never claims a phrase they wrote a
     /// rule for.
-    private func correctMisheardTerms(in text: String, bundleID: String?) async -> String {
+    private func correctMisheardTerms(in text: String, bundleID: String?, documentURL: String?) async -> String {
         guard misheardTermCorrectionEnabled else { return text }
         // NSSpellChecker is AppKit, so the lookups happen on the main actor;
         // the matching itself stays off it.
         let (aliased, userTerms, packTerms, unknown, everydayTerms) = await MainActor.run {
             () -> (String, [String], [String], Set<String>, Set<String>) in
             let userTerms = DictionaryStore.shared.activeManualTerms
-            let packs = ContextPackStore.shared.resolved(forApp: bundleID)
+            let packs = ContextPackStore.shared.resolved(forApp: bundleID, url: documentURL)
             let aliased = TranscriptTidier.apply(
                 corrections: PackResolver.aliasCorrections(
                     packs: packs,
@@ -2188,16 +2193,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
             return .dictation
         }
 
-        let rawSelectedText = selectionSnapshot.selectedText ?? ""
-        let trimmedSelectedText = rawSelectedText.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        switch commandModeStyle {
-        case .automatic:
-            if !trimmedSelectedText.isEmpty {
-                return .command(invocation: .automatic, selectedText: rawSelectedText)
-            }
-            return .dictation
-        case .manual:
+        let automatic = commandModeStyle == .automatic
+        if !automatic {
             // If the binding IS the manual modifier, the "modifier pressed"
             // signal is the binding's own press. Fall back to plain dictation.
             let activeBinding: ShortcutBinding = (triggerMode == .toggle) ? toggleShortcut : holdShortcut
@@ -2210,14 +2207,34 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 rejectInvalidCommandModeModifier(triggerMode: triggerMode, message: message)
                 return nil
             }
-            guard manualCommandRequested else {
-                return .dictation
-            }
-            guard !trimmedSelectedText.isEmpty else {
-                rejectCommandModeSelectionRequirement(triggerMode: triggerMode)
-                return nil
-            }
-            return .command(invocation: .manual, selectedText: rawSelectedText)
+        }
+        let invocation: CommandInvocation = automatic ? .automatic : .manual
+        func decide(_ snapshot: AppSelectionSnapshot) -> EditSelectionDecision {
+            EditSelectionDecision.decide(
+                automatic: automatic,
+                manualRequested: manualCommandRequested,
+                selectedText: snapshot.selectedText,
+                selectionKnown: snapshot.complete
+            )
+        }
+        var decision = decide(selectionSnapshot)
+        if decision == .unknown {
+            // The app was slow to answer: ask once more, with more time,
+            // before deciding anything.
+            decision = decide(contextService.collectSelectionSnapshot(retry: true))
+        }
+        switch decision {
+        case .dictation:
+            return .dictation
+        case .command(let selectedText):
+            return .command(invocation: invocation, selectedText: selectedText)
+        case .needsSelection:
+            rejectCommandModeSelectionRequirement(triggerMode: triggerMode)
+            return nil
+        case .unknown:
+            // Never reject or downgrade on "unknown": record now, and decide
+            // from the session's own capture, which has more time.
+            return .selectionPending(invocation: invocation)
         }
     }
 
@@ -2997,7 +3014,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         // then the automatic term fix, which therefore can never pre-empt a
         // rule the user wrote.
         let tidied = TranscriptTidier.smartCleanupInput(restrainedTranscript, corrections: corrections)
-        let deterministic = await correctMisheardTerms(in: tidied, bundleID: context.bundleIdentifier)
+        let deterministic = await correctMisheardTerms(in: tidied, bundleID: context.bundleIdentifier, documentURL: context.documentURL)
         let safeFallback = deterministic.isEmpty ? trimmedRawTranscript : deterministic
         if cleanupMode == .basic {
             return (safeFallback, .deterministicCleanup, "", nil)
@@ -3200,8 +3217,24 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         pressEnterCommandEnabled: self.isPressEnterVoiceCommandEnabled
                     )
                     try Task.checkCancellation()
+                    let appContext: AppContext
+                    if let sessionContext {
+                        appContext = sessionContext
+                    } else if let inFlightContext = await inFlightContextTask?.value {
+                        appContext = inFlightContext
+                    } else {
+                        appContext = self.fallbackContextAtStop()
+                    }
+                    // An Edit-mode decision the hotkey could not make is made
+                    // now, before anything looks at the intent.
+                    let resolvedIntent = try await self.resolvedIntent(
+                        sessionIntent,
+                        transcript: parsedTranscript.transcript,
+                        context: appContext,
+                        cleanupSessionID: cleanupSessionID
+                    )
                     let isScratchCommand: Bool
-                    if case .dictation = sessionIntent {
+                    if case .dictation = resolvedIntent {
                         isScratchCommand = self.isScratchThatCommandEnabled
                             && ScratchCommandMatcher.matches(parsedTranscript.transcript)
                     } else {
@@ -3218,14 +3251,6 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         await MainActor.run { [weak self] in
                             self?.lastTranscript = bootstrapTranscript
                         }
-                    }
-                    let appContext: AppContext
-                    if let sessionContext {
-                        appContext = sessionContext
-                    } else if let inFlightContext = await inFlightContextTask?.value {
-                        appContext = inFlightContext
-                    } else {
-                        appContext = self.fallbackContextAtStop()
                     }
                     let previousText = await MainActor.run {
                         self.recentTextForWakeCommand(in: appContext, now: Date())
@@ -3248,7 +3273,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     }
                     let result = await self.processTranscript(
                         parsedTranscript.transcript,
-                        intent: sessionIntent,
+                        intent: resolvedIntent,
                         context: appContext,
                         customVocabulary: self.dictionaryVocabulary,
                         wordCorrections: self.wordCorrections,
@@ -3294,7 +3319,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.lastRawTranscript = trimmedRawTranscript
                         self.lastPostProcessedTranscript = trimmedFinalTranscript
                         self.lastPostProcessingStatus = processingStatus
-                        if case .dictation = sessionIntent {
+                        if case .dictation = resolvedIntent {
                             switch result.outcome {
                             case .deterministicCleanup, .smartCleanupSucceeded, .smartCleanupSkipped:
                                 // Learn from what was heard, not from text the
@@ -3324,7 +3349,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             systemPrompt: Self.resolvedSystemPrompt(self.customSystemPrompt),
                             context: appContext,
                             processingStatus: processingStatus,
-                            intent: sessionIntent,
+                            intent: resolvedIntent,
                             audioFileName: savedAudioFile?.fileName
                         )
                         self.transcriptionTask = nil
@@ -3385,6 +3410,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.endCriticalDictationActivity()
                     }
                 } catch {
+                    // An Edit-mode refusal keeps the words in history.
+                    let keptTranscript = (error as? EditSelectionError)?.rawTranscript ?? ""
                     let resolvedContext: AppContext
                     if let sessionContext {
                         resolvedContext = sessionContext
@@ -3404,14 +3431,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.statusText = "Error"
                         self.overlayManager.showError(userFacingErrorMessage)
                         self.lastPostProcessedTranscript = ""
-                        self.lastRawTranscript = ""
+                        self.lastRawTranscript = keptTranscript
                         self.lastContextSummary = ""
                         self.lastPostProcessingStatus = "Error: \(error.localizedDescription)"
                         self.lastPostProcessingPrompt = ""
                         self.lastContextScreenshotDataURL = nil
                         self.lastContextScreenshotStatus = "Not captured (local-only)"
                         self.recordPipelineHistoryEntry(
-                            rawTranscript: "",
+                            rawTranscript: keptTranscript,
                             postProcessedTranscript: "",
                             postProcessingPrompt: "",
                             systemPrompt: Self.resolvedSystemPrompt(self.customSystemPrompt),
@@ -3620,60 +3647,49 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// Resolves `.selectionPending` once the transcript is in (see
+    /// `EditSelectionDecision.resolvePending`): Edit mode when the selection
+    /// is known, otherwise dictation, which is what the app would have done
+    /// without Edit mode. Throws only for manual style with nothing
+    /// selected, the refusal the hotkey gives, keeping the words.
+    private func resolvedIntent(
+        _ intent: SessionIntent,
+        transcript: String,
+        context: AppContext,
+        cleanupSessionID: UUID?
+    ) async throws -> SessionIntent {
+        guard case .selectionPending(let invocation) = intent else { return intent }
+        let resolution = EditSelectionDecision.resolvePending(
+            automatic: invocation == .automatic,
+            transcriptIsEmpty: transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            session: context.windowContext.map { SelectionReading(text: $0.selectedText, known: $0.selectionKnown) },
+            stopReread: {
+                let snapshot = self.contextService.collectSelectionSnapshot(retry: true)
+                return SelectionReading(text: snapshot.selectedText, known: snapshot.complete)
+            }
+        )
+        if resolution.discardsPreparedEditSession, let cleanupSessionID {
+            // Prepared with the Edit instructions at the hotkey; without it
+            // cleanup starts a dictation session.
+            await AppleFoundationModelsPostProcessor.shared.cancel(sessionID: cleanupSessionID)
+        }
+        switch resolution {
+        case .dictation:
+            return .dictation
+        case .command(let selectedText):
+            return .command(invocation: invocation, selectedText: selectedText)
+        case .needsSelection:
+            throw EditSelectionError.noSelection(rawTranscript: transcript)
+        }
+    }
+
+    /// Identity, window title and page URL when the full capture is not
+    /// available. The reads run on the window-context queue; this waits a
+    /// bounded time for them.
     private func fallbackContextAtStop() -> AppContext {
-        let frontmostApp = NSWorkspace.shared.frontmostApplication
-        let windowTitle = focusedWindowTitle(for: frontmostApp)
-        return AppContext(
-            appName: frontmostApp?.localizedName,
-            bundleIdentifier: frontmostApp?.bundleIdentifier,
-            windowTitle: windowTitle,
-            selectedText: nil,
-            textBeforeCaret: nil,
+        contextService.windowOnlyContext(
             currentActivity: "Could not refresh app context at stop time; using text-only post-processing."
         )
-    }
-
-    private func focusedWindowTitle(for app: NSRunningApplication?) -> String? {
-        guard let app else { return nil }
-        let appElement = AXUIElementCreateApplication(app.processIdentifier)
-        return focusedWindowTitle(from: appElement)
-    }
-
-    private func focusedWindowTitle(from appElement: AXUIElement) -> String? {
-        guard let focusedWindow = accessibilityElement(from: appElement, attribute: kAXFocusedWindowAttribute as CFString) else {
-            return nil
-        }
-
-        guard let windowTitle = accessibilityString(from: focusedWindow, attribute: kAXTitleAttribute as CFString) else {
-            return nil
-        }
-
-        return trimmedText(windowTitle)
-    }
-
-    private func accessibilityElement(from element: AXUIElement, attribute: CFString) -> AXUIElement? {
-        var value: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(element, attribute, &value)
-        guard result == .success,
-              let rawValue = value,
-              CFGetTypeID(rawValue) == AXUIElementGetTypeID() else {
-            return nil
-        }
-        return unsafeBitCast(rawValue, to: AXUIElement.self)
-    }
-
-    private func accessibilityString(from element: AXUIElement, attribute: CFString) -> String? {
-        var value: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(element, attribute, &value)
-        guard result == .success, let stringValue = value as? String else { return nil }
-        return stringValue
-    }
-
-    private func trimmedText(_ value: String) -> String? {
-        let trimmed = value
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "\n", with: " ")
-        return trimmed.isEmpty ? nil : trimmed
     }
 
     func toggleDebugOverlay() {
