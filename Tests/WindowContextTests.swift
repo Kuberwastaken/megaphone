@@ -28,76 +28,101 @@ enum WindowContextTests {
 
     // MARK: BrowserTitle
 
+    private static let chrome = "com.google.Chrome"
+    private static let firefox = "org.mozilla.firefox"
+    private static let edge = "com.microsoft.edgemac"
+
     private static func testBrowserTitleStripsBrowserSuffix() {
-        expectEqual(BrowserTitle.clean("Inbox - Mozilla Firefox"), "Inbox")
-        expectEqual(BrowserTitle.clean("Inbox — Mozilla Firefox"), "Inbox")
-        expectEqual(BrowserTitle.clean("Inbox — Mozilla Firefox Private Browsing"), "Inbox")
-        expectEqual(BrowserTitle.clean("Release notes — Firefox Developer Edition"), "Release notes")
-        expectEqual(BrowserTitle.clean("Quarterly plan - Google Chrome"), "Quarterly plan")
-        expectEqual(BrowserTitle.clean("Quarterly plan - Google Chrome Canary"), "Quarterly plan")
-        expectEqual(BrowserTitle.clean("Docs — Arc"), "Docs")
-        expectEqual(BrowserTitle.clean("Docs - Brave"), "Docs")
-        expectEqual(BrowserTitle.clean("Docs — Safari"), "Docs")
-        expectEqual(BrowserTitle.clean("Docs - Microsoft Edge"), "Docs")
+        expectEqual(BrowserTitle.clean("Inbox - Mozilla Firefox", ownerBundleID: firefox), "Inbox")
+        expectEqual(BrowserTitle.clean("Inbox — Mozilla Firefox", ownerBundleID: firefox), "Inbox")
+        expectEqual(BrowserTitle.clean("Inbox — Mozilla Firefox Private Browsing", ownerBundleID: firefox), "Inbox")
+        expectEqual(BrowserTitle.clean("Release notes — Firefox Developer Edition", ownerBundleID: "org.mozilla.firefoxdeveloperedition"), "Release notes")
+        expectEqual(BrowserTitle.clean("Quarterly plan - Google Chrome", ownerBundleID: chrome), "Quarterly plan")
+        expectEqual(BrowserTitle.clean("Quarterly plan - Google Chrome Canary", ownerBundleID: "com.google.Chrome.canary"), "Quarterly plan")
+        expectEqual(BrowserTitle.clean("Docs — Arc", ownerBundleID: "company.thebrowser.Browser"), "Docs")
+        expectEqual(BrowserTitle.clean("Docs - Brave", ownerBundleID: "com.brave.Browser"), "Docs")
+        expectEqual(BrowserTitle.clean("Docs — Safari", ownerBundleID: "com.apple.Safari"), "Docs")
+        expectEqual(BrowserTitle.clean("Docs - Microsoft Edge", ownerBundleID: edge), "Docs")
         // Edge writes its name with a zero-width space between the words.
-        expectEqual(BrowserTitle.clean("Docs - Microsoft\u{200B} Edge"), "Docs")
-        expectEqual(BrowserTitle.clean("Docs - Chromium"), "Docs")
-        expectEqual(BrowserTitle.clean("Docs | Vivaldi"), "Docs")
+        expectEqual(BrowserTitle.clean("Docs - Microsoft\u{200B} Edge", ownerBundleID: edge), "Docs")
+        expectEqual(BrowserTitle.clean("Docs - Chromium", ownerBundleID: "org.chromium.Chromium"), "Docs")
+        expectEqual(BrowserTitle.clean("Docs | Vivaldi", ownerBundleID: "com.vivaldi.Vivaldi"), "Docs")
         // A page title that itself contains a dash keeps it.
-        expectEqual(BrowserTitle.clean("Plan - draft 2 - Google Chrome"), "Plan - draft 2")
+        expectEqual(BrowserTitle.clean("Plan - draft 2 - Google Chrome", ownerBundleID: chrome), "Plan - draft 2")
     }
 
     private static func testBrowserTitleStripsProfileSuffixAfterBrowser() {
-        expectEqual(BrowserTitle.clean("Quarterly plan - Google Chrome - Work (example.com)"), "Quarterly plan")
-        expectEqual(BrowserTitle.clean("Quarterly plan - Google Chrome - Personal"), "Quarterly plan")
-        expectEqual(BrowserTitle.clean("Quarterly plan - Brave - Profile 2"), "Quarterly plan")
+        expectEqual(BrowserTitle.clean("Quarterly plan - Google Chrome - Work (example.com)", ownerBundleID: chrome), "Quarterly plan")
+        expectEqual(BrowserTitle.clean("Quarterly plan - Google Chrome - Personal", ownerBundleID: chrome), "Quarterly plan")
+        expectEqual(BrowserTitle.clean("Quarterly plan - Brave - Profile 2", ownerBundleID: "com.brave.Browser"), "Quarterly plan")
         // Edge puts the profile before its own name.
-        expectEqual(BrowserTitle.clean("Quarterly plan - Personal - Microsoft\u{200B} Edge"), "Quarterly plan")
-        expectEqual(BrowserTitle.clean("Quarterly plan - Profile 3 - Microsoft Edge"), "Quarterly plan")
-        expectEqual(BrowserTitle.clean("Quarterly plan - [InPrivate] - Microsoft Edge"), "Quarterly plan")
+        expectEqual(BrowserTitle.clean("Quarterly plan - Personal - Microsoft\u{200B} Edge", ownerBundleID: edge), "Quarterly plan")
+        expectEqual(BrowserTitle.clean("Quarterly plan - Profile 3 - Microsoft Edge", ownerBundleID: edge), "Quarterly plan")
+        expectEqual(BrowserTitle.clean("Quarterly plan - [InPrivate] - Microsoft Edge", ownerBundleID: edge), "Quarterly plan")
         // ...but an ordinary trailing segment before Edge's name is page text.
-        expectEqual(BrowserTitle.clean("Quarterly plan - Draft - Microsoft Edge"), "Quarterly plan - Draft")
+        expectEqual(BrowserTitle.clean("Quarterly plan - Draft - Microsoft Edge", ownerBundleID: edge), "Quarterly plan - Draft")
     }
 
     private static func testBrowserTitleLeavesOrdinaryTitlesAlone() {
-        expectEqual(BrowserTitle.clean("Quarterly plan"), "Quarterly plan")
-        expectEqual(BrowserTitle.clean("  Quarterly plan \n"), "Quarterly plan")
-        expectEqual(BrowserTitle.clean("Claude Monet - Wikipedia"), "Claude Monet - Wikipedia")
+        expectEqual(BrowserTitle.clean("Quarterly plan", ownerBundleID: chrome), "Quarterly plan")
+        expectEqual(BrowserTitle.clean("  Quarterly plan \n", ownerBundleID: chrome), "Quarterly plan")
+        expectEqual(BrowserTitle.clean("Claude Monet - Wikipedia", ownerBundleID: chrome), "Claude Monet - Wikipedia")
         // The browser name must be the whole trailing segment.
-        expectEqual(BrowserTitle.clean("Book review - Brave New World"), "Book review - Brave New World")
-        expectEqual(BrowserTitle.clean("Why Google Chrome is slow"), "Why Google Chrome is slow")
-        expectEqual(BrowserTitle.clean("Google Chrome"), "")
-        expectEqual(BrowserTitle.clean(""), "")
+        expectEqual(BrowserTitle.clean("Book review - Brave New World", ownerBundleID: "com.brave.Browser"), "Book review - Brave New World")
+        expectEqual(BrowserTitle.clean("Why Google Chrome is slow", ownerBundleID: chrome), "Why Google Chrome is slow")
+        expectEqual(BrowserTitle.clean("", ownerBundleID: chrome), "")
+        // A browser name inside the title is page text, not a suffix.
+        expectEqual(BrowserTitle.clean("Kickoff - Orion - Phase 2", ownerBundleID: "com.kagi.kagimacOS"), "Kickoff - Orion - Phase 2")
+        expectEqual(BrowserTitle.clean("Kickoff - Orion - Phase 2", ownerBundleID: chrome), "Kickoff - Orion - Phase 2")
+        expectEqual(BrowserTitle.clean("Tosca - Opera - Wikipedia", ownerBundleID: "com.operasoftware.Opera"), "Tosca - Opera - Wikipedia")
+        expectEqual(BrowserTitle.clean("Tosca - Opera - Wikipedia", ownerBundleID: chrome), "Tosca - Opera - Wikipedia")
+        // Only the owning browser's name is removed.
+        expectEqual(BrowserTitle.clean("Field notes - Safari", ownerBundleID: chrome), "Field notes - Safari")
+        expectEqual(BrowserTitle.clean("Field notes - Safari", ownerBundleID: "com.apple.Safari"), "Field notes")
+        // A title that is just a word that happens to be a browser name stays.
+        expectEqual(BrowserTitle.clean("Zen", ownerBundleID: "app.zen-browser.zen"), "Zen")
+        expectEqual(BrowserTitle.clean("Zen", ownerBundleID: chrome), "Zen")
+        expectEqual(BrowserTitle.clean("Google Chrome", ownerBundleID: chrome), "Google Chrome")
+        // Not a browser, or unknown owner: untouched apart from trimming.
+        expectEqual(BrowserTitle.clean("Notes - Google Chrome ", ownerBundleID: "com.apple.Notes"), "Notes - Google Chrome")
+        expectEqual(BrowserTitle.clean("Notes - Google Chrome", ownerBundleID: nil), "Notes - Google Chrome")
     }
 
     // MARK: MeetingWindowTitle
 
     private static func testMeetingWindowTitleDoesNotLeakBrowserName() {
         expectEqual(
-            MeetingWindowTitle.clean("Launch sync - Google Meet - Google Chrome - Work (example.com)", appName: "Google Meet"),
+            MeetingWindowTitle.clean("Launch sync - Google Meet - Google Chrome - Work (example.com)", appName: "Google Chrome", browserBundleID: chrome),
             "Launch sync"
         )
         expectEqual(
-            MeetingWindowTitle.clean("Design review - Google Chrome - Personal", appName: "Google Meet"),
+            MeetingWindowTitle.clean("Design review - Google Chrome - Personal", appName: "Google Chrome", browserBundleID: chrome),
             "Design review"
         )
         expectEqual(
-            MeetingWindowTitle.clean("Weekly sync | Microsoft Teams - Personal - Microsoft\u{200B} Edge", appName: "Microsoft Teams"),
+            MeetingWindowTitle.clean("Weekly sync | Microsoft Teams - Personal - Microsoft\u{200B} Edge", appName: "Microsoft Edge", browserBundleID: edge),
             "Weekly sync"
         )
         expectEqual(
-            MeetingWindowTitle.clean("Standup — Mozilla Firefox Private Browsing", appName: "Google Meet"),
+            MeetingWindowTitle.clean("Standup — Mozilla Firefox Private Browsing", appName: "Firefox", browserBundleID: firefox),
             "Standup"
         )
+        // A browser name inside a meeting title survives.
+        expectEqual(
+            MeetingWindowTitle.clean("Kickoff - Orion - Phase 2 - Google Meet - Google Chrome", appName: "Google Chrome", browserBundleID: chrome),
+            "Kickoff - Orion - Phase 2"
+        )
+        // A meeting titled like a browser in a native call app keeps its name.
+        expectEqual(MeetingWindowTitle.clean("Zen", appName: "Zoom"), "Zen")
         // Existing behaviour is unchanged.
-        expectEqual(MeetingWindowTitle.clean("Launch sync - Google Meet", appName: "Google Meet"), "Launch sync")
-        expectEqual(MeetingWindowTitle.clean("Launch - Google Meet - Google Chrome", appName: "Google Meet"), "Launch")
+        expectEqual(MeetingWindowTitle.clean("Launch sync - Google Meet", appName: "Google Chrome", browserBundleID: chrome), "Launch sync")
+        expectEqual(MeetingWindowTitle.clean("Launch - Google Meet - Google Chrome", appName: "Google Chrome", browserBundleID: chrome), "Launch")
         expect(MeetingWindowTitle.clean("Zoom Meeting", appName: "Zoom") == nil, "Generic Zoom title must stay rejected")
         expect(
-            MeetingWindowTitle.clean("abc-defg-hij - Google Chrome - Work (example.com)", appName: "Google Meet") == nil,
+            MeetingWindowTitle.clean("abc-defg-hij - Google Chrome - Work (example.com)", appName: "Google Chrome", browserBundleID: chrome) == nil,
             "A bare room code behind a profile suffix must stay rejected"
         )
-        expect(MeetingWindowTitle.clean("Google Chrome", appName: "Google Meet") == nil, "A bare browser name is not a title")
+        expect(MeetingWindowTitle.clean("Google Chrome", appName: "Google Chrome", browserBundleID: chrome) == nil, "A bare browser name is not a title")
     }
 
     // MARK: Terminal processes
@@ -259,7 +284,7 @@ enum WindowContextTests {
             processIdentifier: 200,
             windowTitle: title,
             documentURL: url,
-            pageTitle: title.map(BrowserTitle.clean)
+            pageTitle: title.map { BrowserTitle.clean($0, ownerBundleID: bundleID) }
         )
     }
 

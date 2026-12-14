@@ -27,19 +27,22 @@ enum MeetingWindowTitle {
                   let name = window[kCGWindowName as String] as? String, !name.isEmpty else { return nil }
             return name
         }
+        let browserBundleID = app.isBrowser ? app.bundleIDs.first : nil
         for title in titles {
-            if let cleaned = clean(title, appName: app.displayName) { return cleaned }
+            if let cleaned = clean(title, appName: app.displayName, browserBundleID: browserBundleID) { return cleaned }
         }
         return nil
     }
 
     /// Strips app chrome and rejects generic titles. "Launch sync - Google Meet"
     /// → "Launch sync"; "Zoom Meeting" → nil.
-    static func clean(_ raw: String, appName: String) -> String? {
-        // The browser's own name and any profile suffix after it first
-        // ("… - Google Chrome - Work (example.com)"), which the suffix list
-        // below cannot express.
-        var title = BrowserTitle.clean(raw).replacingOccurrences(of: "\u{2014}", with: "-").replacingOccurrences(of: "\u{2013}", with: "-")
+    /// `browserBundleID` is the browser hosting the call, nil for native apps.
+    static func clean(_ raw: String, appName: String, browserBundleID: String? = nil) -> String? {
+        // For calls in a browser, the browser's own name and any profile
+        // suffix after it first ("… - Google Chrome - Work (example.com)"),
+        // which the suffix list below cannot express.
+        let withoutBrowser = browserBundleID.map { BrowserTitle.clean(raw, ownerBundleID: $0) } ?? raw
+        var title = withoutBrowser.replacingOccurrences(of: "\u{2014}", with: "-").replacingOccurrences(of: "\u{2013}", with: "-")
         // Trailing " - <service>" / " | <service>" chrome, applied repeatedly
         // ("Launch - Google Meet - Google Chrome").
         let suffixes = [

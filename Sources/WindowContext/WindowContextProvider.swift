@@ -255,7 +255,7 @@ final class WindowContextProvider: @unchecked Sendable {
         }
 
         if isBrowser, let title = snapshot.windowTitle {
-            let page = BrowserTitle.clean(title)
+            let page = BrowserTitle.clean(title, ownerBundleID: target.bundleIdentifier)
             snapshot.pageTitle = page.isEmpty ? nil : page
         }
         if fields.contains(.terminal), isTerminal {
