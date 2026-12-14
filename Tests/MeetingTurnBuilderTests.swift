@@ -207,6 +207,9 @@ enum MeetingTurnBuilderTests {
             seg(.me, 16, 16.4, "Huh?"),
         ]
         expectEqual(build(segments).map(\.text), ["The vendor confirmed the new date.", "So we are good to go.", "Huh?"])
+        // A noise-only sentence inside longer speech goes too.
+        expectEqual(build([seg(.me, 0, 4, "Mm. Okay, then I will tell support today. Hmm.")]).map(\.text),
+                    ["Okay, then I will tell support today."])
     }
 
     /// `count` sentences of eight words each, `perSegment` to a segment, ten

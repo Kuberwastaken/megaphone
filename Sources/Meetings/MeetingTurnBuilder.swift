@@ -432,6 +432,11 @@ enum MeetingTurnBuilder {
                     for (position, token) in utterance.enumerated() {
                         sentence.append(token)
                         guard endsSentence(token.text) || position == utterance.count - 1 else { continue }
+                        // "Mm." on its own inside longer speech is noise too.
+                        if classify(sentence.map(\.text), maxBackchannelWords: settings.backchannelMaxWords) == .noise {
+                            sentence = []
+                            continue
+                        }
                         units.append(Unit(key: key, tokens: sentence, kind: .speech, opensUtterance: opens,
                                           utteranceWords: utterance.count, sequence: units.count))
                         sentence = []
