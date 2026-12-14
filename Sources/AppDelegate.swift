@@ -44,7 +44,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
             // Launching with `-debug_open_settings_tab <tab>` opens Settings on
             // that tab so a screen can be reviewed without clicking through.
-            let debugTab = UserDefaults.standard.string(forKey: "debug_open_settings_tab").flatMap(SettingsTab.init)
+            // Read from the launch arguments only, so a saved setting of
+            // that name can never change how the app starts.
+            let launchArguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            let debugTab = (launchArguments["debug_open_settings_tab"] as? String).flatMap(SettingsTab.init)
             if let debugTab {
                 appState.selectedSettingsTab = debugTab
                 showSettingsWindow()
