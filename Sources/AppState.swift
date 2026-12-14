@@ -162,12 +162,15 @@ private enum CommandInvocation: String {
 private enum SessionIntent {
     case dictation
     case command(invocation: CommandInvocation, selectedText: String)
+    /// Edit mode might apply but the selection could not be read at the
+    /// hotkey; resolved from the session's context before processing.
+    case selectionPending(invocation: CommandInvocation)
 
     var isCommandMode: Bool {
         switch self {
         case .dictation:
             return false
-        case .command:
+        case .command, .selectionPending:
             return true
         }
     }
@@ -176,7 +179,7 @@ private enum SessionIntent {
         switch self {
         case .dictation:
             return .dictation
-        case .command(let invocation, _):
+        case .command(let invocation, _), .selectionPending(let invocation):
             switch invocation {
             case .automatic:
                 return .commandAutomatic
@@ -188,7 +191,7 @@ private enum SessionIntent {
 
     var persistedSelectedText: String? {
         switch self {
-        case .dictation:
+        case .dictation, .selectionPending:
             return nil
         case .command(_, let selectedText):
             return selectedText
@@ -197,7 +200,7 @@ private enum SessionIntent {
 
     var isManualCommand: Bool {
         switch self {
-        case .command(invocation: .manual, _):
+        case .command(invocation: .manual, _), .selectionPending(invocation: .manual):
             return true
         default:
             return false
@@ -2201,16 +2204,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
             return .dictation
         }
 
-        let rawSelectedText = selectionSnapshot.selectedText ?? ""
-        let trimmedSelectedText = rawSelectedText.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        switch commandModeStyle {
-        case .automatic:
-            if !trimmedSelectedText.isEmpty {
-                return .command(invocation: .automatic, selectedText: rawSelectedText)
-            }
-            return .dictation
-        case .manual:
+        let automatic = commandModeStyle == .automatic
+        if !automatic {
             // If the binding IS the manual modifier, the "modifier pressed"
             // signal is the binding's own press. Fall back to plain dictation.
             let activeBinding: ShortcutBinding = (triggerMode == .toggle) ? toggleShortcut : holdShortcut
@@ -2223,14 +2218,34 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 rejectInvalidCommandModeModifier(triggerMode: triggerMode, message: message)
                 return nil
             }
-            guard manualCommandRequested else {
-                return .dictation
-            }
-            guard !trimmedSelectedText.isEmpty else {
-                rejectCommandModeSelectionRequirement(triggerMode: triggerMode)
-                return nil
-            }
-            return .command(invocation: .manual, selectedText: rawSelectedText)
+        }
+        let invocation: CommandInvocation = automatic ? .automatic : .manual
+        func decide(_ snapshot: AppSelectionSnapshot) -> EditSelectionDecision {
+            EditSelectionDecision.decide(
+                automatic: automatic,
+                manualRequested: manualCommandRequested,
+                selectedText: snapshot.selectedText,
+                selectionKnown: snapshot.complete
+            )
+        }
+        var decision = decide(selectionSnapshot)
+        if decision == .unknown {
+            // The app was slow to answer: ask once more, with more time,
+            // before deciding anything.
+            decision = decide(contextService.collectSelectionSnapshot(retry: true))
+        }
+        switch decision {
+        case .dictation:
+            return .dictation
+        case .command(let selectedText):
+            return .command(invocation: invocation, selectedText: selectedText)
+        case .needsSelection:
+            rejectCommandModeSelectionRequirement(triggerMode: triggerMode)
+            return nil
+        case .unknown:
+            // Never reject or downgrade on "unknown": record now, and decide
+            // from the session's own capture, which has more time.
+            return .selectionPending(invocation: invocation)
         }
     }
 
@@ -3240,6 +3255,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     } else {
                         appContext = self.fallbackContextAtStop()
                     }
+                    // An Edit-mode decision the hotkey could not make is made
+                    // from the session's capture; it throws rather than guess.
+                    let resolvedIntent = try Self.resolvedIntent(sessionIntent, context: appContext)
                     let previousText = await MainActor.run {
                         self.recentTextForWakeCommand(in: appContext, now: Date())
                     }
@@ -3261,7 +3279,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                     }
                     let result = await self.processTranscript(
                         parsedTranscript.transcript,
-                        intent: sessionIntent,
+                        intent: resolvedIntent,
                         context: appContext,
                         customVocabulary: self.dictionaryVocabulary,
                         wordCorrections: self.wordCorrections,
@@ -3307,7 +3325,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         self.lastRawTranscript = trimmedRawTranscript
                         self.lastPostProcessedTranscript = trimmedFinalTranscript
                         self.lastPostProcessingStatus = processingStatus
-                        if case .dictation = sessionIntent {
+                        if case .dictation = resolvedIntent {
                             switch result.outcome {
                             case .deterministicCleanup, .smartCleanupSucceeded, .smartCleanupSkipped:
                                 // Learn from what was heard, not from text the
@@ -3337,7 +3355,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                             systemPrompt: Self.resolvedSystemPrompt(self.customSystemPrompt),
                             context: appContext,
                             processingStatus: processingStatus,
-                            intent: sessionIntent,
+                            intent: resolvedIntent,
                             audioFileName: savedAudioFile?.fileName
                         )
                         self.transcriptionTask = nil
@@ -3630,6 +3648,24 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 self.lastPostProcessingStatus = "App context captured"
             }
             return context
+        }
+    }
+
+    /// Resolves `.selectionPending` from the session's context: Edit mode
+    /// when the selection is now known, dictation when nothing is selected
+    /// in automatic style, and an error (nothing pasted) when the manual
+    /// style has no selection or the selection still cannot be read.
+    private static func resolvedIntent(_ intent: SessionIntent, context: AppContext) throws -> SessionIntent {
+        guard case .selectionPending(let invocation) = intent else { return intent }
+        switch EditSelectionDecision.resolvePending(automatic: invocation == .automatic, session: context.windowContext) {
+        case .dictation:
+            return .dictation
+        case .command(let selectedText):
+            return .command(invocation: invocation, selectedText: selectedText)
+        case .needsSelection:
+            throw EditSelectionError.noSelection
+        case .unknown:
+            throw EditSelectionError.unreadable
         }
     }
 
