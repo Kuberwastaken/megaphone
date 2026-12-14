@@ -10,6 +10,9 @@ enum WindowContextTests {
         testForegroundJobsIgnoreOtherTerminalsAndBackgroundGroups()
         testProcessArgumentsParsing()
         testKnownAppClassification()
+        testBrowserURLFromAccessibilityValue()
+        testBrowserURLFromAddressBarText()
+        testBrowserURLHost()
     }
 
     // MARK: BrowserTitle
@@ -178,6 +181,40 @@ enum WindowContextTests {
         }
         expect(!KnownApps.isBrowser("com.anthropic.claudefordesktop"), "Desktop chat apps are not browsers")
         expect(!KnownApps.isBrowser("com.apple.Terminal"), "Terminal is not a browser")
+    }
+
+    // MARK: BrowserURL
+
+    private static func testBrowserURLFromAccessibilityValue() {
+        let url = URL(string: "https://example.com/docs?q=1")! as CFURL
+        expectEqual(BrowserURL.string(fromAccessibilityValue: url), "https://example.com/docs?q=1")
+        expectEqual(BrowserURL.string(fromAccessibilityValue: "https://example.com/a" as CFString), "https://example.com/a")
+        expectEqual(BrowserURL.string(fromAccessibilityValue: "  https://example.com/a \n" as CFString), "https://example.com/a")
+        expect(BrowserURL.string(fromAccessibilityValue: "" as CFString) == nil, "Empty string is no URL")
+        expect(BrowserURL.string(fromAccessibilityValue: 42 as CFNumber) == nil, "A number is no URL")
+        expect(BrowserURL.string(fromAccessibilityValue: nil) == nil, "Missing value is no URL")
+    }
+
+    private static func testBrowserURLFromAddressBarText() {
+        expectEqual(BrowserURL.addressBarURL(fromFieldValue: "example.com/path/to?x=1"), "example.com/path/to?x=1")
+        expectEqual(BrowserURL.addressBarURL(fromFieldValue: "https://example.com/"), "https://example.com/")
+        expectEqual(BrowserURL.addressBarURL(fromFieldValue: " docs.example.org "), "docs.example.org")
+        expectEqual(BrowserURL.addressBarURL(fromFieldValue: "localhost:3000/app"), "localhost:3000/app")
+        expect(BrowserURL.addressBarURL(fromFieldValue: "how to cook rice") == nil, "Search text is not a URL")
+        expect(BrowserURL.addressBarURL(fromFieldValue: "Search or enter address") == nil, "Placeholder is not a URL")
+        expect(BrowserURL.addressBarURL(fromFieldValue: "rice") == nil, "A bare word is not a URL")
+        expect(BrowserURL.addressBarURL(fromFieldValue: "") == nil, "Empty is not a URL")
+        expect(BrowserURL.addressBarURL(fromFieldValue: "1.5") == nil, "A number is not a host")
+    }
+
+    private static func testBrowserURLHost() {
+        expectEqual(BrowserURL.host(of: "https://claude.ai/new"), "claude.ai")
+        expectEqual(BrowserURL.host(of: "claude.ai/chat/abc"), "claude.ai")
+        expectEqual(BrowserURL.host(of: "HTTPS://ChatGPT.com/"), "chatgpt.com")
+        expectEqual(BrowserURL.host(of: "https://claude.ai.example.com/x"), "claude.ai.example.com")
+        expectEqual(BrowserURL.host(of: "localhost:3000/app"), "localhost")
+        expect(BrowserURL.host(of: "file:///Users/someone/notes.txt") == nil, "File URLs have no host")
+        expect(BrowserURL.host(of: "") == nil, "Empty has no host")
     }
 
     // MARK: Helpers
