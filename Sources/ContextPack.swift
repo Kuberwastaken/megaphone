@@ -117,15 +117,27 @@ enum PackResolver {
     /// this app, then words the app learned by itself. When the cap bites
     /// the user's terms are never dropped; a quarter of the remaining room is
     /// kept for learned words so large packs cannot starve them, and the
-    /// packs take the rest.
+    /// packs take the rest. Stacked packs take turns, so each gets its
+    /// leading (most-misheard) terms in instead of the first pack filling
+    /// every slot.
     static func biasingTerms(manual: [String], packs: [ContextPack], learned: [String], limit: Int) -> [String] {
-        let packTerms = packs.flatMap(\.terms)
+        let packTerms = interleaved(packs.map(\.terms))
         let own = merged([manual], limit: limit)
         let room = limit - own.count
         guard room > 0 else { return own }
         let learnedShare = Swift.min(learned.count, room / 4)
         let withPacks = merged([own, packTerms], limit: limit - learnedShare)
         return merged([withPacks, learned, packTerms], limit: limit)
+    }
+
+    /// One from each list in turn: [a1, b1, a2, b2, a3, ...].
+    private static func interleaved(_ lists: [[String]]) -> [String] {
+        var out: [String] = []
+        let longest = lists.map(\.count).max() ?? 0
+        for index in 0..<longest {
+            for list in lists where index < list.count { out.append(list[index]) }
+        }
+        return out
     }
 
     /// The active packs' aliases as exact corrections, for

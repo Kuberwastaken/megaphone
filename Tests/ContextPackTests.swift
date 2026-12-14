@@ -17,6 +17,7 @@ enum ContextPackTests {
         testTheCatalogCoversTheMainDomains()
         testPhrasesPeopleSaySurviveEveryPack()
         testCatalogAliasesFixTheirMishearings()
+        testStackedPacksShareTheRecogniserHints()
         if !failures.isEmpty {
             fatalError("ContextPackTests: \(failures.count) failed\n" + failures.joined(separator: "\n"))
         }
@@ -366,5 +367,27 @@ enum ContextPackTests {
                 expectEqual(dictate("so \(alias.heard) then", packs: [pack]), "so \(alias.written) then")
             }
         }
+    }
+
+    private static func testStackedPacksShareTheRecogniserHints() {
+        // Each pack leads with its most-misheard terms; when several are
+        // active and the cap bites, every pack gets its leaders in rather
+        // than the first pack taking every slot.
+        let code = ContextPack(id: "code", name: "Code", terms: ["kubectl", "nginx", "Postgres", "Redis"])
+        let ai = ContextPack(id: "ai", name: "AI", terms: ["Claude Code", "Ollama", "Redis"])
+        expectEqual(
+            PackResolver.biasingTerms(manual: ["Acme"], packs: [code, ai], learned: ["Zorblax"], limit: 5),
+            ["Acme", "kubectl", "Claude Code", "nginx", "Zorblax"]
+        )
+        // With room to spare, everything fits once, learned words last.
+        expectEqual(
+            PackResolver.biasingTerms(manual: [], packs: [code, ai], learned: ["Zorblax"], limit: 50),
+            ["kubectl", "Claude Code", "nginx", "Ollama", "Postgres", "Redis", "Zorblax"]
+        )
+        // In a terminal, the reported product name reaches the recogniser.
+        let inTerminal = PackResolver.packs(forApp: "com.apple.Terminal", url: nil,
+                                            enabledPacks: ContextPackCatalog.builtIn)
+        let hints = PackResolver.biasingTerms(manual: [], packs: inTerminal, learned: [], limit: 55)
+        expect(hints.contains("Claude Code"), "Claude Code should be a recogniser hint in a terminal")
     }
 }
