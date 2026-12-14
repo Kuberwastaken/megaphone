@@ -103,7 +103,7 @@ enum PromptSurface: Equatable, Sendable {
     private static let grammars: [Vendor: CLIGrammar] = [
         .claude: CLIGrammar(
             valueFlags: [
-                "--model", "--fallback-model", "-r", "--resume", "--session-id", "--add-dir", "--permission-mode",
+                "--model", "--fallback-model", "--effort", "-r", "--resume", "--session-id", "--add-dir", "--permission-mode",
                 "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools", "--mcp-config",
                 "--system-prompt", "--append-system-prompt", "--settings", "--setting-sources", "--agents",
                 "--agent", "--plugin-dir", "--output-format", "--input-format", "--max-turns", "--debug-file",

@@ -297,6 +297,7 @@ enum WindowContextTests {
         expect(PromptSurface.agent(of: job(["claude", "-c"])) == .claude, "Continuing")
         expect(PromptSurface.agent(of: job(["claude", "--model", "opus"])) == .claude, "A flag's value is not a subcommand")
         expect(PromptSurface.agent(of: job(["claude", "--model=opus", "--dangerously-skip-permissions"])) == .claude, "Flags only")
+        expect(PromptSurface.agent(of: job(["claude", "--dangerously-skip-permissions", "--model", "some-model", "--effort", "high"])) == .claude, "Effort takes a value")
         expect(PromptSurface.agent(of: job(["claude", "fix the login bug"])) == .claude, "Initial prompt")
         expect(PromptSurface.agent(of: codexJob) == .openAI, "Native Codex")
         expect(PromptSurface.agent(of: job(["codex", "resume"])) == .openAI, "Resuming Codex")
