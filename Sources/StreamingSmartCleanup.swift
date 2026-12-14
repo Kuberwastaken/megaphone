@@ -20,6 +20,8 @@ actor StreamingSmartCleanup {
     struct Operations: Sendable {
         /// Whether the on-device model can be used at all right now.
         var isAvailable: @Sendable () async -> Bool
+        /// Prewarms a fresh model session for the next part.
+        var prepareSession: @Sendable () async -> Void
         /// The deterministic pass for one part's raw text.
         var basicCleanup: @Sendable (_ raw: String, _ context: AppContext) async -> String
         /// One model request, in a fresh session, within the cleanup budget.
@@ -77,6 +79,7 @@ actor StreamingSmartCleanup {
     private var completed: [Part] = []
     private var inFlight: InFlight?
     private var nextPartID = 0
+    private var sessionRequestedForNextPart = false
     private var phase = Phase.streaming
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
@@ -165,7 +168,13 @@ actor StreamingSmartCleanup {
             phase = .stopped(.wakePhrase)
             return
         }
-        guard let raw = chunker.nextChunk() else { return }
+        guard let raw = chunker.nextChunk() else {
+            // A part is coming soon: have its session warm when it does.
+            if chunker.pending.count >= SmartCleanupChunker.shortestChunk { requestSessionForNextPart() }
+            return
+        }
+        // This part takes the prewarmed session, if there is one.
+        sessionRequestedForNextPart = false
         let id = nextPartID
         nextPartID += 1
         let textBeforeCaret = completed.last?.output ?? context.textBeforeCaret
@@ -204,7 +213,15 @@ actor StreamingSmartCleanup {
             if modelIsStruggling { stop(.modelNotKeepingUp) }
         }
         resumeWaiters()
+        requestSessionForNextPart()
         startNextPartIfReady()
+    }
+
+    private func requestSessionForNextPart() {
+        guard phase == .streaming, !sessionRequestedForNextPart else { return }
+        sessionRequestedForNextPart = true
+        let operations = operations
+        Task { await operations.prepareSession() }
     }
 
     /// Drops the part in flight entirely — its text goes to the tail.

@@ -10,6 +10,34 @@ enum SmartCleanupBudgetTests {
         testSuccessClosesTheCoolDownAndLearnsSpeed()
         testASlowModelNarrowsWhatIsAttempted()
         testTinyDictationsDoNotSkewTheSpeedEstimate()
+        testWhileSpeakingAPartGetsMoreTimeThanARelease()
+        testWhileSpeakingTheCoolDownIsStillRespected()
+        testWhileSpeakingAPartTooLongEvenForThatIsSkipped()
+    }
+
+    private static func testWhileSpeakingAPartGetsMoreTimeThanARelease() {
+        // Nobody waits on a part cleaned while the user is still talking, so
+        // the release ceiling does not apply; a cold or busy model gets room.
+        let budget = SmartCleanupBudget()
+        let release = timeout(budget.decision(characters: 270, now: start)) ?? 0
+        let speaking = timeout(budget.decisionWhileSpeaking(characters: 270, now: start)) ?? 0
+        expect(speaking > release, "a part cleaned while speaking gets longer than a release would")
+        expect(speaking >= SmartCleanupBudget.longestWait, "never less than the release ceiling")
+        let long = timeout(budget.decisionWhileSpeaking(characters: 1_000, now: start)) ?? .infinity
+        expect(long <= SmartCleanupBudget.longestWaitWhileSpeaking, "but still bounded")
+        expect(timeout(budget.decisionWhileSpeaking(characters: 1_000, now: start)) != nil,
+               "a part the release path would skip is still attempted while speaking")
+    }
+
+    private static func testWhileSpeakingTheCoolDownIsStillRespected() {
+        var budget = SmartCleanupBudget()
+        budget.recordTimeout(now: start)
+        expectEqual(budget.decisionWhileSpeaking(characters: 300, now: start.addingTimeInterval(5)), .skip(.modelIsNotKeepingUp))
+    }
+
+    private static func testWhileSpeakingAPartTooLongEvenForThatIsSkipped() {
+        let budget = SmartCleanupBudget()
+        expectEqual(budget.decisionWhileSpeaking(characters: 6_000, now: start), .skip(.tooLongToFinishInTime))
     }
 
     private static let start = Date(timeIntervalSinceReferenceDate: 1_000_000)

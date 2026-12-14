@@ -15,6 +15,7 @@ enum StreamingSmartCleanupTests {
         testFinishWaitsOnlyBrieflyForAPartInFlight()
         testFinishWaitsForAPartThatIsAboutToComplete()
         testIdentityCleanupThroughTheCoordinatorReassemblesTheTranscript()
+        testASessionIsPrewarmedBeforeEachPartIsNeeded()
     }
 
     // MARK: - Fixtures
@@ -51,8 +52,14 @@ enum StreamingSmartCleanupTests {
         private(set) var running = 0
         private(set) var mostRunningAtOnce = 0
         private(set) var cancellations = 0
+        private(set) var events: [String] = []
+
+        func prepared() {
+            events.append("prepare")
+        }
 
         func began(_ input: String, before: String?) {
+            events.append("smart")
             inputs.append(input)
             textsBeforeCaret.append(before)
             running += 1
@@ -75,6 +82,7 @@ enum StreamingSmartCleanupTests {
     ) -> StreamingSmartCleanup.Operations {
         StreamingSmartCleanup.Operations(
             isAvailable: { available },
+            prepareSession: { await recorder.prepared() },
             basicCleanup: { raw, _ in "basic(" + raw.trimmingCharacters(in: .whitespacesAndNewlines) + ")" },
             smartCleanup: { input, _, before in
                 await recorder.began(input, before: before)
@@ -111,11 +119,14 @@ enum StreamingSmartCleanupTests {
         let result = await_ { await eventuallyFinish(coordinator, partsAtLeast: 4) }
         guard let result else { fail("expected streamed parts") }
 
-        var chunker = SmartCleanupChunker()
-        chunker.append(text)
-        var expectedRaw: [String] = []
-        while let chunk = chunker.nextChunk() { expectedRaw.append(chunk) }
-        expectEqual(result.parts.map(\.raw), Array(expectedRaw.prefix(result.parts.count)), "parts are the chunks, in order")
+        // Where each cut falls depends on how much text had arrived when the
+        // previous part finished; what never varies is that the parts are
+        // the text's opening, in order, each ending a sentence.
+        expect(text.hasPrefix(result.parts.map(\.raw).joined()), "parts are an exact prefix of the text, in order")
+        for part in result.parts {
+            expect(part.raw.hasSuffix("."), "each part ends a sentence: \(part.raw)")
+            expect(part.raw.count >= SmartCleanupChunker.shortestChunk, "each part is a full chunk")
+        }
         for part in result.parts {
             expect(part.cleanedByModel, "every part was cleaned by the model")
             expectEqual(part.output, "smart(basic(" + part.raw.trimmingCharacters(in: .whitespacesAndNewlines) + "))",
@@ -278,6 +289,7 @@ enum StreamingSmartCleanupTests {
     private static func testIdentityCleanupThroughTheCoordinatorReassemblesTheTranscript() {
         let identity = StreamingSmartCleanup.Operations(
             isAvailable: { true },
+            prepareSession: {},
             basicCleanup: { raw, _ in raw.trimmingCharacters(in: .whitespacesAndNewlines) },
             smartCleanup: { input, _, _ in .cleaned(text: input, prompt: "", elapsed: 0) }
         )
@@ -294,6 +306,27 @@ enum StreamingSmartCleanupTests {
                         "identity cleanup reassembles the transcript exactly (\(count) sentences)")
             expect(tail.hasSuffix("Press enter"), "the trailing command is in the tail")
         }
+    }
+
+    private static func testASessionIsPrewarmedBeforeEachPartIsNeeded() {
+        let recorder = Recorder()
+        let coordinator = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: recorder))
+        coordinator.provide(context: context)
+        // Fed at a (much compressed) speaking pace.
+        var rest = Substring(dictation(sentenceCount: 30))
+        while !rest.isEmpty {
+            let piece = rest.prefix(23)
+            rest = rest.dropFirst(piece.count)
+            coordinator.receive(String(piece))
+            sleep(milliseconds: 3)
+        }
+        guard let result = await_({ await eventuallyFinish(coordinator, partsAtLeast: 3) }) else { fail("expected parts") }
+        let events = await_ { await recorder.events }
+        expectEqual(events.first, "prepare", "a session is prewarmed before the first part needs it")
+        let prepares = events.filter { $0 == "prepare" }.count
+        expect(prepares >= result.parts.count - 1, "and again for the parts after it (\(prepares) for \(result.parts.count) parts)")
+        expect(!zip(events, events.dropFirst()).contains { $0 == "prepare" && $1 == "prepare" },
+               "never twice without a part using it")
     }
 
     // MARK: - Async helpers

@@ -97,15 +97,21 @@ extension AppleFoundationModelsPostProcessor {
     /// Smart cleanup of `input` within the budget: decides up front whether
     /// the model can finish in time, because waiting on it only to fall back
     /// anyway is the worst outcome. A nil `sessionID` uses a fresh session.
+    /// A part cleaned while the user is still speaking (`whileSpeaking`)
+    /// gets the budget's longer allowance and the next-part session.
     func attemptCleanup(
         _ input: String,
         context: AppContext,
         settings: DictationCleanupSettings,
         textBeforeCaret: String?,
-        sessionID: UUID?
+        sessionID: UUID?,
+        whileSpeaking: Bool = false
     ) async -> SmartCleanupAttempt {
         let timeout: TimeInterval
-        switch cleanupDecision(characters: input.count) {
+        let decision = whileSpeaking
+            ? cleanupDecisionWhileSpeaking(characters: input.count)
+            : cleanupDecision(characters: input.count)
+        switch decision {
         case .skip(let reason):
             return .skipped(reason)
         case .run(let budgeted):
@@ -115,7 +121,8 @@ extension AppleFoundationModelsPostProcessor {
             let response = try await cleanup(
                 settings.request(for: input, context: context, textBeforeCaret: textBeforeCaret),
                 sessionID: sessionID,
-                timeout: timeout
+                timeout: timeout,
+                partWhileSpeaking: whileSpeaking
             )
             return .cleaned(text: response.text, prompt: response.prompt, elapsed: response.elapsed)
         } catch {

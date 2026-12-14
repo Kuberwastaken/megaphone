@@ -15,6 +15,10 @@ struct SmartCleanupBudget {
     static let shortestWait: TimeInterval = 1.5
     /// The longest anyone is kept waiting for cleanup.
     static let longestWait: TimeInterval = 3.5
+    /// The longest a part cleaned while the user is still speaking may take.
+    /// Nobody is waiting on it, but parts are cleaned one at a time and the
+    /// next one is usually ready within twenty seconds of speech.
+    static let longestWaitWhileSpeaking: TimeInterval = 8
 
     /// Model start-up, independent of length.
     private static let overhead: TimeInterval = 0.3
@@ -47,6 +51,17 @@ struct SmartCleanupBudget {
         let estimate = Self.overhead + Double(characters) * secondsPerCharacter
         guard estimate <= Self.longestWait else { return .skip(.tooLongToFinishInTime) }
         return .run(timeout: Swift.min(Self.longestWait, Swift.max(Self.shortestWait, estimate * Self.headroom)))
+    }
+
+    /// For a part of a dictation cleaned while the user is still speaking.
+    /// The cool-down after a timeout applies as usual, but the release
+    /// ceiling does not: the model gets three times its estimate, at least
+    /// the release ceiling and at most `longestWaitWhileSpeaking`.
+    func decisionWhileSpeaking(characters: Int, now: Date) -> Decision {
+        if let coolingDownUntil, now < coolingDownUntil { return .skip(.modelIsNotKeepingUp) }
+        let estimate = Self.overhead + Double(characters) * secondsPerCharacter
+        guard estimate <= Self.longestWaitWhileSpeaking else { return .skip(.tooLongToFinishInTime) }
+        return .run(timeout: Swift.min(Self.longestWaitWhileSpeaking, Swift.max(Self.longestWait, estimate * 3)))
     }
 
     mutating func recordSuccess(characters: Int, elapsed: TimeInterval) {

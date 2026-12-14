@@ -270,12 +270,30 @@ actor AppleFoundationModelsPostProcessor {
         guardrails: .permissiveContentTransformations
     )
     private var preparedSessions: [UUID: LanguageModelSession] = [:]
+    /// Each part of a dictation cleaned while it is still spoken gets a fresh
+    /// session too. The next one is kept prewarmed here, apart from the
+    /// session `prepare` holds for the release, and is dropped whenever that
+    /// one is prepared, used or cancelled.
+    private var nextPartSession: LanguageModelSession?
     private var cleanupBudget = SmartCleanupBudget()
 
     /// Whether a dictation of this length is worth sending to the model, and
     /// for how long to wait if so.
     func cleanupDecision(characters: Int) -> SmartCleanupBudget.Decision {
         cleanupBudget.decision(characters: characters, now: Date())
+    }
+
+    /// The same for a part cleaned while the user is still speaking.
+    func cleanupDecisionWhileSpeaking(characters: Int) -> SmartCleanupBudget.Decision {
+        cleanupBudget.decisionWhileSpeaking(characters: characters, now: Date())
+    }
+
+    /// Prewarms a fresh session for the next part cleaned while speaking.
+    func prewarmSessionForNextPart() {
+        guard nextPartSession == nil, case .available = availability() else { return }
+        let session = makeSession(instructions: Self.dictationInstructions)
+        nextPartSession = session
+        session.prewarm()
     }
 
     func availability() -> SmartCleanupAvailability {
@@ -291,17 +309,23 @@ actor AppleFoundationModelsPostProcessor {
         guard case .available = availability() else { return }
         let session = makeSession(instructions: editMode ? Self.editInstructions : Self.dictationInstructions)
         preparedSessions = [sessionID: session]
+        nextPartSession = nil
         session.prewarm()
     }
 
     func cancel(sessionID: UUID) {
         preparedSessions.removeValue(forKey: sessionID)
+        nextPartSession = nil
     }
 
+    /// - Parameter partWhileSpeaking: the request is for a part of a
+    ///   dictation still being spoken; it runs in the prewarmed next-part
+    ///   session (or a fresh one), and `sessionID` is ignored.
     func cleanup(
         _ request: SmartCleanupRequest,
         sessionID: UUID?,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        partWhileSpeaking: Bool = false
     ) async throws -> SmartCleanupResponse {
         guard case .available = availability() else {
             if case .unavailable(let reason) = availability() {
@@ -311,9 +335,13 @@ actor AppleFoundationModelsPostProcessor {
         }
 
         let session: LanguageModelSession
-        if let sessionID {
+        if partWhileSpeaking {
+            session = nextPartSession ?? makeSession(instructions: Self.dictationInstructions)
+            nextPartSession = nil
+        } else if let sessionID {
             session = preparedSessions.removeValue(forKey: sessionID) ?? makeSession(instructions: Self.dictationInstructions)
             preparedSessions.removeAll()
+            nextPartSession = nil
         } else {
             session = makeSession(instructions: Self.dictationInstructions)
         }

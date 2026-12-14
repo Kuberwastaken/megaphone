@@ -3151,6 +3151,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 isAvailable: {
                     await AppleFoundationModelsPostProcessor.shared.availability() == .available
                 },
+                prepareSession: {
+                    await AppleFoundationModelsPostProcessor.shared.prewarmSessionForNextPart()
+                },
                 basicCleanup: { [weak self] raw, context in
                     guard let self else { return raw.trimmingCharacters(in: .whitespacesAndNewlines) }
                     return await self.basicCleanup(
@@ -3161,13 +3164,16 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 },
                 smartCleanup: { [weak self] input, context, textBeforeCaret in
                     guard let self else { return .failed(reason: "dictation ended", modelIsStruggling: true) }
-                    // A fresh session per part: sessions keep their transcript.
+                    // A fresh session per part (sessions keep their
+                    // transcript), with the allowance for parts cleaned
+                    // while nobody is waiting yet.
                     return await AppleFoundationModelsPostProcessor.shared.attemptCleanup(
                         input,
                         context: context,
                         settings: self.liveCleanupSettings(for: context),
                         textBeforeCaret: textBeforeCaret,
-                        sessionID: nil
+                        sessionID: nil,
+                        whileSpeaking: true
                     )
                 }
             )
