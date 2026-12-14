@@ -25,6 +25,7 @@ enum TermCorrectorTests {
         testMixedScriptWordsKeepEveryCharacter()
         testCasingFollowsTheText()
         testAnyTextSurvivesUnchangedWhenNothingMatches()
+        testAFlaggedPhraseIsNotAListOfUnknownWords()
         if !failures.isEmpty {
             fatalError("TermCorrectorTests: \(failures.count) failed\n" + failures.joined(separator: "\n"))
         }
@@ -345,6 +346,18 @@ enum TermCorrectorTests {
                      "trailing space ", " leading", "x.y_z@a/b:c#d", "it's 5 o'clock — isn't it?"] {
             expectEqual(correct(text, vocabulary, isOrdinary: nothingIsOrdinary), text)
         }
+    }
+
+    private static func testAFlaggedPhraseIsNotAListOfUnknownWords() {
+        // When the spell checker cannot tell which language a short text is
+        // in, it flags the whole phrase as one range. That says nothing about
+        // the individual words, so each is asked about on its own.
+        let known: Set<String> = ["stack", "trace", "will", "do"]
+        let unknown = TermCorrector.unknownWords(inFlagged: ["stack trace", "Kubir", "will do Cagle"],
+                                                 isKnown: { known.contains($0.lowercased()) })
+        expectEqual(unknown, ["Kubir", "Cagle"])
+        // A single flagged token is taken at its word ("Kubernetes's").
+        expectEqual(TermCorrector.unknownWords(inFlagged: ["kubernetes's"], isKnown: { _ in true }), ["kubernetes", "s"])
     }
 
     private static func testSeparatorsAndSurroundingTextArePreserved() {

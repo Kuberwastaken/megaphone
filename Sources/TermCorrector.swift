@@ -58,6 +58,22 @@ enum TermCorrector {
         return Double(unknownWords) / Double(totalWords) <= 0.35
     }
 
+    /// The words a spell checker does not know, given the ranges it flagged.
+    /// A flagged range of one token is taken at its word. A range holding
+    /// several words means the checker could not identify the language of a
+    /// short text and flagged the phrase whole, which says nothing about each
+    /// word — so those are asked about one at a time through `isKnown`.
+    static func unknownWords(inFlagged ranges: [String], isKnown: (String) -> Bool) -> Set<String> {
+        var unknown = Set<String>()
+        for range in ranges {
+            let isPhrase = range.contains(where: \.isWhitespace)
+            for word in range.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init) {
+                if !isPhrase || !isKnown(word) { unknown.insert(word) }
+            }
+        }
+        return unknown
+    }
+
     /// Corrects `text`. `userTerms` are the words the user vouched for and
     /// take priority; `packTerms` are shipped vocabulary. `isOrdinary`
     /// reports whether a word of the text, exactly as written, is one the
