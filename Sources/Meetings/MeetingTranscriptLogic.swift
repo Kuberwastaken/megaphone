@@ -1186,6 +1186,20 @@ enum MeetingCorrection {
         record.rollingState.decisions = record.rollingState.decisions.map(fix)
         record.rollingState.actionItems = record.rollingState.actionItems.map(fix)
         record.rollingState.openQuestions = record.rollingState.openQuestions.map(fix)
+        // Window notes too: live notes are rebuilt from them, and the final
+        // pass grounds lines against their (now corrected) source text.
+        func fix(_ line: MeetingNoteLine) -> MeetingNoteLine {
+            MeetingNoteLine(text: fix(line.text), speaker: line.speaker.map(fix), seconds: line.seconds, topic: line.topic.map(fix))
+        }
+        record.noteWindows = record.noteWindows.map { window in
+            var window = window
+            window.sourceText = fix(window.sourceText)
+            window.points = window.points.map(fix)
+            window.decisions = window.decisions.map(fix)
+            window.tasks = window.tasks.map(fix)
+            window.questions = window.questions.map(fix)
+            return window
+        }
         if var notes = record.notes {
             notes.title = fix(notes.title)
             notes.summary = fix(notes.summary)
