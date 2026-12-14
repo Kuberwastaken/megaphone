@@ -64,6 +64,11 @@ enum CaretText {
         role == textAreaRole || role == "AXTextField"
     }
 
+    /// A one-line field: a find bar, a rename field, a search or settings box.
+    static func isSingleLineField(role: String?) -> Bool {
+        role == "AXTextField" || role == "AXComboBox" || role == "AXSearchField"
+    }
+
     /// The most text kept from a focused text box. A prompt fits easily; a
     /// whole document does not, and is not kept at all rather than cut,
     /// since a cut text cannot say what the rest contains.

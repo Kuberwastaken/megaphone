@@ -12,6 +12,7 @@ enum SmartCleanupValidationTests {
         testPartlyDroppedLongDictationIsRejected()
         testInventedTextIsRejected()
         testTranslationIsNotComparedWordForWord()
+        testEchoedInstructionsAreRejected()
     }
 
     /// People dictate sentences that start like an assistant reply; those
@@ -99,6 +100,19 @@ enum SmartCleanupValidationTests {
         expect(!accepts(translated, source: spokenPlan, translating: false), "the same text is not cleanup of the original")
         // Length limits still apply to a translation.
         expect(!accepts("Sí.", source: spokenPlan, translating: true), "a translation that drops nearly everything is rejected")
+    }
+
+    /// The model sometimes returns the hints it was given ahead of the
+    /// text. Word checks catch that, but they are off for a translation.
+    private static func testEchoedInstructionsAreRejected() {
+        let echoed = "Destination app: Notes Writing context: note App-aware cleanup: keep it plain. " + spokenPlan
+        expect(!accepts(echoed, source: spokenPlan, translating: true), "echoed hints are rejected in a translation")
+        expect(!accepts(echoed, source: spokenPlan, translating: false), "echoed hints are rejected")
+        let partial = "Writing context: note. " + spokenPlan
+        expect(!accepts(partial, source: spokenPlan, translating: true), "one echoed hint label is enough")
+        // Someone dictating those very words keeps them.
+        let spoken = "The writing context: " + spokenPlan
+        expect(accepts(spoken, source: spoken, translating: true), "words the user said are not an echo")
     }
 
     private static func accepts(_ output: String, source: String, translating: Bool) -> Bool {

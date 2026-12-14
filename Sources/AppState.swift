@@ -3160,7 +3160,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// `streaming_smart_cleanup_enabled` to false turns it off.
     private func makeStreamingSmartCleanup() -> StreamingSmartCleanup? {
         guard smartCleanupMode == .smart, case .dictation = currentSessionIntent,
-              StreamingSmartCleanup.isEnabled() else {
+              StreamingSmartCleanup.shouldStream(outputLanguage: outputLanguage) else {
             return nil
         }
         return StreamingSmartCleanup(
