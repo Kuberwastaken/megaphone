@@ -43,9 +43,10 @@ final class MeetingMicrophoneCapture {
     private var defaultDeviceListener: AudioObjectPropertyListenerBlock?
     private var watchdog: DispatchSourceTimer?
 
-    /// Called with each captured buffer (already copied; safe to keep) on the
-    /// audio thread.
-    var onBuffer: ((AVAudioPCMBuffer) -> Void)?
+    /// Called with each captured buffer (already copied; safe to keep) and
+    /// the host time of its first sample when the engine supplies one, on
+    /// the audio thread.
+    var onBuffer: ((AVAudioPCMBuffer, UInt64?) -> Void)?
 
     /// `deviceUID` is accepted for call-site compatibility but ignored: meeting
     /// capture always follows the system default input (the mic the call uses).
@@ -100,10 +101,10 @@ final class MeetingMicrophoneCapture {
                 // `format: nil` makes the tap adopt the node's own current
                 // format, so it can't mismatch — passing an explicit format
                 // throws an uncatchable exception when the device changed.
-                input.installTap(onBus: 0, bufferSize: 4_096, format: nil) { [weak self] buffer, _ in
+                input.installTap(onBus: 0, bufferSize: 4_096, format: nil) { [weak self] buffer, when in
                     guard let self else { return }
                     self.bufferClock.lock(); self.lastBufferAt = Date(); self.bufferClock.unlock()
-                    if let copy = buffer.meetingCopy() { self.onBuffer?(copy) }
+                    if let copy = buffer.meetingCopy() { self.onBuffer?(copy, when.isHostTimeValid ? when.hostTime : nil) }
                 }
                 engine.prepare()
                 do {

@@ -156,7 +156,8 @@ TEST_APP_SOURCES = \
 	Sources/WindowContext/WindowContextEngine.swift \
 	Sources/EditSelectionDecision.swift \
 	Sources/OnScreenContext.swift \
-	Sources/PromptOriginFlag.swift
+	Sources/PromptOriginFlag.swift \
+	Sources/Meetings/MeetingTrackClock.swift
 TEST_SOURCES = $(shell find Tests -name '*.swift' -type f | LC_ALL=C sort)
 
 test: $(TEST_RUNNER)

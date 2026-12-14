@@ -24,11 +24,11 @@ final class MeetingTranscriptionTrack: @unchecked Sendable {
 
     private let localePreference: String
     private let vocabulary: String
-    private let meetingStart: Date
 
     /// Serializes the mutable state below.
     private let queue = DispatchQueue(label: "com.kuberwastaken.megaphone.meeting-track")
-    private var pending: [AVAudioPCMBuffer] = []
+    /// Buffers waiting for the model, with their capture stamps.
+    private var pending: [(buffer: AVAudioPCMBuffer, stamp: MeetingCaptureStamp)] = []
     private var finished = false
     private var analyzer: SpeechAnalyzer?
     private var inputBuilder: AsyncStream<AnalyzerInput>.Continuation?
@@ -37,15 +37,13 @@ final class MeetingTranscriptionTrack: @unchecked Sendable {
     private var converterSourceFormat: AVAudioFormat?
     private var resultsTask: Task<Void, Error>?
     private var setupTask: Task<Void, Error>?
-    /// Meeting time at which this track's first audio arrived; analyzer
-    /// timestamps are relative to that.
-    private var startOffset: TimeInterval?
+    /// Maps analyzer timestamps (audio fed so far) onto meeting time.
+    private var clock = MeetingTrackClock()
 
-    init(speaker: MeetingSpeaker, localePreference: String, vocabulary: String, meetingStart: Date) {
+    init(speaker: MeetingSpeaker, localePreference: String, vocabulary: String) {
         self.speaker = speaker
         self.localePreference = localePreference
         self.vocabulary = vocabulary
-        self.meetingStart = meetingStart
     }
 
     // MARK: Lifecycle
@@ -81,29 +79,20 @@ final class MeetingTranscriptionTrack: @unchecked Sendable {
                     if result.isFinal {
                         self.onVolatileText?("")
                         guard !text.isEmpty else { continue }
-                        let offset = self.queue.sync { self.startOffset } ?? 0
+                        let clock = self.queue.sync { self.clock }
                         let start = result.range.start.seconds.isFinite ? result.range.start.seconds : 0
                         let duration = result.range.duration.seconds.isFinite ? result.range.duration.seconds : 0
-                        var segment = MeetingSegment(
-                            speaker: speaker,
-                            start: offset + start,
-                            end: offset + start + duration,
-                            text: text
-                        )
                         // Keep when each word was said, so the transcript can
                         // be split and interleaved by word rather than by
-                        // whole result.
-                        segment.wordTimings = MeetingTurnBuilder.wordTimings(
-                            runs: Self.timedRuns(result.text).map { run in
-                                MeetingTurnBuilder.TimedRun(
-                                    text: run.text,
-                                    start: run.start.map { offset + $0 },
-                                    end: run.end.map { offset + $0 }
-                                )
-                            },
-                            segmentStart: segment.start
-                        )
-                        self.onSegment?(segment)
+                        // whole result. A result that crosses a gap in the
+                        // audio becomes one segment per side.
+                        let pieces = clock.pieces(ofResult: text, start: start, end: start + duration,
+                                                  runs: Self.timedRuns(result.text))
+                        for piece in pieces {
+                            var segment = MeetingSegment(speaker: speaker, start: piece.start, end: piece.end, text: piece.text)
+                            segment.wordTimings = piece.wordTimings
+                            self.onSegment?(segment)
+                        }
                     } else {
                         self.onVolatileText?(text)
                     }
@@ -124,7 +113,7 @@ final class MeetingTranscriptionTrack: @unchecked Sendable {
                 self.analyzerFormat = format
                 let backlog = self.pending
                 self.pending.removeAll()
-                backlog.forEach(self.convertAndYieldLocked)
+                for item in backlog { self.convertAndYieldLocked(item.buffer, stamp: item.stamp) }
             }
             os_log(.info, log: meetingTrackLog, "%{public}@ track started (%{public}@)",
                    speaker.label, locale.identifier(.bcp47))
@@ -133,20 +122,20 @@ final class MeetingTranscriptionTrack: @unchecked Sendable {
 
     /// Hands one buffer to the track. The buffer must not be reused by the
     /// caller afterwards (copy tap/IOProc memory before calling).
-    func append(_ buffer: AVAudioPCMBuffer) {
+    ///
+    /// `stamp` says when the buffer was captured and arrived; the track's
+    /// clock decides from it where the buffer sits in meeting time.
+    func append(_ buffer: AVAudioPCMBuffer, stamp: MeetingCaptureStamp) {
         guard buffer.frameLength > 0 else { return }
-        let arrival = Date().timeIntervalSince(meetingStart)
         queue.async { [self] in
             guard !finished else { return }
-            if startOffset == nil {
-                startOffset = max(0, arrival - Double(buffer.frameLength) / buffer.format.sampleRate)
-            }
             if inputBuilder != nil {
-                convertAndYieldLocked(buffer)
+                convertAndYieldLocked(buffer, stamp: stamp)
             } else if pending.count < 2_000 {
-                // ~1 minute of backlog while the model loads; beyond that the
-                // oldest audio is dropped rather than growing without bound.
-                pending.append(buffer)
+                // A backlog while the model loads; beyond that new audio is
+                // dropped rather than growing without bound. The clock only
+                // counts what is fed, so a drop shows up as a gap.
+                pending.append((buffer, stamp))
             }
         }
     }
@@ -213,10 +202,12 @@ final class MeetingTranscriptionTrack: @unchecked Sendable {
     // MARK: Conversion
 
     /// Must run on `queue`.
-    private func convertAndYieldLocked(_ buffer: AVAudioPCMBuffer) {
+    private func convertAndYieldLocked(_ buffer: AVAudioPCMBuffer, stamp: MeetingCaptureStamp) {
         guard let inputBuilder, let analyzerFormat else { return }
+        let duration = Double(buffer.frameLength) / buffer.format.sampleRate
         if buffer.format == analyzerFormat {
             inputBuilder.yield(AnalyzerInput(buffer: buffer))
+            clock.feed(duration: duration, stamp: stamp)
             return
         }
         if converter == nil || converterSourceFormat != buffer.format {
@@ -246,6 +237,10 @@ final class MeetingTranscriptionTrack: @unchecked Sendable {
         if converted.frameLength > 0 {
             inputBuilder.yield(AnalyzerInput(buffer: converted))
         }
+        // The converter may hold a few frames back between calls, but over
+        // the stream what goes in comes out, so the input length is what
+        // advances the analyzer's timeline.
+        clock.feed(duration: duration, stamp: stamp)
     }
 }
 
