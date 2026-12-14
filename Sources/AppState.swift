@@ -493,6 +493,18 @@ final class AppState: ObservableObject, @unchecked Sendable {
         return unknown
     }
 
+    /// One-time tidy of words the Dictionary learned before the learner's
+    /// hygiene rules, judged with the same spell check it now uses.
+    @MainActor
+    func cleanUpLearnedDictionaryIfNeeded() {
+        DictionaryStore.shared.cleanUpLearnedEntriesIfNeeded { terms in
+            let unknown = wordsUnknownToSpellChecker(
+                in: DictionaryTermLearner.spellCheckInput(for: terms.joined(separator: " "))
+            )
+            return { !unknown.contains($0) }
+        }
+    }
+
     @Published var smartCleanupMode: SmartCleanupMode {
         didSet {
             UserDefaults.standard.set(smartCleanupMode.rawValue, forKey: smartCleanupModeStorageKey)
@@ -3272,9 +3284,19 @@ final class AppState: ObservableObject, @unchecked Sendable {
                         if case .dictation = sessionIntent {
                             switch result.outcome {
                             case .deterministicCleanup, .smartCleanupSucceeded, .smartCleanupSkipped:
-                                DictionaryStore.shared.observe(
-                                    candidateTerms: DictionaryTermLearner.candidates(from: trimmedFinalTranscript)
-                                )
+                                // Learn from what was heard, not from text the
+                                // app already rewrote, so its own corrections
+                                // never train it. The spell check only runs if
+                                // a capitalised word needs judging.
+                                var unknownWords: Set<String>?
+                                let candidates = DictionaryTermLearner.candidates(from: trimmedRawTranscript) { word in
+                                    let unknown = unknownWords ?? self.wordsUnknownToSpellChecker(
+                                        in: DictionaryTermLearner.spellCheckInput(for: trimmedRawTranscript)
+                                    )
+                                    unknownWords = unknown
+                                    return !unknown.contains(word)
+                                }
+                                DictionaryStore.shared.observe(candidateTerms: candidates)
                             default:
                                 break
                             }
