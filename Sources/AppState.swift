@@ -3013,10 +3013,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
             return (safeFallback, .deterministicCleanup, "", nil)
         }
 
+        // The model gets the tidied text, so fillers are gone whatever it
+        // does; validation compares its output against this same text.
+        let smartInput = TranscriptTidier.smartCleanupInput(correctedTranscript, corrections: corrections)
+
         // Waiting on the model only to fall back anyway is the worst outcome:
         // decide up front whether it can finish in time.
         let smartTimeout: TimeInterval
-        switch await AppleFoundationModelsPostProcessor.shared.cleanupDecision(characters: correctedTranscript.count) {
+        switch await AppleFoundationModelsPostProcessor.shared.cleanupDecision(characters: smartInput.count) {
         case .skip(let reason):
             return (safeFallback, .smartCleanupSkipped(reason), "", nil)
         case .run(let timeout):
@@ -3025,7 +3029,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
         do {
             let request = SmartCleanupRequest(
-                transcript: correctedTranscript,
+                transcript: smartInput,
                 appName: context.appName,
                 bundleIdentifier: context.bundleIdentifier,
                 windowTitle: context.windowTitle,

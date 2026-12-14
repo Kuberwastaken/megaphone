@@ -15,6 +15,23 @@ enum TranscriptTidierTests {
         testFalseSentenceBreaksJoined()
         testPunctuationKeptWhereMeaningful()
         testCorrectionsAreIdempotent()
+        testSmartCleanupInputIsTidied()
+    }
+
+    /// Smart cleanup used to hand the model the untidied transcript and trust
+    /// it to drop fillers; the small on-device model often kept them.
+    private static func testSmartCleanupInputIsTidied() {
+        expectEqual(
+            TranscriptTidier.smartCleanupInput("I think uh we should   um ship it"),
+            "I think we should ship it"
+        )
+        let mappings = TranscriptTidier.CorrectionMapping.parse("jason -> JSON")
+        expectEqual(
+            TranscriptTidier.smartCleanupInput("send the uh jason file", corrections: mappings),
+            "send the JSON file"
+        )
+        // Nothing left after tidying: the model still gets what was said.
+        expectEqual(TranscriptTidier.smartCleanupInput("  uh "), "uh")
     }
 
     // Inputs below are real SpeechAnalyzer output for speech with pauses.

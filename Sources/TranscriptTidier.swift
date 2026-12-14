@@ -72,6 +72,14 @@ struct TranscriptTidier {
         return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// The text Smart cleanup is given. It has already been tidied, so
+    /// fillers are gone even when the on-device model would have kept them.
+    /// When tidying leaves nothing, the model still sees what was said.
+    static func smartCleanupInput(_ transcript: String, corrections: [CorrectionMapping] = []) -> String {
+        let tidied = tidy(transcript, corrections: corrections)
+        return tidied.isEmpty ? transcript.trimmingCharacters(in: .whitespacesAndNewlines) : tidied
+    }
+
     static func apply(corrections: [CorrectionMapping], to transcript: String) -> String {
         let ordered = corrections
             .filter { !$0.spoken.isEmpty && !$0.replacement.isEmpty }
