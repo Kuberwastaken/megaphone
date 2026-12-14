@@ -18,6 +18,42 @@ enum StreamingSmartCleanupTests {
         testASessionIsPrewarmedBeforeEachPartIsNeeded()
         testPartsKeepTheirOwnBudgetPerDictation()
         testATimeoutWhileSpeakingOnlyStopsThatDictation()
+        testADictationSingleShotCanHandleIsNeverStreamed()
+        testNoPartStartsFromTextArrivingAtRelease()
+    }
+
+    private static func testADictationSingleShotCanHandleIsNeverStreamed() {
+        // Up to about 900 characters the release path cleans the whole
+        // dictation at once, as it always has; streaming stays out of it.
+        let recorder = Recorder()
+        let coordinator = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: recorder))
+        coordinator.provide(context: context)
+        let opening = dictation(sentenceCount: 10)
+        expect(opening.count < StreamingSmartCleanup.defaultMinimumToStream, "fixture stays under the threshold (\(opening.count))")
+        feed(opening, to: coordinator)
+        sleep(milliseconds: 150)
+        expectEqual(await_ { await recorder.events }, [], "nothing is prewarmed or cleaned below the threshold")
+        feed(" " + dictation(sentenceCount: 12), to: coordinator)
+        expect(await_ { await eventually { await coordinator.partsSoFar.count >= 1 } }, "parts start once the dictation outgrows it")
+        coordinator.cancel()
+    }
+
+    private static func testNoPartStartsFromTextArrivingAtRelease() {
+        // Text the recogniser finalises while release is committing must
+        // not start a part the release would then have to wait for.
+        let recorder = Recorder()
+        let coordinator = StreamingSmartCleanup(wakePhrases: nil, minimumToStream: 0, operations: operations(recorder: recorder, delay: .seconds(5)))
+        coordinator.provide(context: context)
+        feed(dictation(sentenceCount: 3), to: coordinator)
+        sleep(milliseconds: 50)
+        coordinator.stopStartingParts()
+        feed(" " + dictation(sentenceCount: 20), to: coordinator)
+        sleep(milliseconds: 150)
+        expectEqual(await_ { await recorder.inputs.count }, 0, "no part starts after release")
+        let started = Date()
+        let result = await_ { await coordinator.finish(waitingAtMost: 1.5) }
+        expect(result == nil, "nothing was streamed")
+        expect(Date().timeIntervalSince(started) < 0.3, "and release does not wait")
     }
 
     // MARK: - Fixtures
@@ -114,7 +150,7 @@ enum StreamingSmartCleanupTests {
 
     private static func testPartsAreCleanedInOrderOneAtATime() {
         let recorder = Recorder()
-        let coordinator = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: recorder, delay: .milliseconds(30)))
+        let coordinator = StreamingSmartCleanup(wakePhrases: nil, minimumToStream: 0, operations: operations(recorder: recorder, delay: .milliseconds(30)))
         coordinator.provide(context: context)
         let text = dictation(sentenceCount: 30)
         feed(text, to: coordinator)
@@ -139,7 +175,7 @@ enum StreamingSmartCleanupTests {
 
     private static func testEachPartContinuesTheOneBeforeIt() {
         let recorder = Recorder()
-        let coordinator = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: recorder))
+        let coordinator = StreamingSmartCleanup(wakePhrases: nil, minimumToStream: 0, operations: operations(recorder: recorder))
         coordinator.provide(context: context)
         feed(dictation(sentenceCount: 30), to: coordinator)
         guard let result = await_({ await eventuallyFinish(coordinator, partsAtLeast: 3) }) else { fail("expected parts") }
@@ -153,7 +189,7 @@ enum StreamingSmartCleanupTests {
 
     private static func testNothingIsCleanedBeforeTheContextArrives() {
         let recorder = Recorder()
-        let coordinator = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: recorder))
+        let coordinator = StreamingSmartCleanup(wakePhrases: nil, minimumToStream: 0, operations: operations(recorder: recorder))
         feed(dictation(sentenceCount: 30), to: coordinator)
         sleep(milliseconds: 150)
         expectEqual(await_ { await coordinator.partsSoFar.count }, 0, "no part is cleaned without the app context")
@@ -165,7 +201,7 @@ enum StreamingSmartCleanupTests {
 
     private static func testAFailedPartFallsBackToItsBasicText() {
         let recorder = Recorder()
-        let coordinator = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: recorder) { index, _ in
+        let coordinator = StreamingSmartCleanup(wakePhrases: nil, minimumToStream: 0, operations: operations(recorder: recorder) { index, _ in
             index == 1 ? .failed(reason: "rejected", kind: .rejected) : nil
         })
         coordinator.provide(context: context)
@@ -180,7 +216,7 @@ enum StreamingSmartCleanupTests {
 
     private static func testAPartTooLongForTheBudgetFallsBackAndStreamingContinues() {
         let recorder = Recorder()
-        let coordinator = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: recorder) { index, _ in
+        let coordinator = StreamingSmartCleanup(wakePhrases: nil, minimumToStream: 0, operations: operations(recorder: recorder) { index, _ in
             index == 0 ? .skipped(.tooLongToFinishInTime) : nil
         })
         coordinator.provide(context: context)
@@ -192,7 +228,7 @@ enum StreamingSmartCleanupTests {
 
     private static func testAModelThatIsNotKeepingUpStopsStreaming() {
         let recorder = Recorder()
-        let coordinator = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: recorder) { _, _ in
+        let coordinator = StreamingSmartCleanup(wakePhrases: nil, minimumToStream: 0, operations: operations(recorder: recorder) { _, _ in
             .skipped(.modelIsNotKeepingUp)
         })
         coordinator.provide(context: context)
@@ -208,7 +244,7 @@ enum StreamingSmartCleanupTests {
 
     private static func testATimeoutStopsStreaming() {
         let recorder = Recorder()
-        let coordinator = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: recorder) { _, _ in
+        let coordinator = StreamingSmartCleanup(wakePhrases: nil, minimumToStream: 0, operations: operations(recorder: recorder) { _, _ in
             .failed(reason: "timed out", kind: .timedOut)
         })
         coordinator.provide(context: context)
@@ -220,7 +256,7 @@ enum StreamingSmartCleanupTests {
 
     private static func testAnUnavailableModelProducesNoParts() {
         let recorder = Recorder()
-        let coordinator = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: recorder, available: false))
+        let coordinator = StreamingSmartCleanup(wakePhrases: nil, minimumToStream: 0, operations: operations(recorder: recorder, available: false))
         coordinator.provide(context: context)
         feed(dictation(sentenceCount: 30), to: coordinator)
         sleep(milliseconds: 150)
@@ -231,7 +267,7 @@ enum StreamingSmartCleanupTests {
     private static func testAWakePhraseDisablesStreaming() {
         let recorder = Recorder()
         let coordinator = StreamingSmartCleanup(
-            wakePhrases: .init(plainMegaphoneEnabled: false),
+            wakePhrases: .init(plainMegaphoneEnabled: false), minimumToStream: 0,
             operations: operations(recorder: recorder)
         )
         coordinator.provide(context: context)
@@ -241,7 +277,7 @@ enum StreamingSmartCleanupTests {
         expect(await_ { await coordinator.finish(waitingAtMost: 1) } == nil, "and nothing is streamed")
 
         // With wake commands off the same words are ordinary dictation.
-        let plain = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: Recorder()))
+        let plain = StreamingSmartCleanup(wakePhrases: nil, minimumToStream: 0, operations: operations(recorder: Recorder()))
         plain.provide(context: context)
         feed(dictation(sentenceCount: 30, opening: "Hey Megaphone, turn this into a summary."), to: plain)
         expect(await_ { await eventually { await plain.partsSoFar.count >= 1 } }, "wake commands off: streamed as dictation")
@@ -250,7 +286,7 @@ enum StreamingSmartCleanupTests {
 
     private static func testCancellingStopsTheModelWork() {
         let recorder = Recorder()
-        let coordinator = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: recorder, delay: .seconds(5)))
+        let coordinator = StreamingSmartCleanup(wakePhrases: nil, minimumToStream: 0, operations: operations(recorder: recorder, delay: .seconds(5)))
         coordinator.provide(context: context)
         feed(dictation(sentenceCount: 12), to: coordinator)
         expect(await_ { await eventually { await recorder.inputs.count == 1 } }, "a part is in flight")
@@ -264,7 +300,7 @@ enum StreamingSmartCleanupTests {
 
     private static func testFinishWaitsOnlyBrieflyForAPartInFlight() {
         let recorder = Recorder()
-        let coordinator = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: recorder, delay: .seconds(5)))
+        let coordinator = StreamingSmartCleanup(wakePhrases: nil, minimumToStream: 0, operations: operations(recorder: recorder, delay: .seconds(5)))
         coordinator.provide(context: context)
         feed(dictation(sentenceCount: 12), to: coordinator)
         expect(await_ { await eventually { await recorder.inputs.count == 1 } }, "a part is in flight")
@@ -279,7 +315,7 @@ enum StreamingSmartCleanupTests {
 
     private static func testFinishWaitsForAPartThatIsAboutToComplete() {
         let recorder = Recorder()
-        let coordinator = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: recorder, delay: .milliseconds(250)))
+        let coordinator = StreamingSmartCleanup(wakePhrases: nil, minimumToStream: 0, operations: operations(recorder: recorder, delay: .milliseconds(250)))
         coordinator.provide(context: context)
         feed(dictation(sentenceCount: 12), to: coordinator)
         expect(await_ { await eventually { await recorder.inputs.count == 1 } }, "a part is in flight")
@@ -296,7 +332,7 @@ enum StreamingSmartCleanupTests {
             smartCleanup: { input, _, _, _ in .cleaned(text: input, prompt: "", elapsed: 0) }
         )
         for count in [10, 40] {
-            let coordinator = StreamingSmartCleanup(wakePhrases: nil, operations: identity)
+            let coordinator = StreamingSmartCleanup(wakePhrases: nil, minimumToStream: 0, operations: identity)
             coordinator.provide(context: context)
             let text = dictation(sentenceCount: count) + " Press enter"
             feed(text, to: coordinator, pieceSize: 31)
@@ -312,7 +348,7 @@ enum StreamingSmartCleanupTests {
 
     private static func testASessionIsPrewarmedBeforeEachPartIsNeeded() {
         let recorder = Recorder()
-        let coordinator = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: recorder))
+        let coordinator = StreamingSmartCleanup(wakePhrases: nil, minimumToStream: 0, operations: operations(recorder: recorder))
         coordinator.provide(context: context)
         // Fed at a (much compressed) speaking pace.
         var rest = Substring(dictation(sentenceCount: 30))
@@ -335,7 +371,7 @@ enum StreamingSmartCleanupTests {
         // A model that needs 30 s for a part: the dictation's own budget
         // learns that, and the next part is not even attempted.
         let recorder = Recorder()
-        let coordinator = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: recorder) { _, input in
+        let coordinator = StreamingSmartCleanup(wakePhrases: nil, minimumToStream: 0, operations: operations(recorder: recorder) { _, input in
             .cleaned(text: input, prompt: "", elapsed: 30)
         })
         coordinator.provide(context: context)
@@ -346,7 +382,7 @@ enum StreamingSmartCleanupTests {
     }
 
     private static func testATimeoutWhileSpeakingOnlyStopsThatDictation() {
-        let first = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: Recorder()) { _, _ in
+        let first = StreamingSmartCleanup(wakePhrases: nil, minimumToStream: 0, operations: operations(recorder: Recorder()) { _, _ in
             .failed(reason: "timed out", kind: .timedOut)
         })
         first.provide(context: context)
@@ -355,7 +391,7 @@ enum StreamingSmartCleanupTests {
         first.cancel()
         // The next dictation starts with a fresh budget: no cool-down.
         let recorder = Recorder()
-        let next = StreamingSmartCleanup(wakePhrases: nil, operations: operations(recorder: recorder))
+        let next = StreamingSmartCleanup(wakePhrases: nil, minimumToStream: 0, operations: operations(recorder: recorder))
         next.provide(context: context)
         feed(dictation(sentenceCount: 30), to: next)
         expect(await_ { await eventually { await next.partsSoFar.count >= 2 } }, "the next dictation still streams")

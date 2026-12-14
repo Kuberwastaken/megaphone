@@ -3256,6 +3256,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let sessionIntent = currentSessionIntent
         let cleanupSessionID = smartCleanupSessionID
         smartCleanupSessionID = nil
+        // Text finalised from here on belongs to the release, not a new part.
+        streamingSmartCleanup?.stopStartingParts()
         currentSessionIntent = .dictation
         audioRecorder.onRecordingReady = nil
         audioRecorder.onRecordingFailure = nil

@@ -78,8 +78,14 @@ actor StreamingSmartCleanup {
         var task: Task<Void, Never>?
     }
 
+    /// Below about this many characters the release budget cleans the
+    /// whole dictation in one go, as it always has, so nothing is streamed:
+    /// streaming only starts once a dictation has clearly outgrown that.
+    static let defaultMinimumToStream = 900
+
     private let operations: Operations
     private let wakePhrases: WakePhrases?
+    private let minimumToStream: Int
     private let inbox = Inbox()
     private var chunker = SmartCleanupChunker()
     private var context: AppContext?
@@ -96,8 +102,15 @@ actor StreamingSmartCleanup {
 
     /// - Parameter wakePhrases: nil when wake commands are off, so no
     ///   opening counts as one.
-    init(wakePhrases: WakePhrases?, operations: Operations) {
+    /// - Parameter minimumToStream: characters received before any part is
+    ///   handed out.
+    init(
+        wakePhrases: WakePhrases?,
+        minimumToStream: Int = StreamingSmartCleanup.defaultMinimumToStream,
+        operations: Operations
+    ) {
         self.wakePhrases = wakePhrases
+        self.minimumToStream = minimumToStream
         self.operations = operations
     }
 
@@ -115,6 +128,13 @@ actor StreamingSmartCleanup {
     nonisolated func provide(context: AppContext) {
         inbox.setContext(context)
         Task { await self.drainInbox() }
+    }
+
+    /// The user let go of the key: no new part starts from here on, even
+    /// from text the recogniser finalises while the release commits. A part
+    /// already in flight carries on, for `finish(waitingAtMost:)` to use.
+    nonisolated func stopStartingParts() {
+        inbox.markReleased()
     }
 
     /// Abandons this dictation's streamed cleanup, cancelling model work.
@@ -171,7 +191,7 @@ actor StreamingSmartCleanup {
     }
 
     private func startNextPartIfReady() {
-        guard phase == .streaming, inFlight == nil, let context else { return }
+        guard phase == .streaming, inFlight == nil, !inbox.isReleased, let context else { return }
         if chunker.handedOut.isEmpty, let wakePhrases, WakePhraseMatcher.detect(
             in: chunker.pending,
             plainMegaphoneEnabled: wakePhrases.plainMegaphoneEnabled
@@ -179,9 +199,12 @@ actor StreamingSmartCleanup {
             phase = .stopped(.wakePhrase)
             return
         }
-        guard let raw = chunker.nextChunk() else {
+        let received = chunker.handedOut.count + chunker.pending.count
+        guard received >= minimumToStream, let raw = chunker.nextChunk() else {
             // A part is coming soon: have its session warm when it does.
-            if chunker.pending.count >= SmartCleanupChunker.shortestChunk { requestSessionForNextPart() }
+            if received >= minimumToStream, chunker.pending.count >= SmartCleanupChunker.shortestChunk {
+                requestSessionForNextPart()
+            }
             return
         }
         // This part takes the prewarmed session, if there is one.
@@ -247,7 +270,7 @@ actor StreamingSmartCleanup {
     }
 
     private func requestSessionForNextPart() {
-        guard phase == .streaming, !sessionRequestedForNextPart else { return }
+        guard phase == .streaming, !sessionRequestedForNextPart, !inbox.isReleased else { return }
         sessionRequestedForNextPart = true
         let operations = operations
         Task { await operations.prepareSession() }
@@ -285,6 +308,19 @@ private final class Inbox: @unchecked Sendable {
     private let lock = NSLock()
     private var texts: [String] = []
     private var context: AppContext?
+    private var released = false
+
+    var isReleased: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return released
+    }
+
+    func markReleased() {
+        lock.lock()
+        released = true
+        lock.unlock()
+    }
 
     func append(_ text: String) {
         lock.lock()
