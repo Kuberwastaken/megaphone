@@ -274,6 +274,7 @@ struct DebugSettingsView: View {
 // MARK: - General Settings
 
 struct GeneralSettingsView: View {
+    @AppStorage(OnScreenContext.storageKey) private var onScreenContextEnabled = true
     @EnvironmentObject var appState: AppState
     @Environment(\.openURL) private var openURL
     @AppStorage("show_menu_bar_icon") private var showMenuBarIcon = false
@@ -471,6 +472,9 @@ struct GeneralSettingsView: View {
                 }
                 SettingsCard("Mouse Dictation", icon: "computermouse.fill") {
                     mouseDictationSection
+                }
+                SettingsCard("On-Screen Context", icon: "macwindow.on.rectangle") {
+                    onScreenContextSection
                 }
                 SettingsCard("Ask Megaphone", icon: "sparkles") {
                     wakeCommandSection
@@ -897,6 +901,17 @@ struct GeneralSettingsView: View {
         }
     }
 
+    // MARK: On-Screen Context
+
+    private var onScreenContextSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle("Let Megaphone read the window in front", isOn: $onScreenContextEnabled)
+            Text("Megaphone reads what is on screen — entirely on this Mac — when that helps: spoken requests that point at the window, like “reply to this email”, and meetings, which take a call’s title and the people on it from the call window. It uses Accessibility, or a window snapshot when Screen Recording is already granted. Nothing is stored or sent anywhere.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
     // MARK: Ask Megaphone
 
     private var wakeCommandSection: some View {
@@ -927,13 +942,7 @@ struct GeneralSettingsView: View {
             )
             .disabled(!appState.wakeCommandsEnabled)
 
-            Toggle(
-                "Use on-screen text as context",
-                isOn: $appState.wakeScreenContextEnabled
-            )
-            .disabled(!appState.wakeCommandsEnabled)
-
-            Text("Inline AI is in alpha. Hold your normal dictation shortcut and start with “Hey Megaphone” to ask a question, generate text, or change your previous dictation — try “make that formal.” Megaphone uses the active app and recent text as on-device context, removes the phrase, and pastes the answer. The shorter trigger is optional. With on-screen text enabled, requests like “reply to this email” read the visible window entirely on-device — via accessibility, or a window snapshot when Screen Recording is already granted.")
+            Text("Inline AI is in alpha. Hold your normal dictation shortcut and start with “Hey Megaphone” to ask a question, generate text, or change your previous dictation — try “make that formal.” Megaphone uses the active app and recent text as on-device context, removes the phrase, and pastes the answer. The shorter trigger is optional. With On-Screen Context turned on, requests like “reply to this email” can read the visible window.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

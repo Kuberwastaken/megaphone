@@ -39,7 +39,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 UpdateManager.shared.startPeriodicChecks()
             }
 
-            if !AXIsProcessTrusted() {
+            // Launching with `-debug_open_settings_tab <tab>` opens Settings on
+            // that tab so a screen can be reviewed without clicking through.
+            let debugTab = UserDefaults.standard.string(forKey: "debug_open_settings_tab").flatMap(SettingsTab.init)
+            if let debugTab {
+                appState.selectedSettingsTab = debugTab
+                showSettingsWindow()
+            } else if !AXIsProcessTrusted() {
                 appState.showAccessibilityAlert()
             }
             showAppleIntelligenceReadinessIfNeeded()
