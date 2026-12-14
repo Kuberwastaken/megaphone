@@ -112,12 +112,37 @@ struct TranscriptTidier {
             }) else { continue }
             // Corrections are re-applied to Smart output that may already
             // contain the replacement; "next -> Next.js" must not produce
-            // "Next.js.js" on the second pass.
-            let tail = result.substring(from: match.range.location)
-            if tail.hasPrefix(mapping.replacement) { continue }
+            // "Next.js.js" on the second pass, nor "Rao -> Priya Rao" a
+            // "Priya Priya Rao".
+            if let existing = Self.range(of: mapping, alreadyAround: match.range, in: result) {
+                result.replaceCharacters(in: existing, with: mapping.replacement)
+                continue
+            }
             result.replaceCharacters(in: match.range, with: mapping.replacement)
         }
         return result as String
+    }
+
+    /// Where `mapping.replacement` already stands around a match of its
+    /// spoken form (ignoring case), if it does: the heard words can sit
+    /// anywhere inside their own replacement.
+    private static func range(of mapping: CorrectionMapping, alreadyAround match: NSRange, in text: NSMutableString) -> NSRange? {
+        let replacement = mapping.replacement as NSString
+        var search = NSRange(location: 0, length: replacement.length)
+        while search.length > 0 {
+            let inside = replacement.range(of: mapping.spoken, options: [.caseInsensitive], range: search)
+            guard inside.location != NSNotFound else { return nil }
+            let start = match.location - inside.location
+            if start >= 0, start + replacement.length <= text.length {
+                let candidate = NSRange(location: start, length: replacement.length)
+                if text.substring(with: candidate).compare(mapping.replacement, options: [.caseInsensitive]) == .orderedSame {
+                    return candidate
+                }
+            }
+            let next = inside.location + 1
+            search = NSRange(location: next, length: replacement.length - next)
+        }
+        return nil
     }
 
     // MARK: - Pause punctuation

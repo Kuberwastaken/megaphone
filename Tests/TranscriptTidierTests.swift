@@ -15,6 +15,7 @@ enum TranscriptTidierTests {
         testFalseSentenceBreaksJoined()
         testPunctuationKeptWhereMeaningful()
         testCorrectionsAreIdempotent()
+        testCorrectionWhoseReplacementContainsTheHeardFormIsAppliedOnce()
         testSmartCleanupInputIsTidied()
     }
 
@@ -113,6 +114,21 @@ enum TranscriptTidierTests {
         let once = TranscriptTidier.apply(corrections: mappings, to: "Try the Cuban Eats deployment on Versel with next.")
         expectEqual(once, "Try the Kubernetes deployment on Vercel with Next.js.")
         expectEqual(TranscriptTidier.apply(corrections: mappings, to: once), once)
+    }
+
+    private static func testCorrectionWhoseReplacementContainsTheHeardFormIsAppliedOnce() {
+        // Corrections are enforced again on Smart cleanup's output, which
+        // already contains them.
+        let mappings = TranscriptTidier.CorrectionMapping.parse("""
+        Rao -> Priya Rao
+        team -> the team
+        deck -> pitch deck v2
+        """)
+        let once = TranscriptTidier.apply(corrections: mappings, to: "ask Rao if team has the deck")
+        expectEqual(once, "ask Priya Rao if the team has the pitch deck v2")
+        expectEqual(TranscriptTidier.apply(corrections: mappings, to: once), once)
+        // A second, separate mention is still corrected.
+        expectEqual(TranscriptTidier.apply(corrections: mappings, to: "Priya Rao and Rao"), "Priya Rao and Priya Rao")
     }
 
     private static func testFillers() {
