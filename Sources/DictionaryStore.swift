@@ -152,19 +152,22 @@ final class DictionaryStore: ObservableObject {
     private let migrationKey: String
     private let legacyVocabularyKey: String
     private let automaticLearningKey: String
+    private let learnedCleanupKey: String
 
     init(
         defaults: UserDefaults = .standard,
         storageKey: String = "dictionary_entries_v1",
         migrationKey: String = "dictionary_migrated_custom_vocabulary_v1",
         legacyVocabularyKey: String = "custom_vocabulary",
-        automaticLearningKey: String = "dictionary_automatic_learning_enabled"
+        automaticLearningKey: String = "dictionary_automatic_learning_enabled",
+        learnedCleanupKey: String = "dictionary_learned_cleanup_v1"
     ) {
         self.defaults = defaults
         self.storageKey = storageKey
         self.migrationKey = migrationKey
         self.legacyVocabularyKey = legacyVocabularyKey
         self.automaticLearningKey = automaticLearningKey
+        self.learnedCleanupKey = learnedCleanupKey
         self.entries = Self.load(from: defaults, key: storageKey)
         self.automaticLearningEnabled = defaults.object(forKey: automaticLearningKey) == nil
             ? true
@@ -456,6 +459,96 @@ final class DictionaryStore: ObservableObject {
         }
         persist()
         defaults.set(true, forKey: migrationKey)
+    }
+
+    /// One-time tidy of words learned before the learner's hygiene rules
+    /// (see `cleanedLearnedEntries`). `makeIsOrdinary` receives the learned
+    /// terms and returns the everyday-word check; it is only called when the
+    /// cleanup actually runs, so the app can spell-check them lazily.
+    func cleanUpLearnedEntriesIfNeeded(
+        makeIsOrdinary: ([String]) -> (String) -> Bool,
+        at date: Date = Date()
+    ) {
+        guard !defaults.bool(forKey: learnedCleanupKey) else { return }
+        let learnedTerms = entries.filter { $0.source == .learned }.map(\.term)
+        if !learnedTerms.isEmpty {
+            let cleaned = Self.cleanedLearnedEntries(entries, isOrdinary: makeIsOrdinary(learnedTerms), at: date)
+            if cleaned != entries {
+                entries = cleaned
+                persist()
+            }
+        }
+        defaults.set(true, forKey: learnedCleanupKey)
+    }
+
+    /// Applies the learner's rules to entries it learned earlier. Learned
+    /// spellings that differ only by edge punctuation or a possessive
+    /// ("API." / "API", "Name's" / "Name") merge into one clean entry with
+    /// their sightings added up; a dismissal or a switched-off copy wins.
+    /// Words the learner would no longer propose (contractions, fillers,
+    /// everyday words) become rejected so they are not learned again.
+    /// Manual and starred entries are never changed, and a learned copy of
+    /// one of them is dropped.
+    static func cleanedLearnedEntries(
+        _ entries: [DictionaryEntry],
+        isOrdinary: (String) -> Bool,
+        at date: Date = Date()
+    ) -> [DictionaryEntry] {
+        func isProtected(_ entry: DictionaryEntry) -> Bool { entry.source != .learned || entry.starred }
+        let protectedKeys = Set(entries.filter(isProtected).map { canonical($0.term) })
+
+        struct Group { var position: Int; var members: [DictionaryEntry]; var term: String; var learnable: Bool }
+        var groups: [String: Group] = [:]
+        var output: [DictionaryEntry?] = []
+        for entry in entries {
+            // Phrases only arrive by import; the learner never proposed them.
+            if isProtected(entry) || entry.term.contains(where: \.isWhitespace) {
+                output.append(entry)
+                continue
+            }
+            let tidy = DictionaryTermLearner.trimmed(cleaned(entry.term))
+            let learnable = DictionaryTermLearner.learnableTerm(tidy, isOrdinary: isOrdinary)
+            let term = learnable ?? tidy
+            let key = canonical(term)
+            guard !key.isEmpty, !protectedKeys.contains(key) else { continue }
+            if var group = groups[key] {
+                // Keep the spelling seen most often, preferring a learnable one.
+                let mostSeen = entry.observationCount > group.members.map(\.observationCount).max()!
+                if (learnable != nil && !group.learnable)
+                    || ((learnable != nil) == group.learnable && mostSeen) {
+                    group.term = term
+                }
+                group.learnable = group.learnable || learnable != nil
+                group.members.append(entry)
+                groups[key] = group
+            } else {
+                groups[key] = Group(position: output.count, members: [entry], term: term, learnable: learnable != nil)
+                output.append(nil)
+            }
+        }
+
+        for group in groups.values {
+            let members = group.members
+            let survivor = members.max { $0.observationCount < $1.observationCount } ?? members[0]
+            var merged = survivor
+            merged.term = group.term
+            merged.observationCount = members.reduce(0) { $0 + $1.observationCount }
+            merged.usageCount = members.map(\.usageCount).max() ?? 0
+            merged.createdAt = members.map(\.createdAt).min() ?? survivor.createdAt
+            merged.isEnabled = members.allSatisfy(\.isEnabled)
+            if !group.learnable || members.contains(where: { $0.status == .rejected }) {
+                merged.status = .rejected
+                merged.isEnabled = false
+            } else if members.contains(where: { $0.status == .active })
+                        || merged.observationCount >= learningThreshold {
+                merged.status = .active
+            } else {
+                merged.status = .suggested
+            }
+            if members.count > 1 || merged != survivor { merged.updatedAt = date }
+            output[group.position] = merged
+        }
+        return output.compactMap { $0 }
     }
 
     private func index(of term: String) -> Int? {

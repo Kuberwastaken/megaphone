@@ -26,6 +26,123 @@ enum DictionaryStoreTests {
         testCapitalAfterAPauseIsSentenceInitial()
         testOrdinaryCapitalisedWordsAreNotEvidence()
         testJunkRegressionIsNeverLearned()
+        testLearnedCleanupMergesAndRejects()
+        testLearnedCleanupRunsOnceAndPersists()
+    }
+
+    private static func testLearnedCleanupMergesAndRejects() {
+        let old = Date(timeIntervalSince1970: 1_000)
+        let now = Date(timeIntervalSince1970: 2_000)
+        func learned(_ term: String, _ status: DictionaryEntry.Status, count: Int, usage: Int = 0,
+                     starred: Bool = false, enabled: Bool = true) -> DictionaryEntry {
+            DictionaryEntry(term: term, source: .learned, status: status, isEnabled: enabled,
+                            observationCount: count, starred: starred, usageCount: usage,
+                            createdAt: old, updatedAt: old)
+        }
+        let manualStore = DictionaryEntry(term: "Store", source: .manual, status: .active, createdAt: old, updatedAt: old)
+        let manualQuux = DictionaryEntry(term: "Quux", source: .manual, status: .active, createdAt: old, updatedAt: old)
+        let starredBuy = learned("Buy", .active, count: 4, starred: true)
+        let starredDotted = learned("Wibble.", .active, count: 3, starred: true)
+        let input = [
+            learned("API", .suggested, count: 1, usage: 2),
+            manualStore,
+            learned("API.", .suggested, count: 2, usage: 5),
+            learned("Mac.", .active, count: 3),
+            learned("I'm", .active, count: 6),
+            learned("Uh-huh.", .active, count: 3),
+            learned("Could", .active, count: 5),
+            learned("Priya", .active, count: 4, usage: 1),
+            starredBuy,
+            starredDotted,
+            learned("Siri", .active, count: 3),
+            learned("Siri.", .rejected, count: 1, enabled: false),
+            learned("Zorblax's", .suggested, count: 1),
+            learned("Zorblax", .suggested, count: 1, enabled: false),
+            manualQuux,
+            learned("Quux.", .active, count: 3),
+            learned("Store", .rejected, count: 1, enabled: false),
+            learned("Free Flow", .active, count: 3)
+        ]
+
+        let cleaned = DictionaryStore.cleanedLearnedEntries(input, isOrdinary: isEveryday, at: now)
+        func entry(_ term: String) -> DictionaryEntry? { cleaned.first { $0.term == term } }
+
+        // Duplicates differing only by trailing punctuation merge into the
+        // clean spelling: counts add up, usage keeps the maximum.
+        let api = entry("API")!
+        expectEqual(api.observationCount, 3)
+        expectEqual(api.usageCount, 5)
+        expectEqual(api.status, .active)
+        expectEqual(api.createdAt, old)
+        expect(entry("API.") == nil, "Left the dotted duplicate behind")
+        // Possessive spellings merge into the base word; a disabled member keeps it disabled.
+        let zorblax = entry("Zorblax")!
+        expectEqual(zorblax.observationCount, 2)
+        expectEqual(zorblax.status, .suggested)
+        expect(!zorblax.isEnabled, "Re-enabled a word the user switched off")
+        // A user's dismissal wins over a duplicate that is still active.
+        expectEqual(entry("Siri")?.status, .rejected)
+        expectEqual(cleaned.filter { $0.term.hasPrefix("Siri") }.count, 1)
+        // Words the new rules would never learn are rejected, not deleted,
+        // so they are not learned again.
+        for term in ["Mac", "I'm", "Uh-huh", "Could"] {
+            let junk = entry(term)
+            expectEqual(junk?.status, .rejected)
+            expectEqual(junk?.isEnabled, false)
+            expectEqual(junk?.updatedAt, now)
+        }
+        // Real names survive untouched.
+        expectEqual(entry("Priya")?.status, .active)
+        expectEqual(entry("Priya")?.updatedAt, old)
+        // Manual and starred entries are never touched.
+        expectEqual(entry("Store"), manualStore)
+        expectEqual(entry("Quux"), manualQuux)
+        expectEqual(entry("Buy"), starredBuy)
+        expectEqual(entry("Wibble."), starredDotted)
+        // Imported phrases were never the learner's doing and are left alone.
+        expectEqual(entry("Free Flow")?.status, .active)
+        // A learned copy of a manual entry adds nothing and is dropped.
+        expectEqual(cleaned.filter { $0.term.hasPrefix("Quux") }.count, 1)
+        expectEqual(cleaned.filter { $0.term == "Store" }.count, 1)
+        // Survivors keep their original order.
+        expectEqual(cleaned.map(\.term), [
+            "API", "Store", "Mac", "I'm", "Uh-huh", "Could", "Priya", "Buy", "Wibble.", "Siri", "Zorblax", "Quux", "Free Flow"
+        ])
+    }
+
+    private static func testLearnedCleanupRunsOnceAndPersists() {
+        let suite = "DictionaryStoreTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func makeStore() -> DictionaryStore {
+            DictionaryStore(defaults: defaults, storageKey: "entries", migrationKey: "migrated", legacyVocabularyKey: "legacy")
+        }
+        let store = makeStore()
+        _ = try! store.addManual("Store")
+        store.importEntries([
+            DictionaryEntry(term: "Could", source: .learned, status: .active, observationCount: 3),
+            DictionaryEntry(term: "Priya.", source: .learned, status: .active, observationCount: 3)
+        ])
+
+        var askedAbout: [String] = []
+        store.cleanUpLearnedEntriesIfNeeded { terms in
+            askedAbout = terms
+            return isEveryday
+        }
+        expectEqual(askedAbout.sorted(), ["Could", "Priya."])
+        expectEqual(store.activeLearnedTerms, ["Priya"])
+        expectEqual(store.activeManualTerms, ["Store"])
+
+        let reloaded = makeStore()
+        expectEqual(reloaded.activeLearnedTerms, ["Priya"])
+        expectEqual(reloaded.entries.first { $0.term == "Could" }?.status, .rejected)
+        var ranAgain = false
+        reloaded.cleanUpLearnedEntriesIfNeeded { _ in
+            ranAgain = true
+            return { _ in true }
+        }
+        expect(!ranAgain, "Cleanup ran a second time")
+        expectEqual(reloaded.activeLearnedTerms, ["Priya"])
     }
 
     // MARK: - Learner hygiene

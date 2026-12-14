@@ -8,6 +8,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NetworkMonitor.shared.start()
+        // Needs the spell checker, so it runs here rather than in the store.
+        MainActor.assumeIsolated { appState.cleanUpLearnedDictionaryIfNeeded() }
 
         NotificationCenter.default.addObserver(
             self,

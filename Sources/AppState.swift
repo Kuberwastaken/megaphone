@@ -493,6 +493,18 @@ final class AppState: ObservableObject, @unchecked Sendable {
         return unknown
     }
 
+    /// One-time tidy of words the Dictionary learned before the learner's
+    /// hygiene rules, judged with the same spell check it now uses.
+    @MainActor
+    func cleanUpLearnedDictionaryIfNeeded() {
+        DictionaryStore.shared.cleanUpLearnedEntriesIfNeeded { terms in
+            let unknown = wordsUnknownToSpellChecker(
+                in: DictionaryTermLearner.spellCheckInput(for: terms.joined(separator: " "))
+            )
+            return { !unknown.contains($0) }
+        }
+    }
+
     @Published var smartCleanupMode: SmartCleanupMode {
         didSet {
             UserDefaults.standard.set(smartCleanupMode.rawValue, forKey: smartCleanupModeStorageKey)
