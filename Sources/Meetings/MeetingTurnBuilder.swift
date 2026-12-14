@@ -280,7 +280,7 @@ enum MeetingTurnBuilder {
     ///
     /// The input is never modified; this only shapes what a reader sees.
     static func turns(_ segments: [MeetingSegment], settings: Settings = Settings()) -> [MeetingSegment] {
-        let units = sortedUnits(segments, settings: settings)
+        let units = answeringNoiseKept(sortedUnits(segments, settings: settings))
 
         // Backchannels said while another speaker is mid-flow are held back.
         var held: [Int: [Int]] = [:]
@@ -332,8 +332,7 @@ enum MeetingTurnBuilder {
                 let midSentence = !endsSentence(open.tokens[open.tokens.count - 1].text)
                 let paused = gap > settings.pauseGap
                     && !(gap <= settings.fragmentMergeGap && (fragment || midSentence))
-                let full = words >= settings.fragmentWords
-                    && (words >= settings.targetParagraphWords || words + piece.count > settings.maxParagraphWords)
+                let full = words >= settings.targetParagraphWords || words + piece.count > settings.maxParagraphWords
                 if paused || full {
                     close()
                     paragraph = Line(key: unit.key, tokens: piece, deferred: false)
@@ -367,8 +366,24 @@ enum MeetingTurnBuilder {
         return segmentsForLines(merged, from: segments)
     }
 
-    /// Every speaker's words, cut into sentences and backchannels, in reading
-    /// order. Noise is dropped here.
+    /// Noise is left out unless it answers another speaker's question
+    /// ("Did you send it?" / "Uh-huh."): then it is that speaker's answer
+    /// and is kept like any other acknowledgement.
+    private static func answeringNoiseKept(_ units: [Unit]) -> [Unit] {
+        var kept: [Unit] = []
+        for unit in units {
+            guard unit.kind == .noise else { kept.append(unit); continue }
+            guard let previous = kept.last, previous.kind == .speech, previous.key != unit.key,
+                  previous.asksQuestion else { continue }
+            var answer = unit
+            answer.kind = .backchannel
+            kept.append(answer)
+        }
+        return kept
+    }
+
+    /// Every speaker's words, cut into sentences, backchannels and noise, in
+    /// reading order.
     private static func sortedUnits(_ segments: [MeetingSegment], settings: Settings) -> [Unit] {
         var streams: [Key: [Token]] = [:]
         var keys: [Key] = []
@@ -405,10 +420,8 @@ enum MeetingTurnBuilder {
             for utterance in utterances {
                 let kind = classify(utterance.map(\.text), maxBackchannelWords: settings.backchannelMaxWords)
                 switch kind {
-                case .noise:
-                    continue
-                case .backchannel:
-                    units.append(Unit(key: key, tokens: utterance, kind: .backchannel, opensUtterance: true,
+                case .noise, .backchannel:
+                    units.append(Unit(key: key, tokens: utterance, kind: kind, opensUtterance: true,
                                       utteranceWords: utterance.count, sequence: units.count))
                 case .speech:
                     var sentence: [Token] = []
@@ -501,9 +514,14 @@ enum MeetingTurnBuilder {
 
     private static func segmentsForLines(_ lines: [Line], from segments: [MeetingSegment]) -> [MeetingSegment] {
         var used = Set<UUID>()
+        var previousStamp = -TimeInterval.infinity
         return lines.compactMap { line in
             guard let first = line.tokens.first else { return nil }
-            let start = line.start
+            // An untimed result is shown whole, before a reply said part-way
+            // through it, so a later paragraph of it can carry a later time
+            // than that reply. Shown timestamps never run backwards.
+            let start = max(line.start, previousStamp)
+            previousStamp = start
             var id = segments[first.source].id
             var salt: UInt8 = 0
             while !used.insert(id).inserted {

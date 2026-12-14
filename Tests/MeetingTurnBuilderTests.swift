@@ -22,6 +22,9 @@ enum MeetingTurnBuilderTests {
         testOrderingBetweenTracksIsDeterministic()
         testSpeakersOnOneTrackAreKeptApart()
         testEveryReaderGetsTheSameTurns()
+        testTimestampsNeverRunBackwards()
+        testALeadInDoesNotStretchAParagraphPastTheCap()
+        testANoiseAnswerToAQuestionIsKept()
         if !failures.isEmpty {
             fatalError("MeetingTurnBuilderTests: \(failures.count) failed\n" + failures.joined(separator: "\n"))
         }
@@ -321,6 +324,34 @@ enum MeetingTurnBuilderTests {
         ])
         expectEqual(turns.map(\.text), ["The budget is approved for the quarter and hiring starts next month.", "Nice."])
         expectEqual(turns.map(\.speakerLabel), ["Speaker 1", "Speaker 2"])
+    }
+
+    private static func testTimestampsNeverRunBackwards() {
+        // An untimed result stays whole, so a long far-side result that
+        // started first is shown before a reply said part-way through it,
+        // even though its second paragraph's own time is later than the reply.
+        let long = (1...12).map { "Point number \($0) is about the release plan today." }.joined(separator: " ")
+        let turns = build([seg(.them, 60, 90, long), seg(.me, 65.5, 70, "Can I ask about the vendor plan first?")])
+        expectEqual(turns.map(\.speaker), [.them, .them, .me])
+        expect(zip(turns, turns.dropFirst()).allSatisfy { $0.start <= $1.start }, "timestamps never go backwards: \(turns.map(\.start))")
+    }
+
+    private static func testALeadInDoesNotStretchAParagraphPastTheCap() {
+        let long = (1...90).map { "word\($0)" }.joined(separator: " ") + "."
+        let turns = build([seg(.them, 0, 2, "Okay. So."), seg(.them, 2, 40, long)])
+        expect(turns.allSatisfy { words($0.text) <= 90 }, "no paragraph is longer than the cap: \(turns.map { words($0.text) })")
+        expectEqual(turns.map(\.text).joined(separator: " "), "Okay. So. " + long)
+    }
+
+    private static func testANoiseAnswerToAQuestionIsKept() {
+        let turns = build([
+            seg(.them, 0, 2, "Did you send it?"),
+            seg(.me, 2.3, 2.8, "Uh-huh."),
+            seg(.them, 3.2, 5, "Great, thanks."),
+        ])
+        expectEqual(turns.map(\.text), ["Did you send it?", "Uh-huh.", "Great, thanks."])
+        // Noise that answers nothing is still left out.
+        expectEqual(build([seg(.them, 0, 2, "I sent it."), seg(.me, 2.3, 2.8, "Uh-huh.")]).map(\.text), ["I sent it."])
     }
 
     // MARK: - Readers
