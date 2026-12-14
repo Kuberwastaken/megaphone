@@ -2866,18 +2866,16 @@ final class AppState: ObservableObject, @unchecked Sendable {
             return ("", .skippedEmptyRawTranscript, "", nil)
         }
 
-        let vocabulary = customVocabulary
-            .split { $0 == "," || $0.isNewline }
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        let corrections = TranscriptTidier.CorrectionMapping.parse(wordCorrections)
-        // The user's standing writing-style dial for wherever this dictation
-        // lands, resolved from the context captured at recording time.
-        let formality = writingFormality(for: AppWritingContext.classify(
-            appName: context.appName,
-            bundleIdentifier: context.bundleIdentifier,
-            windowTitle: context.windowTitle
-        ))
+        let settings = cleanupSettings(
+            for: context,
+            customVocabulary: customVocabulary,
+            wordCorrections: wordCorrections,
+            customSystemPrompt: customSystemPrompt,
+            customContextPrompt: customContextPrompt,
+            outputLanguage: outputLanguage
+        )
+        let vocabulary = settings.vocabulary
+        let formality = settings.formality
 
         if wakeCommandsEnabled, case .dictation = intent, let wake = WakePhraseMatcher.detect(
             in: trimmedRawTranscript,
@@ -2987,85 +2985,74 @@ final class AppState: ObservableObject, @unchecked Sendable {
             return (macro.payload, .voiceMacro(command: macro.command), "", nil)
         }
 
-        // Pause punctuation is stripped from the raw transcript so every mode,
-        // and the Smart model's input, starts without it.
-        let punctuationStyle = self.punctuationStyle
-        let restrainedTranscript = TranscriptTidier.restrainPunctuation(
-            trimmedRawTranscript,
-            style: punctuationStyle,
-            protectedTerms: vocabulary
-        )
-
         // Exact means exact: only the replacements the user wrote themselves.
         if cleanupMode == .exact {
-            let exact = TranscriptTidier.apply(corrections: corrections, to: restrainedTranscript)
+            let exact = TranscriptTidier.apply(
+                corrections: settings.corrections,
+                to: settings.restrainingPausePunctuation(trimmedRawTranscript)
+            )
             return (exact, .preservedExactWording, "", nil)
         }
 
-        // One deterministic pass, in this order: fillers and stutters go,
-        // then the user's own "heard -> written" rules (once — applying them
-        // twice doubles any rule whose replacement contains what was heard),
-        // then the automatic term fix, which therefore can never pre-empt a
-        // rule the user wrote.
-        let tidied = TranscriptTidier.smartCleanupInput(restrainedTranscript, corrections: corrections)
-        let deterministic = await correctMisheardTerms(in: tidied, bundleID: context.bundleIdentifier)
-        let safeFallback = deterministic.isEmpty ? trimmedRawTranscript : deterministic
+        let safeFallback = await basicCleanup(trimmedRawTranscript, settings: settings, bundleID: context.bundleIdentifier)
         if cleanupMode == .basic {
             return (safeFallback, .deterministicCleanup, "", nil)
         }
 
         // The model gets the same tidied text, so fillers are gone whatever
         // it does; validation compares its output against this text.
-        let smartInput = safeFallback
-
-        // Waiting on the model only to fall back anyway is the worst outcome:
-        // decide up front whether it can finish in time.
-        let smartTimeout: TimeInterval
-        switch await AppleFoundationModelsPostProcessor.shared.cleanupDecision(characters: smartInput.count) {
-        case .skip(let reason):
+        switch await AppleFoundationModelsPostProcessor.shared.attemptCleanup(
+            safeFallback,
+            context: context,
+            settings: settings,
+            textBeforeCaret: context.textBeforeCaret,
+            sessionID: smartSessionID
+        ) {
+        case .cleaned(let text, let prompt, let elapsed):
+            return (settings.enforcingPreferences(on: text), .smartCleanupSucceeded(elapsed: elapsed), prompt, nil)
+        case .skipped(let reason):
             return (safeFallback, .smartCleanupSkipped(reason), "", nil)
-        case .run(let timeout):
-            smartTimeout = timeout
+        case .failed(let reason, _):
+            os_log(.error, log: recordingLog, "On-device smart cleanup failed: %{public}@", reason)
+            return (safeFallback, .smartCleanupFallback(reason: reason), "", nil)
         }
+    }
 
-        do {
-            let request = SmartCleanupRequest(
-                transcript: smartInput,
+    /// Cleanup settings for a dictation landing in `context`, including the
+    /// user's standing writing-style dial for that kind of app.
+    private func cleanupSettings(
+        for context: AppContext,
+        customVocabulary: String,
+        wordCorrections: String,
+        customSystemPrompt: String,
+        customContextPrompt: String,
+        outputLanguage: String
+    ) -> DictationCleanupSettings {
+        DictationCleanupSettings(
+            customVocabulary: customVocabulary,
+            wordCorrections: wordCorrections,
+            customSystemPrompt: customSystemPrompt,
+            customContextPrompt: customContextPrompt,
+            outputLanguage: outputLanguage,
+            punctuationStyle: punctuationStyle,
+            formality: writingFormality(for: AppWritingContext.classify(
                 appName: context.appName,
                 bundleIdentifier: context.bundleIdentifier,
-                windowTitle: context.windowTitle,
-                selectedText: context.selectedText,
-                textBeforeCaret: context.textBeforeCaret,
-                contextSummary: context.contextSummary,
-                vocabulary: vocabulary,
-                corrections: corrections.map {
-                    SmartCleanupRequest.Correction(heard: $0.spoken, written: $0.replacement)
-                },
-                outputLanguage: outputLanguage,
-                customInstructions: [customSystemPrompt, customContextPrompt]
-                    .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                    .joined(separator: "\n"),
-                formality: formality,
-                punctuationStyle: punctuationStyle
-            )
-            let result = try await AppleFoundationModelsPostProcessor.shared.cleanup(
-                request,
-                sessionID: smartSessionID,
-                timeout: smartTimeout
-            )
-            // The model treats corrections and punctuation preferences as
-            // hints; enforce both deterministically on what it returns.
-            let enforced = TranscriptTidier.restrainPunctuation(
-                TranscriptTidier.apply(corrections: corrections, to: result.text),
-                style: punctuationStyle,
-                adjustCase: false,
-                protectedTerms: vocabulary
-            )
-            return (enforced, .smartCleanupSucceeded(elapsed: result.elapsed), result.prompt, nil)
-        } catch {
-            os_log(.error, log: recordingLog, "On-device smart cleanup failed: %{public}@", error.localizedDescription)
-            return (safeFallback, .smartCleanupFallback(reason: error.localizedDescription), "", nil)
-        }
+                windowTitle: context.windowTitle
+            ))
+        )
+    }
+
+    /// The deterministic pass, in this order: pause punctuation, fillers and
+    /// stutters, the user's own "heard -> written" rules, then the automatic
+    /// term fix, which therefore can never pre-empt a rule the user wrote.
+    /// It is Basic cleanup, Smart cleanup's input, and its fallback — for a
+    /// whole dictation and for each part cleaned while the user speaks.
+    private func basicCleanup(_ rawTranscript: String, settings: DictationCleanupSettings, bundleID: String?) async -> String {
+        let trimmed = rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tidied = settings.tidied(settings.restrainingPausePunctuation(trimmed))
+        let deterministic = await correctMisheardTerms(in: tidied, bundleID: bundleID)
+        return deterministic.isEmpty ? trimmed : deterministic
     }
 
     /// Resolve the final transcript, trying sources in priority order:
