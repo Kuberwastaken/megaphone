@@ -334,7 +334,7 @@ actor AppleFoundationModelsPostProcessor {
             cleaned = Self.stripRepeatedCaretPrefix(cleaned, before: before)
         }
         cleaned = Self.harmonizeCaseWithCaretContext(cleaned, request: request)
-        try Self.validate(cleaned, source: request.transcript)
+        try Self.validate(cleaned, source: request.transcript, translating: !request.outputLanguage.isEmpty)
         return SmartCleanupResponse(text: cleaned, prompt: prompt, elapsed: elapsed)
     }
 
@@ -930,7 +930,7 @@ actor AppleFoundationModelsPostProcessor {
         return !".!?…".contains(last)
     }
 
-    static func validate(_ output: String, source: String, allowsExpansion: Bool = false) throws {
+    static func validate(_ output: String, source: String, allowsExpansion: Bool = false, translating: Bool = false) throws {
         guard !output.isEmpty else { throw SmartCleanupError.emptyOutput }
         if repliesInsteadOfTranscribing(output, source: source) {
             throw SmartCleanupError.invalidOutput("assistant-style response")
@@ -946,16 +946,28 @@ actor AppleFoundationModelsPostProcessor {
         // summary: shorter, fluent, and well inside the "half" rule above.
         // Cleanup keeps what was said, so nearly every distinctive word of
         // the source must still be there.
-        if !allowsExpansion, sourceCount >= Self.partialDropMinimumLength {
+        // These compare words, so they only make sense when the output is in
+        // the language that was spoken: a translation shares none.
+        if !allowsExpansion, !translating, sourceCount >= Self.partialDropMinimumLength {
             let spoken = Self.distinctiveWords(source)
+            let written = Self.distinctiveWords(output)
             if spoken.count >= 12 {
-                let kept = spoken.intersection(Self.distinctiveWords(output))
+                let kept = spoken.intersection(written)
                 if Double(kept.count) < Self.partialDropKeptShare * Double(spoken.count) {
                     throw SmartCleanupError.invalidOutput("dropped part of the transcript")
                 }
             }
+            // The opposite failure: the model carries on writing — answering
+            // a question in the dictation, or elaborating on it — and stays
+            // under the length limit above.
+            if written.count >= 12 {
+                let invented = written.subtracting(spoken)
+                if Double(invented.count) > Self.inventedWordShare * Double(written.count) {
+                    throw SmartCleanupError.invalidOutput("added text that was not said")
+                }
+            }
         }
-        if !allowsExpansion {
+        if !allowsExpansion, !translating {
             let dropped = Self.words(source)
                 .intersection(Self.mustPreserveTerms)
                 .subtracting(Self.words(output))
@@ -1038,6 +1050,10 @@ actor AppleFoundationModelsPostProcessor {
     /// self-corrections and spoken-symbol conversions cost a few; dropping a
     /// sentence or summarising costs far more.
     private static let partialDropKeptShare = 0.85
+    /// Share of the output's distinctive words that may be new. Cleanup
+    /// introduces a handful (a corrected name, an expanded contraction);
+    /// an answer or an elaboration introduces many.
+    private static let inventedWordShare = 0.15
 
     /// Words of four letters or more: long enough to carry content, so the
     /// measure is not swamped by function words the model may rephrase.
