@@ -49,6 +49,26 @@ struct MeetingSegment: Codable, Equatable, Identifiable, Sendable {
     /// handling; this is the finer identity shown to the reader. Optional so
     /// meetings saved before diarization keep decoding.
     var speakerLabel: String?
+    /// When each word was said, from the recogniser. Optional: meetings saved
+    /// before word timing was kept have segment-level times only, and the
+    /// transcript is built from those instead.
+    var wordTimings: MeetingWordTimings?
+}
+
+/// The recogniser's per-word timing for one segment, as compact parallel
+/// arrays. `words` is the recogniser's own wording: cleanup and corrections
+/// may rewrite the segment's text later, so readers align the two rather
+/// than assume they match word for word.
+struct MeetingWordTimings: Codable, Equatable, Sendable {
+    var words: [String]
+    /// Seconds from the segment's start, rounded to 10 ms.
+    var starts: [Double]
+    var ends: [Double]
+
+    /// Parallel arrays of the same, non-zero length.
+    var isUsable: Bool {
+        !words.isEmpty && words.count == starts.count && words.count == ends.count
+    }
 }
 
 struct MeetingActionItem: Codable, Equatable, Sendable {

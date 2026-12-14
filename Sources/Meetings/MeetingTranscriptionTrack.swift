@@ -84,12 +84,26 @@ final class MeetingTranscriptionTrack: @unchecked Sendable {
                         let offset = self.queue.sync { self.startOffset } ?? 0
                         let start = result.range.start.seconds.isFinite ? result.range.start.seconds : 0
                         let duration = result.range.duration.seconds.isFinite ? result.range.duration.seconds : 0
-                        self.onSegment?(MeetingSegment(
+                        var segment = MeetingSegment(
                             speaker: speaker,
                             start: offset + start,
                             end: offset + start + duration,
                             text: text
-                        ))
+                        )
+                        // Keep when each word was said, so the transcript can
+                        // be split and interleaved by word rather than by
+                        // whole result.
+                        segment.wordTimings = MeetingTurnBuilder.wordTimings(
+                            runs: Self.timedRuns(result.text).map { run in
+                                MeetingTurnBuilder.TimedRun(
+                                    text: run.text,
+                                    start: run.start.map { offset + $0 },
+                                    end: run.end.map { offset + $0 }
+                                )
+                            },
+                            segmentStart: segment.start
+                        )
+                        self.onSegment?(segment)
                     } else {
                         self.onVolatileText?(text)
                     }
@@ -182,6 +196,17 @@ final class MeetingTranscriptionTrack: @unchecked Sendable {
                 Task { await analyzer.cancelAndFinishNow() }
             }
             analyzer = nil
+        }
+    }
+
+    /// The result's attributed runs with their recogniser time, in the
+    /// analyzer's own timeline (seconds of audio fed so far).
+    private static func timedRuns(_ text: AttributedString) -> [MeetingTurnBuilder.TimedRun] {
+        text.runs.map { run in
+            let range = run.audioTimeRange
+            let start = range.map(\.start.seconds).flatMap { $0.isFinite ? $0 : nil }
+            let end = range.map { $0.start.seconds + $0.duration.seconds }.flatMap { $0.isFinite ? $0 : nil }
+            return MeetingTurnBuilder.TimedRun(text: String(text[run.range].characters), start: start, end: end)
         }
     }
 
