@@ -61,10 +61,7 @@ final class MeetingTranscriptionTrack: @unchecked Sendable {
 
     /// The host-clock reading at `meetingStart`.
     static func hostOrigin(meetingStart: Date) -> TimeInterval {
-        MeetingTrackClock.hostOrigin(
-            hostNow: AVAudioTime.seconds(forHostTime: mach_absolute_time()),
-            secondsSinceMeetingStart: Date().timeIntervalSince(meetingStart)
-        )
+        AVAudioTime.seconds(forHostTime: mach_absolute_time()) - Date().timeIntervalSince(meetingStart)
     }
 
     // MARK: Lifecycle

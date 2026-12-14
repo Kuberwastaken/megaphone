@@ -64,40 +64,38 @@ enum MeetingTurnBuilder {
         }
 
         guard !words.isEmpty, starts.contains(where: { $0 != nil }) else { return nil }
-        let filled = fillGaps(starts: starts, ends: ends)
+        let spans = fillingGaps(zip(starts, ends).map { start, end in
+            start.map { Span(start: $0, end: max($0, end ?? $0)) }
+        })
         return MeetingWordTimings(
             words: words,
-            starts: filled.starts.map { offset($0, from: segmentStart) },
-            ends: filled.ends.map { offset($0, from: segmentStart) }
+            starts: spans.map { offset($0.start, from: segmentStart) },
+            ends: spans.map { offset($0.end, from: segmentStart) }
         )
     }
 
-    /// Gives untimed words the gap between the nearest timed neighbours,
-    /// shared evenly; leading and trailing untimed words take the edge time.
-    private static func fillGaps(starts: [TimeInterval?], ends: [TimeInterval?]) -> (starts: [TimeInterval], ends: [TimeInterval]) {
-        var outStarts = [TimeInterval](repeating: 0, count: starts.count)
-        var outEnds = outStarts
+    /// Gives each missing span an even share of the gap between its nearest
+    /// known neighbours. A leading run starts at `lower` (default: the first
+    /// known start) and a trailing run ends at `upper` (default: the last
+    /// known end). At least one span must be known.
+    private static func fillingGaps(_ spans: [Span?], lower: TimeInterval? = nil, upper: TimeInterval? = nil) -> [Span] {
+        var filled = spans
         var index = 0
-        while index < starts.count {
-            if let start = starts[index] {
-                outStarts[index] = start
-                outEnds[index] = ends[index] ?? start
-                index += 1
-                continue
-            }
-            // A run of untimed words [index, next).
+        while index < filled.count {
+            guard filled[index] == nil else { index += 1; continue }
             var next = index
-            while next < starts.count, starts[next] == nil { next += 1 }
-            let from = index > 0 ? outEnds[index - 1] : (starts[next] ?? 0)
-            let to = next < starts.count ? (starts[next] ?? from) : from
+            while next < filled.count, filled[next] == nil { next += 1 }
+            let previousEnd = index > 0 ? filled[index - 1]?.end : nil
+            let nextStart = next < filled.count ? filled[next]?.start : nil
+            let from = previousEnd ?? min(lower ?? nextStart ?? 0, nextStart ?? 0)
+            let to = nextStart ?? max(from, upper ?? from)
             let share = max(0, to - from) / Double(next - index)
             for k in index..<next {
-                outStarts[k] = from + share * Double(k - index)
-                outEnds[k] = from + share * Double(k - index + 1)
+                filled[k] = Span(start: from + share * Double(k - index), end: from + share * Double(k - index + 1))
             }
             index = next
         }
-        return (outStarts, outEnds)
+        return filled.map { $0! }
     }
 
     private static func offset(_ time: TimeInterval, from origin: TimeInterval) -> TimeInterval {
@@ -142,21 +140,8 @@ enum MeetingTurnBuilder {
             let start = segment.start + timing.starts[twin]
             spans[word] = Span(start: start, end: max(start, segment.start + timing.ends[twin]))
         }
-        // Unmatched runs share the gap between the matched words around them.
-        var index = 0
-        while index < spans.count {
-            guard spans[index] == nil else { index += 1; continue }
-            var next = index
-            while next < spans.count, spans[next] == nil { next += 1 }
-            let from = index > 0 ? spans[index - 1]!.end : min(segment.start, spans[next]!.start)
-            let to = next < spans.count ? spans[next]!.start : max(from, end)
-            let share = max(0, to - from) / Double(next - index)
-            for k in index..<next {
-                spans[k] = Span(start: from + share * Double(k - index), end: from + share * Double(k - index + 1))
-            }
-            index = next
-        }
-        return spans.map { $0! }
+        // Unmatched words share the gap between the matched words around them.
+        return fillingGaps(spans, lower: segment.start, upper: end)
     }
 
     /// Each word's share of the time is its length plus the space after it.
@@ -264,7 +249,6 @@ enum MeetingTurnBuilder {
         var start: TimeInterval { tokens[0].start }
         var end: TimeInterval { tokens.map(\.end).max() ?? start }
         var order: TimeInterval { tokens[0].order }
-        var text: String { tokens.map(\.text).joined(separator: " ") }
         var asksQuestion: Bool { tokens.last.map { MeetingTurnBuilder.trimmedEnd($0.text).hasSuffix("?") } ?? false }
     }
 
@@ -582,7 +566,7 @@ enum MeetingTurnBuilder {
         return ".?!…".contains(last)
     }
 
-    fileprivate static func trimmedEnd(_ word: String) -> String {
+    private static func trimmedEnd(_ word: String) -> String {
         var word = Substring(word)
         while let last = word.last, "\"'”’)]".contains(last) { word = word.dropLast() }
         return String(word)

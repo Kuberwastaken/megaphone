@@ -80,8 +80,7 @@ enum MeetingTrackClockTests {
     private static func testBothTracksShareOneOrigin() {
         // One host-clock origin for the meeting: the same instant on either
         // track maps to the same meeting time, whatever each track's audio did.
-        let origin = MeetingTrackClock.hostOrigin(hostNow: 1_000, secondsSinceMeetingStart: 30)
-        expectEqual(origin, 970)
+        let origin: TimeInterval = 970  // host clock at meeting time zero
         var mic = MeetingTrackClock(), system = MeetingTrackClock()
         mic.feed(duration: 2, capturedAt: 1_005 - origin)
         system.feed(duration: 1, capturedAt: 1_000 - origin)

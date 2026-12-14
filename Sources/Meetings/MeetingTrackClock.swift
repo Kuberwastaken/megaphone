@@ -54,10 +54,4 @@ struct MeetingTrackClock: Equatable {
         }
         return anchor.meeting + (recogniserTime - anchor.fed)
     }
-
-    /// The host-clock reading at meeting time zero, computed once per
-    /// meeting and shared by both tracks.
-    static func hostOrigin(hostNow: TimeInterval, secondsSinceMeetingStart: TimeInterval) -> TimeInterval {
-        hostNow - secondsSinceMeetingStart
-    }
 }
