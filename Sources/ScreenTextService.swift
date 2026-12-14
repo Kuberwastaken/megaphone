@@ -17,13 +17,6 @@ final class ScreenTextService {
     private static let maxElementVisits = 900
     private static let maxDepth = 24
     private static let collectionBudget = maxLength * 3
-    /// Wall-clock limit for the tree walk; it returns what it has by then.
-    static let walkTimeBudget: TimeInterval = 0.4
-    /// Per-message limit while walking, clipped to what is left.
-    private static let perReadTimeout: TimeInterval = 0.05
-
-    private let limiterLock = NSLock()
-    private var manualAccessibilityLimiter = ManualAccessibilityLimiter()
 
     func visibleText() async -> String? {
         guard let frontmost = NSWorkspace.shared.frontmostApplication else { return nil }
@@ -44,18 +37,10 @@ final class ScreenTextService {
 
     private func accessibilityText(processIdentifier: pid_t) -> String? {
         let appElement = AXUIElementCreateApplication(processIdentifier)
-        let deadline = ProcessInfo.processInfo.systemUptime + Self.walkTimeBudget
         // Chromium and Electron apps only build the accessibility tree for
-        // web content once a client asks for it. Asking again on every wake
-        // command makes them rebuild it, so at most once a minute per app.
-        limiterLock.lock()
-        let shouldEnable = manualAccessibilityLimiter.shouldEnable(pid: processIdentifier, now: Date())
-        limiterLock.unlock()
-        if shouldEnable {
-            AXUIElementSetMessagingTimeout(appElement, Float(Self.perReadTimeout))
-            AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        }
-        guard let window = element(of: appElement, attribute: kAXFocusedWindowAttribute as CFString, deadline: deadline) else {
+        // web content once a client asks for it.
+        AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        guard let window = element(of: appElement, attribute: kAXFocusedWindowAttribute as CFString) else {
             return nil
         }
 
@@ -63,7 +48,7 @@ final class ScreenTextService {
         var seen = Set<String>()
         var visits = 0
         var budget = Self.collectionBudget
-        collectText(from: window, depth: 0, deadline: deadline, visits: &visits, budget: &budget, pieces: &pieces, seen: &seen)
+        collectText(from: window, depth: 0, visits: &visits, budget: &budget, pieces: &pieces, seen: &seen)
 
         let joined = pieces
             .joined(separator: "\n")
@@ -76,21 +61,19 @@ final class ScreenTextService {
     private func collectText(
         from element: AXUIElement,
         depth: Int,
-        deadline: TimeInterval,
         visits: inout Int,
         budget: inout Int,
         pieces: inout [String],
         seen: inout Set<String>
     ) {
-        guard depth <= Self.maxDepth, visits <= Self.maxElementVisits, budget > 0,
-              Self.hasTimeLeft(before: deadline) else { return }
+        guard depth <= Self.maxDepth, visits <= Self.maxElementVisits, budget > 0 else { return }
         visits += 1
 
-        let role = string(of: element, attribute: kAXRoleAttribute as CFString, deadline: deadline) ?? ""
+        let role = string(of: element, attribute: kAXRoleAttribute as CFString) ?? ""
         if ["AXStaticText", "AXTextArea", "AXTextField", "AXHeading"].contains(role) {
-            let value = string(of: element, attribute: kAXValueAttribute as CFString, deadline: deadline)
-                ?? string(of: element, attribute: kAXTitleAttribute as CFString, deadline: deadline)
-                ?? string(of: element, attribute: kAXDescriptionAttribute as CFString, deadline: deadline)
+            let value = string(of: element, attribute: kAXValueAttribute as CFString)
+                ?? string(of: element, attribute: kAXTitleAttribute as CFString)
+                ?? string(of: element, attribute: kAXDescriptionAttribute as CFString)
             if let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
                value.count >= 2,
                seen.insert(value).inserted {
@@ -99,32 +82,16 @@ final class ScreenTextService {
             }
         }
 
-        guard let children = elementArray(of: element, attribute: kAXChildrenAttribute as CFString, deadline: deadline) else {
+        guard let children = elementArray(of: element, attribute: kAXChildrenAttribute as CFString) else {
             return
         }
         for child in children {
-            guard visits <= Self.maxElementVisits, budget > 0, Self.hasTimeLeft(before: deadline) else { return }
-            collectText(from: child, depth: depth + 1, deadline: deadline, visits: &visits, budget: &budget, pieces: &pieces, seen: &seen)
+            guard visits <= Self.maxElementVisits, budget > 0 else { return }
+            collectText(from: child, depth: depth + 1, visits: &visits, budget: &budget, pieces: &pieces, seen: &seen)
         }
     }
 
-    private static func hasTimeLeft(before deadline: TimeInterval) -> Bool {
-        CaptureBudget.timeout(remaining: deadline - ProcessInfo.processInfo.systemUptime, perCall: perReadTimeout) != nil
-    }
-
-    /// Bounds the next message to `element` by the per-read timeout and the
-    /// walk's deadline; false when no time is left.
-    private static func applyTimeout(to element: AXUIElement, deadline: TimeInterval) -> Bool {
-        guard let timeout = CaptureBudget.timeout(
-            remaining: deadline - ProcessInfo.processInfo.systemUptime,
-            perCall: perReadTimeout
-        ) else { return false }
-        AXUIElementSetMessagingTimeout(element, timeout)
-        return true
-    }
-
-    private func element(of element: AXUIElement, attribute: CFString, deadline: TimeInterval) -> AXUIElement? {
-        guard Self.applyTimeout(to: element, deadline: deadline) else { return nil }
+    private func element(of element: AXUIElement, attribute: CFString) -> AXUIElement? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success,
               let rawValue = value,
@@ -134,8 +101,7 @@ final class ScreenTextService {
         return unsafeBitCast(rawValue, to: AXUIElement.self)
     }
 
-    private func elementArray(of element: AXUIElement, attribute: CFString, deadline: TimeInterval) -> [AXUIElement]? {
-        guard Self.applyTimeout(to: element, deadline: deadline) else { return nil }
+    private func elementArray(of element: AXUIElement, attribute: CFString) -> [AXUIElement]? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success,
               let array = value as? [AnyObject] else {
@@ -147,8 +113,7 @@ final class ScreenTextService {
         }
     }
 
-    private func string(of element: AXUIElement, attribute: CFString, deadline: TimeInterval) -> String? {
-        guard Self.applyTimeout(to: element, deadline: deadline) else { return nil }
+    private func string(of element: AXUIElement, attribute: CFString) -> String? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success,
               let stringValue = value as? String,

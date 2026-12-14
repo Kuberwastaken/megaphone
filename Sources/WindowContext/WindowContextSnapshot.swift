@@ -17,8 +17,8 @@ struct WindowContextSnapshot: Sendable, Equatable {
     /// The focused window's title, trimmed and flattened to one line.
     var windowTitle: String?
     /// The URL a browser reports for the focused window's page (from
-    /// `AXDocument`), or, for browsers without it, the address-bar text,
-    /// which usually omits the scheme. Only read for known browsers.
+    /// `AXDocument`; Firefox has none, so nil there). Only read for known
+    /// browsers.
     var documentURL: String?
     /// The page's own title: the window title without the browser's name.
     var pageTitle: String?

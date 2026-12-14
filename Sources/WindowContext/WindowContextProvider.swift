@@ -30,9 +30,6 @@ final class WindowContextProvider: @unchecked Sendable {
         static let caretText = Fields(rawValue: 1 << 1)
         /// A browser's page URL via `AXDocument`.
         static let document = Fields(rawValue: 1 << 2)
-        /// For browsers without `AXDocument`: a shallow, node-capped search
-        /// for the address-bar field.
-        static let addressBar = Fields(rawValue: 1 << 3)
         /// Foreground jobs when the frontmost app is a terminal (sysctl,
         /// no Accessibility).
         static let terminal = Fields(rawValue: 1 << 4)
@@ -41,7 +38,7 @@ final class WindowContextProvider: @unchecked Sendable {
         static let window: Fields = [.document]
         /// What the hotkey needs right away: cheap reads only.
         static let hotkey: Fields = [.selection, .document]
-        static let full: Fields = [.selection, .caretText, .document, .addressBar, .terminal]
+        static let full: Fields = [.selection, .caretText, .document, .terminal]
     }
 
     /// Process-wide ceiling on any one Accessibility message.
@@ -60,9 +57,6 @@ final class WindowContextProvider: @unchecked Sendable {
     /// A timed-out synchronous caller borrows title and URL from a capture
     /// of the same app at most this old.
     static let partialSnapshotBorrowAge: TimeInterval = 2
-    /// Address-bar search limits.
-    static let addressBarNodeCap = 80
-    static let addressBarDepthCap = 7
     /// Bound on cached application elements; the cache is cleared past it.
     static let applicationElementCacheLimit = 64
 
@@ -251,9 +245,6 @@ final class WindowContextProvider: @unchecked Sendable {
             }
             if fields.contains(.document), isBrowser {
                 snapshot.documentURL = documentURL(focusedWindow: focusedWindow, app: app, fallback: window, reader: &reader)
-                if snapshot.documentURL == nil, fields.contains(.addressBar), let window {
-                    snapshot.documentURL = addressBarURL(in: window, reader: &reader)
-                }
             }
             if fields.contains(.caretText), let focusedElement {
                 snapshot.textBeforeCaret = textBeforeCaret(in: focusedElement, reader: &reader)
@@ -293,32 +284,6 @@ final class WindowContextProvider: @unchecked Sendable {
         guard let mainWindow = reader.element(app, kAXMainWindowAttribute),
               !CFEqual(mainWindow, app), !CFEqual(mainWindow, focusedWindow) else { return nil }
         return reader.url(mainWindow, kAXDocumentAttribute)
-    }
-
-    /// Breadth-first through the window's chrome, never into page content,
-    /// looking for a text field whose value is URL-shaped. Capped in nodes
-    /// and depth as well as by the capture deadline.
-    private func addressBarURL(in window: AXUIElement, reader: inout Reader) -> String? {
-        let skippedRoles: Set<String> = ["AXWebArea", "AXScrollArea", "AXTable", "AXOutline", "AXList", "AXMenuBar"]
-        var frontier: [(AXUIElement, Int)] = [(window, 0)]
-        var visited = 0
-        while visited < frontier.count, visited < Self.addressBarNodeCap, !reader.aborted {
-            let (element, depth) = frontier[visited]
-            visited += 1
-            let role = reader.rawString(element, kAXRoleAttribute) ?? ""
-            if role == "AXTextField" || role == "AXComboBox" {
-                if let value = reader.rawString(element, kAXValueAttribute),
-                   let url = BrowserURL.addressBarURL(fromFieldValue: value) {
-                    return url
-                }
-                continue
-            }
-            guard depth < Self.addressBarDepthCap, !skippedRoles.contains(role),
-                  let children = reader.elements(element, kAXChildrenAttribute) else { continue }
-            frontier += children.prefix(max(0, Self.addressBarNodeCap - frontier.count)).map { ($0, depth + 1) }
-        }
-        if visited >= Self.addressBarNodeCap { reader.complete = false }
-        return nil
     }
 
     private func textBeforeCaret(in element: AXUIElement, reader: inout Reader) -> String? {
