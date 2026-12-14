@@ -172,9 +172,19 @@ final class DictionaryStore: ObservableObject {
         migrateLegacyVocabularyIfNeeded()
     }
 
-    var activeTerms: [String] {
+    var activeTerms: [String] { activeTerms(from: nil) }
+
+    /// Terms the user typed in themselves. These are the only Dictionary
+    /// words text may be rewritten toward.
+    var activeManualTerms: [String] { activeTerms(from: .manual) }
+
+    /// Terms picked up by automatic learning. They bias the recogniser but
+    /// are never replacement targets: nobody vouched for them.
+    var activeLearnedTerms: [String] { activeTerms(from: .learned) }
+
+    private func activeTerms(from source: DictionaryEntry.Source?) -> [String] {
         entries
-            .filter { $0.status == .active && $0.isEnabled }
+            .filter { $0.status == .active && $0.isEnabled && (source == nil || $0.source == source) }
             .sorted(by: DictionaryEntry.promptRanking)
             .map(\.term)
     }

@@ -245,6 +245,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private let keepDictationInClipboardHistoryStorageKey = "keep_dictation_in_clipboard_history"
     private let pressEnterVoiceCommandStorageKey = "press_enter_voice_command_enabled"
     private let scratchThatCommandStorageKey = "scratch_that_command_enabled"
+    private let misheardTermCorrectionStorageKey = "dictation_term_correction_enabled"
+    @MainActor private var packTermSpellCheck: (terms: [String], unknown: Set<String>)?
     private let alertSoundsEnabledStorageKey = "alert_sounds_enabled"
     private let soundVolumeStorageKey = "sound_volume"
     private let startSoundNameStorageKey = "start_sound_name"
@@ -396,7 +398,13 @@ final class AppState: ObservableObject, @unchecked Sendable {
         // misheard — not only in meetings.
         let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         let packs = ContextPackStore.shared.resolved(forApp: bundleID)
-        var terms = PackResolver.mergedTerms(dictionary: DictionaryStore.shared.activeTerms, packs: packs, limit: 55)
+        let dictionary = DictionaryStore.shared
+        var terms = PackResolver.biasingTerms(
+            manual: dictionary.activeManualTerms,
+            packs: packs,
+            learned: dictionary.activeLearnedTerms,
+            limit: 55
+        )
         if wakeCommandsEnabled { terms += WakePhraseMatcher.recognitionHints }
         return terms.filter { !$0.isEmpty }.joined(separator: "\n")
     }
@@ -407,28 +415,82 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Fixes misheard domain terms in dictated text against the context packs
-    /// active for the target app, plus the user's dictionary — the same
-    /// phonetic/fuzzy correction meetings use, so "fresh disk" becomes
-    /// "Freshdesk" wherever you dictate. Conservative: an everyday word is left
-    /// alone unless it near-identically matches a known term. On the main actor
-    /// for NSSpellChecker.
-    private func applyPackCorrection(to text: String, bundleID: String?) async -> String {
-        await MainActor.run {
-            let packs = ContextPackStore.shared.resolved(forApp: bundleID)
-            let vocab = PackResolver.mergedTerms(dictionary: DictionaryStore.shared.activeTerms, packs: packs, limit: 400)
-            guard !vocab.isEmpty else { return text }
-            let checker = NSSpellChecker.shared
-            var cache: [String: Bool] = [:]
-            let isOrdinary: (String) -> Bool = { word in
-                if let hit = cache[word] { return hit }
-                let known = checker.checkSpelling(of: word, startingAt: 0, language: nil,
-                                                  wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
-                cache[word] = known
-                return known
-            }
-            return MeetingPhoneticCorrector.correct(text, vocabulary: vocab, isOrdinary: isOrdinary)
+    /// Whether dictated text is checked against the Dictionary and the active
+    /// context packs for misheard terms ("fresh disk" -> "Freshdesk").
+    @Published var misheardTermCorrectionEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(misheardTermCorrectionEnabled, forKey: misheardTermCorrectionStorageKey)
         }
+    }
+
+    /// Fixes misheard terms in dictated text. Only words the user added to
+    /// their Dictionary and the context packs active for the target app are
+    /// replacement targets — never auto-learned words, which stay recogniser
+    /// hints. `TermCorrector` leaves correctly spelled words alone.
+    private func correctMisheardTerms(in text: String, bundleID: String?) async -> String {
+        guard misheardTermCorrectionEnabled else { return text }
+        // NSSpellChecker is AppKit, so the lookups happen on the main actor;
+        // the matching itself stays off it.
+        let (userTerms, packTerms, unknown) = await MainActor.run { () -> ([String], [String], Set<String>) in
+            let userTerms = DictionaryStore.shared.activeManualTerms
+            let packTerms = PackResolver.mergedTerms(
+                dictionary: [],
+                packs: ContextPackStore.shared.resolved(forApp: bundleID),
+                limit: 600
+            )
+            guard !userTerms.isEmpty || !packTerms.isEmpty else { return ([], [], []) }
+            var unknown = wordsUnknownToSpellChecker(in: text)
+            let words = Set(text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
+            if !TermCorrector.spellCheckIsInformative(unknownWords: unknown.count, totalWords: words.count) {
+                // Dictating in a language the spell checker is not set up
+                // for: nothing in the text counts as misheard.
+                unknown = []
+            }
+            return (userTerms, packTerms, unknown.union(unknownPackTerms(in: packTerms)))
+        }
+        guard !userTerms.isEmpty || !packTerms.isEmpty else { return text }
+        return TermCorrector.correct(
+            text,
+            userTerms: userTerms,
+            packTerms: packTerms,
+            isOrdinary: { !unknown.contains($0) }
+        )
+    }
+
+    /// Pack terms the spell checker does not know, i.e. the distinctive ones.
+    /// Packs only change when the target app does, so the answer is kept.
+    @MainActor
+    private func unknownPackTerms(in packTerms: [String]) -> Set<String> {
+        if let cached = packTermSpellCheck, cached.terms == packTerms { return cached.unknown }
+        let unknown = wordsUnknownToSpellChecker(in: packTerms.joined(separator: "\n"))
+        packTermSpellCheck = (packTerms, unknown)
+        return unknown
+    }
+
+    /// Every word in `text` the system spell checker does not recognise, as
+    /// written. One pass over the whole text rather than a round trip to the
+    /// spell server per word.
+    @MainActor
+    private func wordsUnknownToSpellChecker(in text: String) -> Set<String> {
+        let source = text as NSString
+        let flagged = NSSpellChecker.shared.check(
+            text,
+            range: NSRange(location: 0, length: source.length),
+            types: NSTextCheckingResult.CheckingType.spelling.rawValue,
+            options: nil,
+            inSpellDocumentWithTag: 0,
+            orthography: nil,
+            wordCount: nil
+        )
+        var unknown = Set<String>()
+        for result in flagged {
+            // A flagged range can span punctuation ("Kubernetes's"); the
+            // corrector asks about plain letter runs.
+            for word in source.substring(with: result.range).split(whereSeparator: { !$0.isLetter && !$0.isNumber }) {
+                unknown.insert(String(word))
+            }
+        }
+        return unknown
     }
 
     @Published var smartCleanupMode: SmartCleanupMode {
@@ -812,6 +874,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let isScratchThatCommandEnabled = UserDefaults.standard.object(forKey: scratchThatCommandStorageKey) == nil
             ? true
             : UserDefaults.standard.bool(forKey: scratchThatCommandStorageKey)
+        let misheardTermCorrectionEnabled = UserDefaults.standard.object(forKey: misheardTermCorrectionStorageKey) == nil
+            ? true
+            : UserDefaults.standard.bool(forKey: misheardTermCorrectionStorageKey)
         let soundVolume: Float = UserDefaults.standard.object(forKey: soundVolumeStorageKey) != nil
             ? UserDefaults.standard.float(forKey: soundVolumeStorageKey) : 1.0
         let alertSoundsEnabled = UserDefaults.standard.object(forKey: alertSoundsEnabledStorageKey) != nil
@@ -894,6 +959,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         self.dictationAudioInterruptionEnabled = dictationAudioInterruptionEnabled
         self.isPressEnterVoiceCommandEnabled = isPressEnterVoiceCommandEnabled
         self.isScratchThatCommandEnabled = isScratchThatCommandEnabled
+        self.misheardTermCorrectionEnabled = misheardTermCorrectionEnabled
         self.alertSoundsEnabled = alertSoundsEnabled
         self.soundVolume = soundVolume
         self.startSoundName = startSoundName
@@ -2918,21 +2984,25 @@ final class AppState: ObservableObject, @unchecked Sendable {
         // Pause punctuation is stripped from the raw transcript so every mode,
         // and the Smart model's input, starts without it.
         let punctuationStyle = self.punctuationStyle
-        let restrainedTranscript = await applyPackCorrection(
-            to: TranscriptTidier.restrainPunctuation(
-                trimmedRawTranscript,
-                style: punctuationStyle,
-                protectedTerms: vocabulary
-            ),
-            bundleID: context.bundleIdentifier
+        let restrainedTranscript = TranscriptTidier.restrainPunctuation(
+            trimmedRawTranscript,
+            style: punctuationStyle,
+            protectedTerms: vocabulary
         )
 
+        // Exact means exact: only the replacements the user wrote themselves.
+        let explicitlyCorrected = TranscriptTidier.apply(corrections: corrections, to: restrainedTranscript)
         if cleanupMode == .exact {
-            let exact = TranscriptTidier.apply(corrections: corrections, to: restrainedTranscript)
-            return (exact, .preservedExactWording, "", nil)
+            return (explicitlyCorrected, .preservedExactWording, "", nil)
         }
 
-        let deterministic = TranscriptTidier.tidy(restrainedTranscript, corrections: corrections)
+        // The user's own "heard -> written" rules run first so the automatic
+        // term fix can never pre-empt them.
+        let correctedTranscript = await correctMisheardTerms(
+            in: explicitlyCorrected,
+            bundleID: context.bundleIdentifier
+        )
+        let deterministic = TranscriptTidier.tidy(correctedTranscript, corrections: corrections)
         let safeFallback = deterministic.isEmpty ? trimmedRawTranscript : deterministic
         if cleanupMode == .basic {
             return (safeFallback, .deterministicCleanup, "", nil)
@@ -2940,7 +3010,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
         do {
             let request = SmartCleanupRequest(
-                transcript: restrainedTranscript,
+                transcript: correctedTranscript,
                 appName: context.appName,
                 bundleIdentifier: context.bundleIdentifier,
                 windowTitle: context.windowTitle,

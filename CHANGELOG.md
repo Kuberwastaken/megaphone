@@ -14,7 +14,20 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 
 ### Fixed
 
-- **Dictation no longer rewrites common words into learned vocabulary.** A regression in 1.4.1 let the phonetic corrector (now run on every dictation, not just meetings) swap correctly spelled everyday words for a learned or pack term that merely sounded alike or was one letter off — "my" → "Ma", "use" → "USA", "would" → "Could". A single, correctly spelled everyday word is now only ever replaced on a near-identical *spelling*, never on a sound-alike, so your own words stay put while real jargon fixes ("fresh disk" → "Freshdesk") still fire. ([#23](https://github.com/kuberwastaken/megaphone/issues/23))
+- **Dictation no longer rewrites words you said correctly.** 1.4.1 started running a fuzzy vocabulary matcher over every dictation, and it swapped ordinary words for terms that merely looked or sounded similar: "my" → "Ma", "use" → "USA", "would" → "Could", "couldn't" → "Could't", "throughout" → "throughput". It is replaced by a matcher that leaves text alone unless it is clearly one of your terms. A correctly spelled word is never changed; contractions, names the spell checker knows, URLs, emails, paths and other code-like text are never touched; nothing is matched across punctuation; and when two terms fit about equally well it does nothing rather than guess. ([#23](https://github.com/kuberwastaken/megaphone/issues/23))
+- **Words Megaphone learned by itself are never used as replacements.** Automatically learned words only help the recogniser hear you. Text is rewritten only toward words you added to your Dictionary yourself and the context packs active for the app you are in.
+- **Exact mode is exact again.** It applies your own Exact Corrections and nothing else.
+- **Your Exact Corrections run before the automatic term fix**, so a rule you wrote can no longer be pre-empted.
+
+### Improved
+
+- **Split and mis-cased terms are joined up.** "git hub" → "GitHub", "github" → "GitHub", "fine tuning" → "fine-tuning", "check points" → "checkpoints", alongside near-misses such as "fresh disk" → "Freshdesk".
+- **Your own Dictionary words now come first when the recogniser's hint list is full**, followed by the active context packs; automatically learned words only fill what is left.
+- **Faster.** The term fix checks spelling once per dictation instead of once per word and no longer runs on the main thread.
+
+### Added
+
+- **Fix misheard terms in dictation** (Settings → Dictionary → Context Packs) turns the automatic term fix off if you would rather not have it.
 
 ## [1.4.1] - 2026-12-02
 

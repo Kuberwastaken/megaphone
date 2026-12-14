@@ -3,6 +3,7 @@ import Foundation
 enum DictionaryStoreTests {
     static func run() {
         testManualTermsAndProjection()
+        testManualAndLearnedTermsAreSeparate()
         testConservativeLearning()
         testAutomaticLearningToggle()
         testManualEntryPromotesSuggestion()
@@ -32,6 +33,19 @@ enum DictionaryStoreTests {
         expectEqual(store.activeTermsText, "SpeechAnalyzer")
         expectThrows(.duplicateTerm) { try store.addManual("megaphone") }
         expectThrows(.emptyTerm) { try store.addManual("   ") }
+    }
+
+    private static func testManualAndLearnedTermsAreSeparate() {
+        let (store, defaults) = makeStore()
+        defer { clear(defaults) }
+
+        _ = try! store.addManual("Kaggle")
+        for _ in 0..<DictionaryStore.learningThreshold { store.observe(candidateTerms: ["OpenAI"]) }
+        // Only words the user typed in are safe to rewrite text toward;
+        // learned words are recogniser hints.
+        expectEqual(store.activeManualTerms, ["Kaggle"])
+        expectEqual(store.activeLearnedTerms, ["OpenAI"])
+        expectEqual(store.activeTerms.sorted(), ["Kaggle", "OpenAI"])
     }
 
     private static func testConservativeLearning() {

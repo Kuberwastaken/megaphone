@@ -32,6 +32,7 @@ struct AppContextServiceTests {
         SmartCleanupValidationTests.run()
         StructuredOutputUnwrapTests.run()
         MeetingLogicTests.run()
+        TermCorrectorTests.run()
         print("MegaphoneTests passed")
     }
 

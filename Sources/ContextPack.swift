@@ -76,9 +76,20 @@ enum PackResolver {
     /// packs' terms, de-duplicated case-insensitively and capped. Dictionary
     /// first so a user's own names beat generic jargon when the cap bites.
     static func mergedTerms(dictionary: [String], packs: [ContextPack], limit: Int) -> [String] {
+        merged([dictionary, packs.flatMap(\.terms)], limit: limit)
+    }
+
+    /// The recogniser's hint list: the user's own terms, then the packs for
+    /// this app, then words the app learned by itself — in that order, so
+    /// when the cap bites it is the unvouched-for words that fall off.
+    static func biasingTerms(manual: [String], packs: [ContextPack], learned: [String], limit: Int) -> [String] {
+        merged([manual, packs.flatMap(\.terms), learned], limit: limit)
+    }
+
+    private static func merged(_ groups: [[String]], limit: Int) -> [String] {
         var seen = Set<String>()
         var out: [String] = []
-        for term in dictionary + packs.flatMap(\.terms) {
+        for term in groups.joined() {
             let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, trimmed.count <= 256 else { continue }
             if seen.insert(trimmed.lowercased()).inserted {
