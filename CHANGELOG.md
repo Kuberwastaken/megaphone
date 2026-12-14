@@ -10,6 +10,28 @@ This project uses semantic versioning for public releases. Use `MAJOR.MINOR.PATC
 - `MINOR` changes add user-visible features and improvements.
 - `PATCH` changes fix bugs, polish existing behavior, or make small internal improvements.
 
+## [1.4.3] - 2026-12-14
+
+Long dictations get Smart cleanup without the wait, Megaphone stops freezing when the app in front does, and prompts dictated to AI tools say they were spoken.
+
+### Added
+
+- **Smart cleanup while you speak.** On a long dictation, finished sentences are cleaned while you are still talking, so only the last sentence or two is left when you let go. Long passages that used to fall back to basic cleanup now get Smart cleanup with almost no wait. The Run Log says how many parts were cleaned while you spoke and how long release took.
+- **Prompts dictated into Claude or ChatGPT/Codex are marked as spoken.** A dictation pasted into a Claude or ChatGPT prompt box — Claude Code or Codex in a terminal, their desktop apps, their chat sites — ends with the tool's own flag for spoken input (`{"text_not_typed":true}` for Claude, `{"codex_app_used_dictation":"true"}` for ChatGPT and Codex), once per prompt, so the model reads an odd word as a possible mishearing instead of taking it literally. It is added only where Megaphone can tell the text is going into that tool's prompt, checked at the moment of the paste, and never in Exact mode. The flag is not kept on your clipboard or in Paste Again. On by default; turn it off in Settings → General → AI Prompts.
+- **On-Screen Context is its own setting** (Settings → General), no longer tied to "Hey Megaphone". The Meetings tab says when it is off or when Megaphone cannot read the call window, since meeting titles and attendee names depend on it.
+- **Write notes for transcript-only meetings.** A meeting that was saved with a transcript but no notes has a "Write Notes" button, in the list and on the meeting page.
+
+### Fixed
+
+- **Megaphone no longer freezes for seconds when the app you dictate into stops responding.** Reading the window, selection and text around the cursor now happens off the main thread and gives up after a fraction of a second.
+- **Smart cleanup can no longer add text you never said.** On long dictations the model sometimes answered a question in the dictation or elaborated on it, and the result was accepted. Such results are now rejected and your own words are pasted.
+- **Output Language works again on long dictations.** Since 1.4.2, a dictation of more than a couple of sentences with an Output Language set was pasted untranslated.
+- **Context packs tied to a website turn on in the browser.** A pack for an issue tracker or a design tool now applies when you dictate into that site in Chrome, Safari, Edge, Brave or Arc.
+- **Meetings: timestamps stay right after a microphone switch or an audio dropout.** Every later line of that side of the call used to be stamped early by the length of the gap, out of order with the other side, and speaker labels with it.
+- **Meetings: notes recorded from a browser call no longer get the browser or profile name in their title.**
+- **Meetings: the selected row's highlight follows the card's rounded corners.**
+- **Onboarding keeps its dark glass look when the Mac is in light mode.**
+
 ## [1.4.2] - 2026-12-14
 
 A reliability release for dictation, with a first round of fixes for meeting notes.
