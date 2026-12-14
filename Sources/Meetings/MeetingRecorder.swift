@@ -53,6 +53,8 @@ final class MeetingRecorder: ObservableObject {
     @Published private(set) var isCatchingUp = false
     /// True while the final notes are streaming in.
     @Published private(set) var isWritingNotes = false
+    /// True while `writeMissingNotes()` works through saved meetings.
+    @Published private(set) var isWritingMissingNotes = false
 
     // MARK: Settings
 
@@ -321,7 +323,9 @@ final class MeetingRecorder: ObservableObject {
         // Slack's window title is the workspace name ("Acme Corporation"),
         // never the huddle — skip it so the generic "Slack huddle"
         // title stands until the AI retitles from the transcript.
-        let windowTitle = app.flatMap { $0.id == "slack" ? nil : MeetingWindowTitle.current(for: $0) }
+        // Reading the call window is the user's choice (On-Screen Context).
+        let mayReadScreen = OnScreenContext.isEnabled()
+        let windowTitle = app.flatMap { mayReadScreen && $0.id != "slack" ? MeetingWindowTitle.current(for: $0) : nil }
         let identity = MeetingTitleResolver.resolve(
             event: match, windowTitle: windowTitle,
             fallback: Self.genericTitle(app: app, at: startedAt)
@@ -434,7 +438,7 @@ final class MeetingRecorder: ObservableObject {
         // Slack is excluded: its window exposes the channel's member list (often
         // a dozen-plus people), not the handful actually in the huddle, so an AX
         // read there attaches the wrong attendees. Better none than wrong.
-        guard let app, app.id != "slack", current?.attendees.isEmpty == true else { return }
+        guard OnScreenContext.isEnabled(), let app, app.id != "slack", current?.attendees.isEmpty == true else { return }
         let bundleIDs = app.bundleIDs
         Task.detached(priority: .utility) { [weak self] in
             try? await Task.sleep(for: .seconds(6))
@@ -778,6 +782,18 @@ final class MeetingRecorder: ObservableObject {
         store.save(record)
         record = await Self.withFinalNotes(record, summarizer: summarizer)
         store.save(record)
+    }
+
+    /// Writes notes for every saved meeting that has a transcript but no
+    /// notes, or incomplete ones — for example calls recorded while Apple
+    /// Intelligence was unavailable. One at a time, newest first.
+    func writeMissingNotes() async {
+        guard !isWritingMissingNotes else { return }
+        isWritingMissingNotes = true
+        defer { isWritingMissingNotes = false }
+        for record in store.meetings.filter(\.needsNotes).sorted(by: { $0.startedAt > $1.startedAt }) {
+            await regenerateNotes(for: record)
+        }
     }
 
     /// Finishes a meeting interrupted mid-call: windows already stored are

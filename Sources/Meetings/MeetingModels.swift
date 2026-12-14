@@ -311,6 +311,17 @@ struct MeetingRecord: Codable, Equatable, Identifiable, Sendable {
 
     var durationMinutes: Int { Int((duration / 60).rounded()) }
 
+    /// A finished call with a transcript whose notes are missing or were
+    /// left incomplete: the model can be asked to write them again.
+    var needsNotes: Bool {
+        guard !segments.isEmpty else { return false }
+        switch status {
+        case .transcriptOnly: return true
+        case .ready: return notesIssue != nil
+        case .live, .processing: return false
+        }
+    }
+
     /// The final notes' action items, or the live digest's while recording.
     var actionItems: [MeetingActionItem] { notes?.actionItems ?? rollingState.actionItems }
 
