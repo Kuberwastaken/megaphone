@@ -109,7 +109,8 @@ enum PromptSurface: Equatable, Sendable {
                 "--agent", "--plugin-dir", "--output-format", "--input-format", "--max-turns", "--debug-file",
             ],
             nonInteractiveFlags: ["-p", "--print", "-v", "--version", "-h", "--help"],
-            interactiveSubcommands: []
+            // `attach <id>` opens a background session in this terminal.
+            interactiveSubcommands: ["attach"]
         ),
         .openAI: CLIGrammar(
             valueFlags: [

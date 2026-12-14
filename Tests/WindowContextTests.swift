@@ -310,7 +310,11 @@ enum WindowContextTests {
         expect(PromptSurface.agent(of: job(["claude", "mcp", "list"])) == nil, "Management subcommand")
         expect(PromptSurface.agent(of: job(["claude", "auth", "login"])) == nil, "Login")
         expect(PromptSurface.agent(of: job(["claude", "remote-control"])) == nil, "Unknown subcommand")
-        expect(PromptSurface.agent(of: job(["claude", "attach", "abc"])) == nil, "Attach is not known to be a prompt")
+        // `claude attach <id>` opens a background session in this terminal:
+        // it is a prompt like any other session.
+        expect(PromptSurface.agent(of: job(["claude", "attach", "abc"])) == .claude, "an attached session is a prompt")
+        expect(PromptSurface.agent(of: job(["claude", "agents"])) == nil, "listing sessions is not a prompt")
+        expect(PromptSurface.agent(of: job(["claude", "logs", "abc"])) == nil, "reading logs is not a prompt")
         expect(PromptSurface.agent(of: job(["claude", "--version"])) == nil, "Version")
         expect(PromptSurface.agent(of: job(["codex", "app-server"])) == nil, "Desktop app's helper")
         expect(PromptSurface.agent(of: job(["codex", "exec", "fix it"])) == nil, "Non-interactive run")
