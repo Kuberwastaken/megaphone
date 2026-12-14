@@ -245,6 +245,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // The content draws its own glass over the blurred desktop.
         window.isOpaque = false
         window.backgroundColor = .clear
+        // Onboarding is designed as dark glass with white controls; on a
+        // light desktop those controls would all but disappear.
+        window.appearance = NSAppearance(named: .darkAqua)
         window.contentView = NSHostingView(rootView: setupView)
         window.minSize = NSSize(width: 520, height: 680)
         window.center()
