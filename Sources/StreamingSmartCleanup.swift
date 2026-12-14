@@ -42,8 +42,8 @@ actor StreamingSmartCleanup {
     struct Part: Sendable, Equatable {
         /// The recogniser's text for this part, exactly as received.
         let raw: String
-        /// The model's cleanup, or the deterministic text when it fell back;
-        /// final enforcement has not been applied yet.
+        /// The model's cleanup (not yet enforced), or the deterministic text
+        /// when it fell back (which already is).
         let output: String
         let cleanedByModel: Bool
         let prompt: String

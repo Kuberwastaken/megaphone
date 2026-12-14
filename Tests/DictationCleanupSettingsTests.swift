@@ -7,6 +7,27 @@ enum DictationCleanupSettingsTests {
         testRequestCanContinueEarlierText()
         testEnforcementAppliesCorrectionsOnceAndRestrainsPunctuation()
         testTheDeterministicStepsMatchTheTidier()
+        testStreamedAssemblyEnforcesOnlyModelCleanedParts()
+    }
+
+    private static func testStreamedAssemblyEnforcesOnlyModelCleanedParts() {
+        // A swap pair changes text every time it is applied, so applying the
+        // corrections twice to a part is visible.
+        let parsed = settings(style: .noEllipses, corrections: "left -> right\nright -> left")
+        let raw = "Turn left at the gate..."
+        let basic = parsed.tidied(parsed.restrainingPausePunctuation(raw))
+        expectEqual(basic, "Turn right at the gate.", "the basic text already has the corrections")
+        var enforced: [String] = []
+        let assembled = StreamedCleanupAssembly.assemble(
+            [(text: basic, cleanedByModel: false), (text: "Then keep left... Past the barn.", cleanedByModel: true)],
+            enforcing: { text in
+                enforced.append(text)
+                return parsed.enforcingPreferences(on: text)
+            }
+        )
+        expectEqual(enforced, ["Then keep left... Past the barn."], "only the model's part is enforced, once")
+        expectEqual(assembled, "Turn right at the gate. Then keep right Past the barn.",
+                    "the basic part is left alone and the model's part gets its corrections and punctuation")
     }
 
     private static func settings(

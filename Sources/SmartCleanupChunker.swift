@@ -181,6 +181,15 @@ enum StreamedCleanupAssembly {
         return transcript[position...].trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// The pasted text: each model-cleaned part gets `enforcing` (the user's
+    /// corrections and punctuation preferences, which the model treats as
+    /// hints) and then all parts are joined. A part that fell back to basic
+    /// cleanup already had them applied and is left alone — applying
+    /// corrections twice changes text that chains or swaps words.
+    static func assemble(_ parts: [(text: String, cleanedByModel: Bool)], enforcing: (String) -> String) -> String {
+        join(parts.map { $0.cleanedByModel ? enforcing($0.text) : $0.text })
+    }
+
     /// Joins cleaned parts in order with single spaces, dropping empty parts.
     /// A list the model formatted keeps its lines: the part after it starts on
     /// a new line, and a list that starts a part starts on its own line.

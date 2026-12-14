@@ -3081,8 +3081,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
     /// The release half of streamed Smart cleanup. The parts cleaned while
     /// the user spoke must be an exact prefix of the final transcript; the
     /// tail after them is cleaned through the single-shot Smart path,
-    /// continuing the last part, and the whole gets the single-shot path's
-    /// final enforcement. Nil means the streamed work is discarded.
+    /// continuing the last part. Each model-cleaned part gets the
+    /// single-shot path's final enforcement; parts that fell back to basic
+    /// cleanup already had it. Nil means the streamed work is discarded.
     private func joinStreamedCleanup(
         _ streamedCleanup: StreamingSmartCleanup,
         transcript: String,
@@ -3095,7 +3096,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
               let tail = StreamedCleanupAssembly.remainingTail(of: transcript, afterStreamed: streamed.parts.map(\.raw)) else {
             return nil
         }
-        var outputs = streamed.parts.map(\.output)
+        var outputs = streamed.parts.map { (text: $0.output, cleanedByModel: $0.cleanedByModel) }
         var prompts = streamed.parts.map(\.prompt)
         let tailResult: StreamedCleanupSummary.Tail
         if tail.isEmpty {
@@ -3111,15 +3112,15 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 sessionID: smartSessionID
             ) {
             case .cleaned(let text, let prompt, _):
-                outputs.append(text)
+                outputs.append((text, true))
                 prompts.append(prompt)
                 tailResult = .cleanedByModel
             case .skipped:
-                outputs.append(tailFallback)
+                outputs.append((tailFallback, false))
                 tailResult = .basic
             case .failed(let reason, _):
                 os_log(.error, log: recordingLog, "On-device smart cleanup of the tail failed: %{public}@", reason)
-                outputs.append(tailFallback)
+                outputs.append((tailFallback, false))
                 tailResult = .basic
             }
         }
@@ -3130,7 +3131,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
             releaseSeconds: Date().timeIntervalSince(started)
         )
         return (
-            settings.enforcingPreferences(on: StreamedCleanupAssembly.join(outputs)),
+            StreamedCleanupAssembly.assemble(outputs, enforcing: settings.enforcingPreferences(on:)),
             .smartCleanupStreamed(summary),
             prompts.filter { !$0.isEmpty }.joined(separator: "\n\n"),
             nil
